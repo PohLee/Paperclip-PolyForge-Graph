@@ -68,6 +68,7 @@ function checkAdmission({ run, row, descriptor, payload, decisions, project, com
   const firstPublication = row.section === 'product' && JSON.parse(Buffer.from(manifest.bytes, 'base64')).supersedes === null;
   if (firstPublication && (payload.contract_pins?.length ?? 0) !== 0) return 'first-publication-has-pins';
   if ((row.section === 'product' && !firstPublication) ||
+      (row.kind === 'design_publication_request' && run.graph.version !== '0.1.1') ||
       ['technical_publication_request', 'implementation_merge_request'].includes(row.kind)) {
     const pins = normalizedPins(payload.contract_pins);
     if (!pins || canonical(pins) !== canonical(normalizedPins(run.input.contract_pins))) return 'contract-pins-mismatch';
