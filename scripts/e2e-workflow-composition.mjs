@@ -13,7 +13,7 @@ assert.ok(selectedPack === null || ['adlc', 'marketing', 'creative-team'].includ
 const expected = [
   { id: 'adlc', graphs: [
     { id: 'system-architecture-workflow', version: '1.0.1', input: { system_id: 'synthetic-orders', architecture_brief: 'Synthetic example: isolate order writes behind one service and document its invariants.' }, manualGate: true },
-    { id: 'architecture-review-composed', version: '1.0.1', input: { system_id: 'synthetic-billing', architecture_brief: 'Synthetic composed example: separate invoice writes from payment capture.' }, manualGate: true, child: true },
+    { id: 'architecture-review-composed', version: '1.0.2', input: { system_id: 'synthetic-billing', architecture_brief: 'Synthetic composed example: separate invoice writes from payment capture.' }, manualGate: true, child: true },
     { id: 'code-delivery-workflow', version: '1.0.0', input: { implementation_candidate: { artifacts: [{ artifactId: 'fixture-candidate', version: 'v1' }] },
       delivery_target: { repository: 'fixture/local', prUrl: 'https://example.invalid/fixture/1', headSha: 'a'.repeat(40) },
       required_checks: ['fixture-check'], required_approvals: 1 } },
@@ -21,7 +21,7 @@ const expected = [
   { id: 'marketing', graphs: [{ id: 'acquisition-readiness-review', version: '1.0.0', input: {
     product: 'Synthetic inventory forecasting for independent grocers', audience: 'Synthetic operations leads',
     objective: 'Test qualified demo interest', constraints: ['No spend or public claims without owner approval'] }, child: true }] },
-  { id: 'creative-team', graphs: [{ id: 'brand-foundation-composed', version: '1.0.0', input: {
+  { id: 'creative-team', graphs: [{ id: 'brand-foundation-composed', version: '1.0.1', input: {
     brandName: 'Northstar Fixture', category: 'Team scheduling software', targetAudience: 'Operations leads at distributed service teams',
     brandPromise: 'Make shift changes clear and dependable', proofPoints: ['Synthetic point: review coverage before publishing', 'Synthetic point: retain a change history'] }, child: true }] },
 ];

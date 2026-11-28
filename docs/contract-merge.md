@@ -18,7 +18,7 @@ G2 publishes the product section of a contract under `knowledge/contracts`. G3 a
 
 For G2, the reference profile checks the PRD, `acceptance.feature`, optional `interaction-design`, generated `product/criteria.json`, `contract.lock.json`, and `INDEX.json`. A replacement keeps the original ID and folder. Each Gherkin scenario needs a unique `@AC-<number>` tag. G3 and G4 pin the current product receipt via `run.input.contract_pins` and publish their approved manifest deliverables. G3 preserves the interaction design approved at G2.
 
-G3 requires a product pin in `contract_pins`. Until the Packs follow-up lands, a G3 run without that pin fails verification with `contract-product-missing`.
+Start G3 with `g3-visual-contract@0.1.2` and supply exactly one product pin in `contract_pins`. Copy the run's pins into the design publication request. Merge discovery rejects missing or different request pins with `contract-pins-mismatch`. G3 verification requires a valid product receipt and reports `contract-product-missing` when it cannot resolve one.
 
 ## Optional required check
 

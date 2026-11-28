@@ -447,7 +447,7 @@ async function command({ companyId, issueId, body, hostActor }) {
     const parent = input.parentRunId ? await engine.getRun(input.parentRunId) : null;
     const deliveryId = parent?.input?.deliveryId ?? parent?.input?.paperclipIssueId ?? issueId;
     const usesAutomationCeiling = (pack.id === 'adlc' && graphId === 'verification' && graph?.version === '0.1.9')
-      || (pack.id === 'creative-team' && graphId === 'g3-visual-contract' && graph?.version === '0.1.1');
+      || (pack.id === 'creative-team' && graphId === 'g3-visual-contract' && ['0.1.1', '0.1.2'].includes(graph?.version));
     if (usesAutomationCeiling && projectId) {
       const operator = await host.config?.get(companyId);
       const project = operator?.adlcProjects?.[projectId];

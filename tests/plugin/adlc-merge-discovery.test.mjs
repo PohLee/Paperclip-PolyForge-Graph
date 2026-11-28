@@ -145,6 +145,7 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
   } else if (row.section === 'design') {
     const ref = { id: 'product-contract', version: '1' };
     Object.assign(input, { approved_product_contract: ref, design_baseline: ref });
+    if (graphVersion !== '0.1.1') input.contract_pins = pins.slice(0, 1);
     Object.assign(candidate, { systemScope: 'in-system', behaviorChanged: false, productContractRef: ref,
       interactionRef: ref, designBaselineRef: ref, assets: [{ ...ref, digest: 'b'.repeat(64) }], tokens: [], components: [],
       deliverables: sectionDeliverables ?? [{ key: 'design.json', digest: 'b'.repeat(64) }] });
@@ -190,7 +191,8 @@ async function publish(f, decision, { completeRun = true, pullNumber = pr.pullNu
   const node = run.graph.nodes.find(node => node.id === nodeId);
   const request = { id: 'request-' + run.id, version: '1', section: row.section, runId: run.id,
     decisionId: decision.id, manifest: manifestRef(candidate), ...(audit ? { audit: manifestRef(audit) } : {}),
-    pullNumber, ...(row.section === 'design' ? {} : { contract_pins: run.input.contract_pins ?? [] }),
+    pullNumber, ...(row.section === 'design' && run.graph.version === '0.1.1'
+      ? {} : { contract_pins: run.input.contract_pins ?? [] }),
     ...(row.section ? {} : { repository: pr.repository, headSha: pr.headSha,
       riskLevel: 'low', neverAutoMerge: [], authorAgentId: null, evidenceComplete: true }) };
   const actor = agent(node.role);
@@ -459,6 +461,42 @@ for (const [label, row, options] of [
     await setPins(f.run.input.contract_pins);
     await h.discover();
     assert.equal((await requests())[0].disposition, 'admitted');
+  });
+}
+
+for (const [graphVersion, pinCase, reason] of [
+  ['0.1.1', 'missing', null],
+  ['0.1.2', 'matching', null],
+  ['0.1.2', 'missing', 'contract-pins-mismatch'],
+  ['0.1.2', 'different', 'contract-pins-mismatch'],
+]) {
+  test(`discovery admits G3 ${graphVersion} publication only with the expected rules for ${pinCase} pins`, postgresOnly, async t => {
+    const h = await migratedHost(t);
+    const row = mergeProducers.find(row => row.section === 'design');
+    const f = await publishedProducer(h, row, { graphVersion });
+    if (graphVersion === '0.1.2' && pinCase !== 'matching') {
+      await editSnapshot(f.store, snapshot => {
+        const attempt = snapshot.runs[f.run.id].nodeStates[row.nodeId].attempts.at(-1);
+        const payload = attempt.output[f.namespace][row.kind];
+        if (pinCase === 'missing') delete payload.contract_pins;
+        else payload.contract_pins[0].commit = '3'.repeat(40);
+      });
+    }
+    await h.discover();
+    const [request] = await listMergeRequests(h.db, h.companyId, f.run.id);
+    assert.equal(request.disposition, reason ? 'rejected-admission' : 'admitted');
+    assert.equal(request.reason, reason);
+  });
+}
+
+for (const graphVersion of ['0.1.3', '0.1.4']) {
+  test(`discovery admits technical-design ${graphVersion} as a publication producer`, postgresOnly, async t => {
+    const h = await migratedHost(t);
+    const row = mergeProducers.find(row => row.section === 'technical');
+    const f = await publishedProducer(h, row, { graphVersion });
+    await h.discover();
+    const [request] = await listMergeRequests(h.db, h.companyId, f.run.id);
+    assert.equal(request.disposition, 'admitted');
   });
 }
 
@@ -1178,7 +1216,7 @@ const sectionFiles = new Map([['design.md', Buffer.from('# Reviewed design\n')]]
 
 async function sectionProposal(h, first, github, { section = 'technical', id = 'publish-' + section,
   pullNumber = 21, headSha = sectionHead, automationMode = 'manual', automatic = false, findings, files = sectionFiles,
-  configured = true, predecessor = first.proposal.tree, supersedes = null, baseSha = merge, deliverables,
+  configured = true, predecessor = first.proposal.tree, supersedes = null, baseSha = merge, deliverables, graphVersion,
   contractPins = [{ section: 'product', contractId: first.proposal.contractId, commit: merge }] } = {}) {
   const gate = section === 'design' ? 'g3' : 'g4';
   const config = h.config.adlcProjects.project;
@@ -1187,7 +1225,7 @@ async function sectionProposal(h, first, github, { section = 'technical', id = '
   config.contractPublication[gate] = configured;
   const row = mergeProducers.find(row => row.section === section);
   const f = await readyGate(h.db, h.companyId, row, {
-    id, contractPins, mode: automatic ? 'assisted' : 'manual', now: () => approvalTime, findings,
+    id, graphVersion, contractPins, mode: automatic ? 'assisted' : 'manual', now: () => approvalTime, findings,
     sectionDeliverables: deliverables ?? Array.from(files, ([key, bytes]) => ({
       key, digest: sha256(bytes), ...(section === 'technical' && { revisionId: key + '-revision' }),
     })),
@@ -1476,7 +1514,7 @@ test('G4 section replacement must remove dropped files and records its predecess
 test('G3 requires exactly one valid product pin and a current product receipt', postgresOnly, async t => {
   const h = await migratedHost(t);
   const { first, github } = await landFirstContract(h);
-  const g3 = await sectionProposal(h, first, github, { section: 'design', contractPins: [] });
+  const g3 = await sectionProposal(h, first, github, { section: 'design', graphVersion: '0.1.1', contractPins: [] });
   await h.verify();
   assert.equal(g3.status()?.description, 'contract-product-missing');
   const pin = { section: 'product', contractId: first.proposal.contractId, commit: merge };
