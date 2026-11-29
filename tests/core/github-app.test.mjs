@@ -17,7 +17,7 @@ function fixture(firstParent = baseSha, patchFailure, failAncestry = false) {
     fetch: async (url, options) => {
       assert.equal(options.headers.authorization, 'Bearer test');
       const path = new URL(url).pathname.split('/').slice(4).join('/');
-      if (path === 'git/refs/heads/main') {
+      if ((options.method === 'GET' && path === 'git/ref/heads/main') || (options.method === 'PATCH' && path === 'git/refs/heads/main')) {
         if (options.method === 'PATCH') {
           assert.deepEqual(JSON.parse(options.body), { sha: prepared, force: false });
           if (patchFailure === 422) {

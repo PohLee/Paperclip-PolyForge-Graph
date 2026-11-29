@@ -12,7 +12,8 @@ import { GraphEngine, runValidationDigest } from '../../src/core/index.mjs';
 import manifest from '../../src/plugin/manifest.mjs';
 import { PaperclipStore, advanceMergeDiscovery, getPackRuntime, listMergeRequests, recordPackRuntime,
   rejectSupersededMergeRequests, saveMergeRequest, setGraphConfig } from '../../src/plugin/store.mjs';
-import { advanced, app, approvalBody, approvalTime, authoredProposal, base, emptyIndex, head, merge, publicationGitHub, repositoryId, root } from '../helpers/g2-publication-fixture.mjs';
+import { advanced, app, approvalBody, approvalTime, authoredProposal, base, contents, emptyIndex, head, merge, publicationGitHub, repositoryId, root } from '../helpers/g2-publication-fixture.mjs';
+import { implementationServices } from '../../src/plugin/adlc-implementation.mjs';
 import { discoverAdlcMerges } from '../../src/plugin/adlc-merge-discovery.mjs';
 import { createPackHostAdapterRegistry } from '../../src/plugin/pack-host-support.mjs';
 import { finalizePackRuntimeValidation, getLatestPackRuntimeValidation } from '../../src/plugin/pack-runtime-recovery-store.mjs';
@@ -25,7 +26,7 @@ const subject = candidate => ({ artifactId: candidate.id, version: candidate.ver
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const agent = role => ({ id: role, executionId: role + '-session', kind: 'agent', roles: [role] });
 const owner = { id: 'owner', kind: 'human', executionId: null, roles: ['human-owner'] };
-const project = { id: 'project', ownerId: owner.id, repository: 'example/app' };
+const project = { id: 'project', ownerId: owner.id, repository: 'example/app', githubAccess: 'github-app' };
 const pins = [{ section: 'product', contractId: 'P1', commit: '1'.repeat(40) },
   { section: 'technical', contractId: 'T1', commit: '2'.repeat(40) }];
 const pr = { id: 'pr:example/app#10', version: 'a'.repeat(40), repository: 'example/app', pullNumber: 10, headSha: 'a'.repeat(40) };
@@ -80,6 +81,7 @@ async function migratedHost(t) {
     } });
   return { db, sql, namespace, host, config, companyId, otherCompanyId, warnings, snapshotReads,
     discover: () => jobs.get('adlc-merge-discover')(), verify: () => jobs.get('adlc-contract-verify')(),
+    merge: () => jobs.get('adlc-implementation-merge')(),
     discoverWithoutAdapter: packId => discoverAdlcMerges({ host,
       resolveAdapter: pack => !packId || pack.id === packId ? null : resolve(pack), runtimeBindingError }),
     interrupt: (table, companyId, state) => { interrupt = { table, companyId, state }; } };
@@ -108,7 +110,7 @@ function completed(namespace, artifacts, outcome = null) {
 }
 
 async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion = row.versions.at(-1), missing = false,
-  preparing = false, document, supersedes = null, productBody, now, contractPins, sectionDeliverables, mode = 'manual', findings = [] } = {}) {
+  preparing = false, document, supersedes = null, productBody, now, contractPins, sectionDeliverables, implementationPr = pr, verification, requirementRef, mode = 'manual', findings = [] } = {}) {
   const pack = row.packId === 'adlc' ? adlc : creative;
   const descriptor = trustedPackAdapters.find(adapter => adapter.packId === pack.id);
   const graph = pack.graphs.find(graph => graph.id === row.graphId && graph.version === graphVersion);
@@ -121,7 +123,7 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
       ['end'].includes(node.type) || [row.nodeId, row.gateNodeId].includes(node.id)
         ? { status: 'pending', artifacts: [], attempts: [] } : completed(namespace, {})])) };
   const candidate = { id: document?.id ?? 'manifest-' + id, version: document?.latestRevisionId ?? '1' };
-  let audit;
+  let audit, creativeRun;
   if (row.section === 'product') {
     input.requirements_draft = 'draft';
     input.readiness_report = 'reviewed';
@@ -130,11 +132,29 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
     const { deliverables } = body;
     Object.assign(candidate, body, { supersedes });
     if (supersedes) input.contract_pins = pins.slice(0, 1);
+    if (graph.version === '0.1.3') {
+      const interaction = deliverables.find(item => item.key === 'interaction-design');
+      run.nodeStates['classify-scope'] = completed(namespace, {
+        product_scope: { id: 'scope', version: '1', requiresInteractionDesign: !!interaction },
+      });
+      if (interaction) {
+        interaction.sourceRunId = 'creative-' + id;
+        creativeRun = { id: interaction.sourceRunId, pack: creative, packId: creative.id, packVersion: creative.version,
+          graph: creative.graphs.find(graph => graph.id === 'pre-g2-interaction'), input: { ...input }, status: 'completed',
+          nodeStates: { 'interaction-ready': completed('creativeArtifacts', {}), 'design-interaction': completed('creativeArtifacts', { interaction_design: {
+            id: 'interaction', version: interaction.revisionId, intentRef: { id: 'intent', version: '1' },
+            states: ['confirmed'], scenarioRefs: [{ id: 'AC-7', version: '1' }], suppliedDesigns: [],
+            interactionDocument: contents.get(interaction.key).toString('utf8'),
+          } }) } };
+      }
+    }
     run.nodeStates['scope-route'].outcome = 'small';
     run.nodeStates['challenge-requirements'] = completed(namespace, { egm_report: { id: 'egm', version: '1', deliverables,
       scope: 'small', complianceRelevant: false, rounds: [{ reviewers: { 'naive-reader': 'ran', 'bdd-testability': 'ran' }, findings: [] }] } });
   } else if (row.section === 'technical') {
     input.contract_pins = pins.slice(0, 1);
+    const product = contractPins?.find(pin => pin.section === 'product') ?? pins[0];
+    input.versioned_requirement = requirementRef ?? { id: product.contractId, version: product.commit };
     const deliverables = sectionDeliverables ?? [{ key: 'design.md', revisionId: 'design-revision', digest: 'a'.repeat(64) }];
     Object.assign(candidate, { revisionId: candidate.version, deliverables });
     run.nodeStates['comprehension-review'] = completed(namespace, {
@@ -143,7 +163,8 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
     if (run.nodeStates['prd-route']) run.nodeStates['prd-route'].outcome = 'ready';
     run.nodeStates['egm-route'].outcome = 'pass';
   } else if (row.section === 'design') {
-    const ref = { id: 'product-contract', version: '1' };
+    const product = contractPins?.find(pin => pin.section === 'product') ?? pins[0];
+    const ref = requirementRef ?? { id: product.contractId, version: product.commit };
     Object.assign(input, { approved_product_contract: ref, design_baseline: ref });
     if (graphVersion !== '0.1.1') input.contract_pins = pins.slice(0, 1);
     Object.assign(candidate, { systemScope: 'in-system', behaviorChanged: false, productContractRef: ref,
@@ -153,6 +174,14 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
       behaviorChanged: false, findings };
     run.nodeStates[row.auditNodeId] = completed(namespace, { [row.auditKind]: audit });
   } else {
+    const pr = implementationPr;
+    if (verification) {
+      Object.assign(candidate, verification);
+      const review = { status: 'completed', findings: [] };
+      run.nodeStates['security-review'] = completed(namespace, { head_security_review: { id: 'security', version: '1', headSha: pr.headSha, review } });
+      run.nodeStates['review-head'] = completed(namespace, { pr_reviews: { id: 'reviews', version: '1', headSha: pr.headSha,
+        reviews: Object.fromEntries(['security-review', 'interrogate', 'deep-review', 'edge-cases'].map(name => [name, review])) } });
+    }
     Object.assign(input, { contract_pins: pins, pr_head: pr, verification_scope: { id: 'scope', version: '1' } });
     run.nodeStates['modernize-route'].outcome = 'MODERNIZE';
     run.nodeStates['review-route'].outcome = 'pass';
@@ -166,11 +195,12 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
   if (missing) delete run.nodeStates[row.candidateNodeId].attempts[0].output;
   await editSnapshot(store, snapshot => {
     snapshot.runs[id] = run;
+    if (creativeRun) snapshot.runs[creativeRun.id] = creativeRun;
     for (const pin of contractPins ? [] : input.contract_pins ?? []) snapshot.audit.push({ kind: 'contract.merged',
       projectId: project.id, contractId: pin.contractId, section: pin.section, mergeCommitSha: pin.commit });
   });
   const evidence = graph.nodes.find(node => node.id === row.gateNodeId);
-  const subjectRefs = [subject(candidate), ...(audit ? [subject(audit)] : row.section ? [] : [subject(pr)])];
+  const subjectRefs = [subject(candidate), ...(audit ? [subject(audit)] : row.section ? [] : [subject(implementationPr)])];
   const api = descriptor.createHostApi({ engine, runValidationDigest, resolveActor: ({ claimedActor }) => claimedActor,
     services: { getProjectConfig: async () => ({ ...project, automationMode: mode }), resolveDecisionEvidence: async () => [
       { kind: 'visual_manifest', payload: candidate, subjectRefs },
@@ -193,7 +223,7 @@ async function publish(f, decision, { completeRun = true, pullNumber = pr.pullNu
     decisionId: decision.id, manifest: manifestRef(candidate), ...(audit ? { audit: manifestRef(audit) } : {}),
     pullNumber, ...(row.section === 'design' && run.graph.version === '0.1.1'
       ? {} : { contract_pins: run.input.contract_pins ?? [] }),
-    ...(row.section ? {} : { repository: pr.repository, headSha: pr.headSha,
+    ...(row.section ? {} : { repository: run.input.pr_head.repository, headSha: run.input.pr_head.headSha,
       riskLevel: 'low', neverAutoMerge: [], authorAgentId: null, evidenceComplete: true }) };
   const actor = agent(node.role);
   const payloads = { [row.kind]: request };
@@ -394,6 +424,25 @@ async function publishedProducer(h, row, { completeRun, ...options } = {}) {
   await publish(fixture, decision, { completeRun });
   return { ...fixture, decision };
 }
+
+test('native project discovery binds the workspace repository and keeps a real receipt pending', postgresOnly, async t => {
+  const h = await migratedHost(t);
+  h.config.adlcProjects.project = { ...project, githubAccess: 'paperclip' };
+  delete h.config.adlcProjects.project.repository;
+  h.host.projects = { getPrimaryWorkspace: async (id, company) => {
+    assert.equal(id, 'project');
+    assert.equal(company, h.companyId);
+    return { id: 'workspace', projectId: id, repoUrl: 'https://github.com/example/app.git' };
+  } };
+  const f = await publishedProducer(h, mergeProducers[0]);
+  await h.discover();
+  await h.verify();
+  const [request] = await listMergeRequests(h.db, h.companyId, f.run.id);
+  assert.equal(request.disposition, 'admitted');
+  assert.equal(request.request.repository, 'example/app');
+  assert.equal(request.executionState, undefined);
+  assert.deepEqual((await f.engine.getRun(f.run.id)).contractMerges ?? [], []);
+});
 
 test('missing adapter observations preserve admitted requests and can be replaced with validated requests', postgresOnly, async t => {
   const h = await migratedHost(t);
@@ -809,7 +858,7 @@ test('G2 confirmation freezes the exact document and rejects missing or changed 
     { issueId, key: 'approval-manifest', documentId: candidate.id, revisionId: candidate.version, bodyDigest: sha256(body) });
 });
 
-test('worker explains why prepare-g5 cannot inspect the implementation PR', {
+test('prepare-g5 holds when the project lacks a bound GitHub repository', {
   skip: !postgresShadowAvailable && 'Set POLYFORGE_RUN_POSTGRES_TESTS=1 to run against PostgreSQL',
 }, async t => {
   const h = await migratedHost(t);
@@ -823,7 +872,7 @@ test('worker explains why prepare-g5 cannot inspect the implementation PR', {
       artifacts: [envelope('merge_context', context), envelope('merge_pr_head', pr)],
       payloads: { merge_context: context, merge_pr_head: pr } } });
   assert.equal(response.status, 400);
-  assert.match(response.body.error, /implementation PR inspection not yet enabled/);
+  assert.match(response.body.error, /Project repository or merge permission is unavailable/);
   assert.equal((await f.engine.getRun(f.run.id)).nodeStates['prepare-g5'].status, 'pending');
 });
 
@@ -1216,7 +1265,7 @@ const sectionFiles = new Map([['design.md', Buffer.from('# Reviewed design\n')]]
 
 async function sectionProposal(h, first, github, { section = 'technical', id = 'publish-' + section,
   pullNumber = 21, headSha = sectionHead, automationMode = 'manual', automatic = false, findings, files = sectionFiles,
-  configured = true, predecessor = first.proposal.tree, supersedes = null, baseSha = merge, deliverables, graphVersion,
+  configured = true, predecessor = first.proposal.tree, supersedes = null, baseSha = merge, deliverables, graphVersion, requirementRef,
   contractPins = [{ section: 'product', contractId: first.proposal.contractId, commit: merge }] } = {}) {
   const gate = section === 'design' ? 'g3' : 'g4';
   const config = h.config.adlcProjects.project;
@@ -1225,7 +1274,7 @@ async function sectionProposal(h, first, github, { section = 'technical', id = '
   config.contractPublication[gate] = configured;
   const row = mergeProducers.find(row => row.section === section);
   const f = await readyGate(h.db, h.companyId, row, {
-    id, graphVersion, contractPins, mode: automatic ? 'assisted' : 'manual', now: () => approvalTime, findings,
+    id, graphVersion, contractPins, requirementRef, mode: automatic ? 'assisted' : 'manual', now: () => approvalTime, findings,
     sectionDeliverables: deliverables ?? Array.from(files, ([key, bytes]) => ({
       key, digest: sha256(bytes), ...(section === 'technical' && { revisionId: key + '-revision' }),
     })),
@@ -2233,4 +2282,139 @@ test('G2 posts open PR success and failure despite unrelated graph activity', po
   await h.verify();
   assert.equal(revisions, 2);
   assert.deepEqual(github.statuses.map(({ sha, state }) => [sha, state]), [[head, 'success'], [advanced, 'failure']]);
+});
+
+test('G5 worker requires the project opt-in, current PR pins and trusted regression before writing main once', postgresOnly, async t => {
+  const h = await migratedHost(t);
+  const { first, github } = await landFirstContract(h);
+  const g4 = await sectionProposal(h, first, github);
+  g4.land();
+  await h.verify();
+  assert.equal((await g4.receipts()).length, 1);
+  const contractId = first.proposal.contractId;
+  const contractPins = [{ section: 'product', contractId, commit: merge }, { section: 'technical', contractId, commit: sectionMerge }];
+  const headSha = '4'.repeat(40), merged = '5'.repeat(40);
+  const impl = { repository: pr.repository, id: 'pr:example/app#40', version: headSha, headSha, pullNumber: 40 };
+  const f = await readyGate(h.db, h.companyId, mergeProducers[2], { contractPins, implementationPr: impl, preparing: true, verification: {
+    checkoutSha: headSha, regressionCheck: 'regression', expectedScenarios: ['AC-7'], dimensions: [],
+    results: [{ scenarioId: 'AC-7', dimensions: {}, evidenceRefs: ['regression/run/1'], result: 'pass', environment: 'ci' }],
+  } });
+  await bindRuntime(h.db, h.companyId, f);
+  const configured = h.config.adlcProjects.project;
+  Object.assign(configured, { evidenceAppId: 27, regressionCheck: 'regression' });
+  let observedApp = configured.evidenceAppId, bodyPins = contractPins, writes = 0, revokeApp = false;
+  const repo = { full_name: impl.repository, id: repositoryId };
+  const response = value => Response.json(value);
+  h.host.http.fetch = async (target, options) => {
+    const { pathname, search } = new URL(target);
+    if (pathname.endsWith('/access_tokens')) {
+      const { permissions, repository_ids } = JSON.parse(options.body);
+      assert.deepEqual(repository_ids, [repositoryId]);
+      return response({ token: 'repo-token', permissions, repositories: [repo], expires_at: new Date(Date.now() + 3600000).toISOString() });
+    }
+    const path = pathname.slice(('/repositories/' + repositoryId + '/').length);
+    if (path === 'pulls/40') return response({ head: { sha: headSha }, base: { ref: 'main', repo, sha: sectionMerge },
+      state: 'open', user: { login: 'implementer' }, changed_files: 1,
+      body: [String.fromCharCode(96).repeat(3) + 'polyforge-contract-pins', JSON.stringify(bodyPins), String.fromCharCode(96).repeat(3)].join('\n') });
+    if (path === 'git/ref/heads/main') return response({ object: { sha: github.main } });
+    if (path.startsWith('compare/') && path.endsWith(headSha)) return response({ merge_base_commit: { sha: sectionMerge },
+      files: [{ filename: 'src/feature.js', status: 'added' }] });
+    if (path === 'git/trees/' + headSha && search) return response({ truncated: false, tree: [{ path: 'src/feature.js', type: 'blob', mode: '100644', sha: headSha }] });
+    if (path.endsWith('/check-runs')) return response({ total_count: 1, check_runs: [
+      { id: 704, name: 'regression', app: { id: observedApp }, head_sha: headSha, status: 'completed', conclusion: 'success' }] });
+    if (path.endsWith('/status')) return response({ total_count: 0, statuses: [] });
+    if (path === 'git/refs' || options.method === 'DELETE') return new Response(null, { status: 204 });
+    if (path === 'merges') {
+      if (revokeApp) delete h.config.githubApp;
+      return response({ sha: merged, parents: [{ sha: sectionMerge }, { sha: headSha }] });
+    }
+    if (options.method === 'PATCH' && path === 'git/refs/heads/main') {
+      assert.deepEqual(JSON.parse(options.body), { sha: merged, force: false });
+      writes++;
+      github.main = merged;
+      return response({});
+    }
+    return github.fetch(target, options);
+  };
+  f.api = f.descriptor.createHostApi({ engine: f.engine, runValidationDigest, resolveActor: ({ claimedActor }) => claimedActor,
+    services: { getProjectConfig: async () => configured,
+      ...implementationServices(h.host, { companyId: h.companyId, run: f.run }, async () => ({ engine: f.engine })) } });
+  const context = { id: 'context', version: '1', modelRisk: 'low' };
+  const actor = agent('principal-engineer');
+  const work = await f.engine.recordWorkDecision({ runId: f.run.id, nodeId: 'prepare-g5', actor, category: 'process',
+    question: 'Prepare the reviewed head for G5?', options: [{ id: 'prepare', label: 'Prepare G5' }], outcome: 'prepare',
+    ruleRef: 'node:prepare-g5', reason: 'Current PR and passing QA', evidence: [{ kind: 'head', summary: 'Pinned PR',
+      sourceRef: { kind: 'run_input', key: 'pr_head' } }] });
+  await f.api.submitNode({ runId: f.run.id, nodeId: 'prepare-g5', actor, decisionIds: [work.id],
+    artifacts: [envelope('merge_context', context), envelope('merge_pr_head', impl)],
+    payloads: { merge_context: context, merge_pr_head: impl } });
+  await f.engine.recordSelfReview({ runId: f.run.id, nodeId: 'prepare-g5', actor, artifactVersion: impl.version });
+  await f.engine.reviewWork({ runId: f.run.id, nodeId: 'prepare-g5', actor: { ...owner, roles: ['human-owner', 'cto-caio'] }, outcome: 'accept',
+    reason: 'Reviewed the head and context', evidence: ['artifact_version', 'review_findings', 'self_review_history'].map(kind => ({
+      kind, subjectRefs: [subject(context), subject(impl)] })), expectedRunDigest: runValidationDigest(await f.engine.getRun(f.run.id)) });
+  const { decision } = await f.api.decideNode(f.args);
+  await publish(f, decision, { pullNumber: impl.pullNumber });
+  await h.discover();
+  const row = async () => (await listMergeRequests(h.db, h.companyId, f.run.id))[0];
+  assert.equal((await row()).disposition, 'admitted');
+  await h.merge();
+  assert.equal((await row()).executionState, undefined);
+  observedApp = 28;
+  bodyPins = pins;
+  configured.implementationMergeEnabled = true;
+  await h.merge();
+  assert.equal((await row()).executionState, 'verification-failed');
+  bodyPins = contractPins;
+  await h.merge();
+  assert.equal(writes, 0);
+  assert.equal((await row()).executionState, 'verification-failed');
+  observedApp = configured.evidenceAppId;
+  const originalApp = h.config.githubApp;
+  revokeApp = true;
+  await h.merge();
+  assert.equal(writes, 0);
+  assert.equal((await row()).executionState, 'verification-failed');
+  revokeApp = false;
+  h.config.githubApp = originalApp;
+  await h.merge();
+  assert.equal((await row()).executionState, 'recorded');
+  await h.merge();
+  assert.equal(writes, 1);
+  const [receipt] = (await f.engine.getRun(f.run.id)).implementationMerges;
+  assert.equal(receipt.mergeCommitSha, merged);
+  assert.equal(receipt.autoMerged, false);
+  assert.equal((await f.engine.getAudit()).filter(event => event.kind === 'implementation.ci_result' &&
+    event.executionId === 'github-check:704').length, 1);
+});
+
+for (const section of ['technical', 'design']) {
+  test('publication rejects a ' + section + ' manifest bound to another product', postgresOnly, async t => {
+    const h = await migratedHost(t);
+    const { first, github } = await landFirstContract(h);
+    const wrong = await sectionProposal(h, first, github, { section, requirementRef: { id: 'another', version: merge } });
+    await h.verify();
+    assert.equal(wrong.status()?.state, 'failure');
+    assert.deepEqual(await wrong.receipts(), []);
+  });
+}
+
+test('frontend G2 requires interaction bytes and the completed Creative handoff from this project', postgresOnly, async t => {
+  const h = await migratedHost(t), row = mergeProducers[0];
+  const f = await readyGate(h.db, h.companyId, row, { productBody: approvalBody() });
+  const source = f.candidate.deliverables.find(item => item.key === 'interaction-design').sourceRunId;
+  for (const [mutate, undo] of [
+    [r => { r.input.projectId = 'other'; }, r => { r.input.projectId = project.id; }],
+    [r => { r.status = 'running'; }, r => { r.status = 'completed'; }],
+    [r => { r.nodeStates['design-interaction'].attempts[0].output.creativeArtifacts.interaction_design.interactionDocument = 'changed'; },
+      r => { r.nodeStates['design-interaction'].attempts[0].output.creativeArtifacts.interaction_design.interactionDocument = contents.get('interaction-design').toString(); }],
+  ]) {
+    await editSnapshot(f.store, state => mutate(state.runs[source]));
+    await assert.rejects(f.api.decideNode(f.args), /completed project Creative handoff/);
+    await editSnapshot(f.store, state => undo(state.runs[source]));
+  }
+  const absent = await readyGate(h.db, h.companyId, row, { id: 'frontend-without-interaction' });
+  await editSnapshot(absent.store, state => {
+    state.runs[absent.run.id].nodeStates['classify-scope'].attempts[0].output.adlcProductMethods.product_scope.requiresInteractionDesign = true;
+  });
+  await assert.rejects(absent.api.decideNode(absent.args), /Frontend G2 approval requires/);
 });

@@ -14,7 +14,11 @@ export async function reconcileSeatRuntime({ event, host, engine, runs, decision
     const row = await getDispatch(companyId, intent.runId, nodeId, attempt, 'work');
     if (row?.agent_run_id !== agentRunId || !run) continue;
     const actual = { harness: reported(payload?.adapterType), model: reported(payload?.model) };
-    const failure = event.eventType === 'agent.run.failed' ? infrastructureFailure(payload?.error) : null;
+    // Native heartbeat events expose errorCode separately from the diagnostic message.
+    const failure = event.eventType === 'agent.run.failed'
+      ? infrastructureFailure({ code: payload?.errorCode }) ?? infrastructureFailure(payload?.error)
+        ?? (payload?.status === 'timed_out' ? 'timeout' : null)
+      : null;
     const state = run.nodeStates[nodeId];
     const current = run.status === 'running' && state?.status === 'pending' && state.attempts.length + 1 === attempt;
     let fallback = false;

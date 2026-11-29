@@ -4,8 +4,8 @@ const defaultVendors = { claude_local: 'anthropic', codex_local: 'openai' };
 export function infrastructureFailure(error) {
   const status = error?.status ?? error?.statusCode;
   if (status === 429 || (Number.isInteger(status) && status >= 500 && status < 600)) return 'http_' + status;
-  if (error?.name === 'TimeoutError' || error?.code === 'ETIMEDOUT') return 'timeout';
-  if (['auth_expired', 'model_offline'].includes(error?.code)) return error.code;
+  if (error?.name === 'TimeoutError' || ['ETIMEDOUT', 'timeout'].includes(error?.code)) return 'timeout';
+  if (['auth_expired', 'model_offline', 'provider_quota', 'adapter_engine_unavailable'].includes(error?.code)) return error.code;
   return null;
 }
 

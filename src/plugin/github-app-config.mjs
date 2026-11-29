@@ -10,6 +10,7 @@ const repositoryName = /^[\w.-]+\/[\w.-]+$/;
 const validatorId = /^[a-zA-Z0-9][\w.-]{0,127}$/;
 const prefix = /^[A-Z][A-Z0-9]{0,9}-$/;
 export const validContractIdPrefix = value => typeof value === 'string' && prefix.test(value);
+export const projectGitHubMode = (config, project) => project?.githubAccess ?? (config?.githubApp ? 'github-app' : 'paperclip');
 
 export const githubAppSchema = {
   type: 'object', additionalProperties: false, required: ['appId', 'installationId', 'privateKeyRef'],
@@ -27,7 +28,12 @@ export const githubAppSchema = {
 };
 
 export const githubPublicationProjectProperties = {
+  githubAccess: { type: 'string', enum: ['paperclip', 'github-app'], description: 'Use the project GitHub connection for native tasks, or retain a configured GitHub App for background jobs.' },
   githubRepositoryId: idSchema,
+  implementationMergeEnabled: gateSchema,
+  evidenceAppId: idSchema,
+  regressionCheck: labelSchema, defectCheck: labelSchema, correctionReplayCheck: labelSchema,
+  githubAuthors: { type: 'object', additionalProperties: labelSchema },
   contractPublication: {
     type: 'object', additionalProperties: false,
     properties: {
@@ -69,14 +75,30 @@ export function githubAppConfigErrors(config) {
       errors.add('github-project-invalid');
       continue;
     }
+    if (project.githubAccess !== undefined && !['paperclip', 'github-app'].includes(project.githubAccess)) errors.add('github-access-invalid');
+    if (project.githubAccess === 'github-app' && !validGitHubApp(config.githubApp)) errors.add('github-app-binding-incomplete');
+    if (project.repository !== undefined && (typeof project.repository !== 'string' || !repositoryName.test(project.repository) ||
+      project.repository.split('/').some(part => part === '.' || part === '..'))) errors.add('github-project-repository-invalid');
+    const native = projectGitHubMode(config, project) === 'paperclip';
+    if (native && (project.implementationMergeEnabled === true ||
+      gates.some(gate => project.contractPublication?.[gate] === true))) errors.add('paperclip-background-github-operations-unavailable');
     if (project.githubRepositoryId !== undefined && !validGitHubId(project.githubRepositoryId)) {
       errors.add('github-repository-id-invalid');
     }
+    if (project.implementationMergeEnabled !== undefined && typeof project.implementationMergeEnabled !== 'boolean') {
+      errors.add('github-implementation-config-invalid');
+    }
+    if (!native && project.implementationMergeEnabled === true && (!validGitHubApp(config.githubApp) ||
+        !validGitHubId(project.githubRepositoryId) || !repositoryName.test(project.repository ?? ''))) {
+      errors.add('github-implementation-binding-incomplete');
+    }
+    if (project.evidenceAppId !== undefined && !validGitHubId(project.evidenceAppId)) errors.add('github-evidence-app-invalid');
     if (project.contractPublication !== undefined && !validPublication(project.contractPublication)) {
       errors.add('github-publication-config-invalid');
     }
   }
   for (const project of enabledPublicationProjects(config)) {
+    if (projectGitHubMode(config, project) === 'paperclip') continue;
     if (!validGitHubApp(config.githubApp) || !validGitHubId(project.githubRepositoryId)
       || typeof project.repository !== 'string' || !repositoryName.test(project.repository)
       || project.repository.split('/').some(part => part === '.' || part === '..')

@@ -553,10 +553,15 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
         const withNativeInstructions = item => ({ ...item,
           description: [item.description, nativeGraphTransport, childExecutionInstructions].join('\n\n') });
         const basicRequest = supervisor ? { ...previousRequest, description: reviewDescriptions.current } : withNativeInstructions(previousRequest);
-        const request = selection && Object.keys(selection.adapterConfig).length
+        const originalRequest = selection && Object.keys(selection.adapterConfig).length
           ? { ...basicRequest, assigneeAdapterOverrides: { adapterConfig: selection.adapterConfig } } : basicRequest;
+        const repositoryWork = phase === 'work' && ['adlc', 'creative-team'].includes(run.packId) &&
+          node.produces?.some(kind => ['contract_publication_request', 'technical_publication_request', 'design_publication_request', 'implementation_pr'].includes(kind));
+        const request = repositoryWork ? { ...originalRequest, description: originalRequest.description +
+          '\n\nRead github in the scoped Graph API before publishing the PR. In paperclip mode, use the assigned native run’s managed git and gh commands with github.repository as the target. Check the authenticated repository with gh repo view OWNER/REPO and cite the resulting PR and head SHA. If the selected repository is missing, mismatched, or inaccessible, block this task with the reason. Leave contract status publication and merge receipts to the verifier.' } : originalRequest;
         const historicalRequest = { ...previousRequest, description: descriptionFor(true) };
         const previousRequests = [previousRequest, historicalRequest, withNativeInstructions(historicalRequest)];
+        if (repositoryWork) previousRequests.push(originalRequest);
         if (supervisor) {
           const legacyReviewRequest = { ...previousRequest, description: descriptionFor(false, true) };
           previousRequests.push(withNativeInstructions(previousRequest), legacyReviewRequest, withNativeInstructions(legacyReviewRequest),

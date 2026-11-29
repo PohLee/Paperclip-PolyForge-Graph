@@ -22,7 +22,7 @@ async function serialized(repository, operation) {
   }
 }
 
-export function createImplementationGitHubAdapter({ fetch, getInstallationToken, installedValidator, receipts, mergeActorLogin }) {
+export function createImplementationGitHubAdapter({ fetch, getInstallationToken, installedValidator, receipts, mergeActorLogin, readBlobResponse }) {
   const fetchImpl = fetch === undefined ? globalThis.fetch : fetch;
 
   async function request(repository, path, { method = 'GET', body, raw } = {}) {
@@ -31,7 +31,7 @@ export function createImplementationGitHubAdapter({ fetch, getInstallationToken,
       method, redirect: 'error',
       headers: {
         authorization: 'Bearer ' + token,
-        accept: raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json',
+        accept: raw && !readBlobResponse ? 'application/vnd.github.raw+json' : 'application/vnd.github+json',
         'x-github-api-version': '2022-11-28',
         ...(body ? { 'content-type': 'application/json' } : {}),
       },
@@ -44,12 +44,13 @@ export function createImplementationGitHubAdapter({ fetch, getInstallationToken,
       throw error;
     }
     if (response.status === 204) return;
+    if (raw && readBlobResponse) return readBlobResponse(response, raw);
     if (raw) return Buffer.from(await response.arrayBuffer());
     return response.json();
   }
 
   async function getRef({ repository, ref }) {
-    const result = await request(repository, 'git/' + encodePath(ref));
+    const result = await request(repository, 'git/' + encodePath(ref.replace(/^refs\//, 'ref/')));
     const commit = result?.object?.sha;
     return commit;
   }
@@ -63,7 +64,12 @@ export function createImplementationGitHubAdapter({ fetch, getInstallationToken,
     return new Map(tree.tree.map(entry => [entry.path, entry]));
   }
 
-  async function readFile(repository, path, ref) {
+  async function readFile(repository, path, ref, blobSha) {
+    if (readBlobResponse) {
+      if (!blobSha) blobSha = (await pinnedTree(repository, ref)).get(path)?.sha;
+      if (!sha.test(blobSha)) throw new Error('Missing pinned blob');
+      return request(repository, 'git/blobs/' + blobSha, { raw: blobSha });
+    }
     return request(repository, 'contents/' + encodePath(path) + '?ref=' + ref, { raw: true });
   }
 
@@ -82,7 +88,7 @@ export function createImplementationGitHubAdapter({ fetch, getInstallationToken,
       const entry = entries.get(path);
       if (!entry) return null;
       if (entry.type !== 'blob' || entry.mode !== '100644') throw contractPublicationError('contract-drift');
-      return readFile(repository, path, ref);
+      return readFile(repository, path, ref, entry.sha);
     };
   }
 
@@ -109,11 +115,11 @@ export function createImplementationGitHubAdapter({ fetch, getInstallationToken,
       if (!entry && file.status !== 'removed') throw new Error('Changed path is missing from head tree');
       changes.push({
         path: file.filename, previousPath: file.previous_filename, status: file.status, mode: entry?.mode,
-        bytes: entry?.type === 'blob' && entry.mode !== '120000'
-          ? await readFile(repository, file.filename, headSha) : undefined,
+        bytes: !readBlobResponse && entry?.type === 'blob' && entry.mode !== '120000'
+          ? await readFile(repository, file.filename, headSha, entry.sha) : undefined,
       });
     }
-    return { headSha, baseSha, baseRef: pr.base.ref, author: pr.user.login, changes };
+    return { headSha, baseSha, baseRef: pr.base.ref, author: pr.user.login, body: pr.body ?? '', changes };
   }
 
   async function getDependencyChanges({ repository, baseSha, headSha, changes }) {
@@ -287,7 +293,32 @@ export function createImplementationGitHubAdapter({ fetch, getInstallationToken,
     return reconcile(input, saved);
   }
 
-  const reads = { getRef, getPullSnapshot, loadValidator, getCheckStatus, getDependencyChanges };
+  async function comparePaths(repository, base, head) {
+    if (![base, head].every(value => sha.test(value))) throw new Error('Invalid comparison refs');
+    const comparison = await request(repository, 'compare/' + base + '...' + head);
+    if (comparison.merge_base_commit?.sha !== base || !Array.isArray(comparison.files) || comparison.files.length >= 300) {
+      throw new Error('Incomplete comparison or unrelated commits');
+    }
+    return comparison.files.flatMap(file => [file.filename, file.previous_filename].filter(Boolean));
+  }
+
+  async function checkRuns(repository, head) {
+    if (!sha.test(head)) throw new Error('Invalid check run commit');
+    const result = await request(repository, 'commits/' + head + '/check-runs?filter=latest&per_page=100');
+    if (!Array.isArray(result.check_runs) || result.total_count !== result.check_runs.length) throw new Error('Incomplete check runs');
+    return result.check_runs.filter(check => check.head_sha === head);
+  }
+
+  async function assertRedPaths(repository, red, paths) {
+    if (!sha.test(red)) throw new Error('Invalid red commit');
+    const commit = await request(repository, 'git/commits/' + red);
+    if (commit.sha !== red || commit.parents?.length !== 1) throw new Error('Red test must be a single-parent commit');
+    const changed = await comparePaths(repository, commit.parents[0].sha, red);
+    const tree = await pinnedTree(repository, red);
+    if (paths.some(path => !changed.includes(path) || tree.get(path)?.mode !== '100644')) throw new Error('Red commit does not contain the cited tests');
+  }
+
+  const reads = { getRef, getPullSnapshot, loadValidator, getCheckStatus, getDependencyChanges, comparePaths, checkRuns, assertRedPaths };
   return {
     ...reads,
     getMergeReceipt(input) {

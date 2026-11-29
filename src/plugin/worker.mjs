@@ -1,7 +1,9 @@
 import { githubAppConfigErrors } from './github-app-config.mjs';
+import { projectGitHubAccess } from './project-github.mjs';
 import { createAdlcContractVerify } from './adlc-contract-verify.mjs';
 import { reconcileSeatRuntime } from './seat-runtime.mjs';
 import { createSeatDispatch } from './seat-dispatch.mjs';
+import { implementationServices, executeImplementationRequests } from './adlc-implementation.mjs';
 import { discoverAdlcMerges } from './adlc-merge-discovery.mjs';
 import { createCapabilityCache } from './capability-cache.mjs';
 import { AuthorizationError } from './auth-error.mjs';
@@ -446,7 +448,7 @@ async function command({ companyId, issueId, body, hostActor }) {
       ? { workflowInput: payload.workflowInput } : object(payload.input);
     const parent = input.parentRunId ? await engine.getRun(input.parentRunId) : null;
     const deliveryId = parent?.input?.deliveryId ?? parent?.input?.paperclipIssueId ?? issueId;
-    const usesAutomationCeiling = (pack.id === 'adlc' && graphId === 'verification' && graph?.version === '0.1.9')
+    const usesAutomationCeiling = (pack.id === 'adlc' && graphId === 'verification' && ['0.1.9', '0.1.10'].includes(graph?.version))
       || (pack.id === 'creative-team' && graphId === 'g3-visual-contract' && ['0.1.1', '0.1.2'].includes(graph?.version));
     if (usesAutomationCeiling && projectId) {
       const operator = await host.config?.get(companyId);
@@ -670,6 +672,14 @@ async function dashboard(companyId, issueId = null, runId = null, hostActor = nu
       item.nodeId === issueDispatch.node_id && item.phase === 'supervisor' &&
       item.selfReviewRef?.attempt === issueDispatch.attempt)) : [];
   const runDecisions = run && !reviewScope ? await engine.listDecisions({ runId }) : [];
+  let github;
+  if (run?.input.projectId && !reviewScope && ['adlc', 'creative-team'].includes(run.packId)) {
+    try {
+      github = await projectGitHubAccess(host, companyId, run.input.projectId, await host.config.get(companyId));
+    } catch {
+      github = { repository: null, reason: 'project-repository-unavailable' };
+    }
+  }
   const mergeDecisions = (primary, additional) => [...new Map([...primary, ...additional].map((item) => [item.id, item])).values()]
     .sort((a, b) => String(a.at).localeCompare(String(b.at)));
   return {
@@ -698,6 +708,7 @@ async function dashboard(companyId, issueId = null, runId = null, hostActor = nu
     ready: run && !reviewScope && !runHostError ? await engine.getReadyNodes(runId) : [],
     work: workItems,
     blocked: run && !reviewScope ? await engine.getBlockedNodes(runId) : [],
+    github,
     mergeRequests: run && !reviewScope ? await listMergeRequests(host.db, companyId, run.id) : [],
     decisions: run && !reviewScope ? mergeDecisions(runDecisions, dispatchRequests) : [],
     interventions: run && !reviewScope ? await interventionReport(engine, runId) : undefined,
@@ -732,9 +743,7 @@ const plugin = definePlugin({
       ...creative,
       forRun: scope => ({
         ...(creative.forRun?.(scope) ?? creative.services),
-        ...(scope.run?.packId === 'adlc' && scope.run.graph.id === 'verification' && scope.run.graph.version === '0.1.9' ? {
-          inspectImplementationPull: async () => { throw new Error('implementation PR inspection not yet enabled'); },
-        } : {}),
+        ...implementationServices(ctx, scope, engineFor),
         getProjectConfig: async projectId => (await ctx.config?.get(scope.companyId))?.adlcProjects?.[projectId] ?? {},
       }),
     };
@@ -850,6 +859,8 @@ const plugin = definePlugin({
       resolveAdapter: packHostAdapters.resolve, runtimeBindingError: packHostAdapters.runtimeBindingError }));
     const contractVerify = createAdlcContractVerify({ host: ctx, engineFor,
       resolveAdapter: packHostAdapters.resolve, runtimeBindingError: packHostAdapters.runtimeBindingError });
+    ctx.jobs.register('adlc-implementation-merge', () => executeImplementationRequests({ host: ctx, engineFor,
+      resolveAdapter: packHostAdapters.resolve, runtimeBindingError: packHostAdapters.runtimeBindingError }));
     ctx.jobs.register('adlc-contract-verify', contractVerify.tick);
     ctx.jobs.register('product-decision-reconcile', async () => {
       for (const companyId of await listGraphCompanies(ctx.db)) {

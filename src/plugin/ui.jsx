@@ -569,6 +569,9 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
     </section> : null}
 
     <section className="pfg-section" aria-label="Current Graph work"><h3>Current work</h3>
+      {data.github?.mode === 'paperclip' && data.mergeRequests?.some(item => item.disposition === 'admitted' &&
+        [undefined, 'verified', 'verification-failed'].includes(item.executionState)) &&
+        <p>Paperclip received the publication or merge request. Its GitHub connection supports repository work during an agent task. Background verification and merge are unavailable through this connection on this host.</p>}
       {data.blocked?.length ? <div className="pfg-work-list">{data.blocked.map((item) => <div className="pfg-work-row" key={item.id}>
         <span><strong>{title(item.id)}</strong><br /><span className="pfg-code">{item.id}</span><br /><span className="pfg-quiet">Missing: {item.missingInputs?.join(', ')}</span></span><Status value="blocked" />
       </div>)}</div> : null}

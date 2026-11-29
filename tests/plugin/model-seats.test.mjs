@@ -54,6 +54,11 @@ test('fallback requires infrastructure failure and rechecks vendors with existin
   assert.equal(fallback.agentId, 'open');
   assert.equal(fallback.fallbackReason, 'http_429');
   assert.equal(fallback.fallbackIndex, 1);
+  for (const code of ['provider_quota', 'adapter_engine_unavailable']) {
+    const [, nativeFallback] = planModelSeats({ ...input, pinned, failureBySeat: { b: { code } } });
+    assert.equal(nativeFallback.agentId, 'open');
+    assert.equal(nativeFallback.fallbackReason, code);
+  }
   assert.equal(planModelSeats({ ...input, pinned, seats: [seats[0], { ...seats[1], roleAgentIds: ['codex'] }],
     failureBySeat: { b: { status: 429 } } }), null);
   assert.equal(seatUnavailable({ onUnavailable: 'wait', waitDeadlineMs: 100 }, 1, 100), 'waiting_seats');
@@ -76,6 +81,32 @@ test('a timeout without confirmed retry safety records runtime provenance and le
   });
   assert.deepEqual(records[0].evidence[0].actual, { harness: 'claude_local', model: 'unverified' });
   assert.equal(records[0].evidence[0].fallback, false);
+});
+
+test('native failures retry a read-only seat only for reported infrastructure errors', async () => {
+  const selection = planModelSeats(input)[0];
+  for (const [status, errorCode, expected] of [
+    ['failed', 'provider_quota', 'provider_quota'],
+    ['timed_out', null, 'timeout'],
+    ['failed', 'acpx_turn_failed', null],
+  ]) {
+    let decision, retries = 0;
+    await reconcileSeatRuntime({
+      event: { companyId: 'company', entityId: 'agent-run', eventType: 'agent.run.failed',
+        payload: { status, errorCode, error: 'provider_quota' } },
+      host: { manifest: { id: 'plugin' }, config: { get: async () => ({
+        adlcProjects: { project: { sideEffectFreeNodes: { review: ['inspect'] } } },
+      }) }, issues: { get: async () => ({ status: 'todo', assigneeAgentId: 'claude' }) } },
+      engine: { recordDecision: async input => { decision = input; return input; } },
+      runs: { run: { id: 'run', status: 'running', graph: { id: 'review' }, input: { projectId: 'project' },
+        nodeStates: { inspect: { status: 'pending', attempts: [] } } } },
+      decisions: [{ type: 'model-seat-dispatch', runId: 'run', nodeId: 'inspect', evidence: [{ attempt: 1, selection }] }],
+      getDispatch: async () => ({ agent_run_id: 'agent-run', issue_id: 'issue', agent_id: 'claude' }),
+      dispatch: { retryNode: async () => { retries++; return { nextAttempt: null }; } },
+    });
+    assert.equal(decision.evidence[0].failure, expected);
+    assert.equal(retries, expected ? 1 : 0);
+  }
 });
 
 test('declared seats require configuration and a resumed seat wait uses new keys', async () => {
@@ -133,4 +164,16 @@ test('technical design resolves the reviewer exclusion against the pinned author
   assert.equal((await resolve(args)).status, 'blocked');
   config.roleBindings['lead-engineer'] = 'codex';
   assert.equal((await resolve(args)).selection.name, 'implementation-goldfish');
+});
+
+test('an ordinary task inherits Paperclip unless a project selects a node model', async () => {
+  const node = { id: 'attribute-b', type: 'task', role: 'principal-engineer' };
+  const project = {};
+  const resolve = createSeatDispatch({ manifest: { id: 'plugin' }, agents: { list: async () => agents },
+    config: { get: async () => ({ adlcProjects: { project } }) } }, seatRules);
+  const args = { run: { id: 'run', packId: 'adlc', graph: { id: 'retro-correct', nodes: [node] }, input: { projectId: 'project' } },
+    node, companyId: 'company', engine: { listDecisions: async () => [] }, config: { roleBindings: { 'principal-engineer': 'codex' } }, attempt: 1 };
+  assert.equal(await resolve(args), null);
+  project.seats = { 'attribute-b': { model: 'review-model', reasoning: 'high' } };
+  assert.deepEqual((await resolve(args)).selection.adapterConfig, { model: 'review-model', modelReasoningEffort: 'high' });
 });

@@ -1,5 +1,6 @@
 import { compatibilityIssues } from '../core/compatibility.mjs';
 import { resourceKey } from './catalog.mjs';
+import { githubWorkspaceRepository } from './project-github.mjs';
 
 const list = value => Array.isArray(value) ? value : [];
 const object = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -61,12 +62,16 @@ function projectReadiness(project) {
   checks.push(nonempty(repo)
     ? ready('repository', 'A repository is configured for the project.')
     : blocked('repository', 'No repository is configured for the project.', 'Connect a project repository.'));
-  const location = workspace.cwd ?? workspace.remoteWorkspaceRef;
+  const location = workspace.path ?? workspace.cwd ?? workspace.remoteWorkspaceRef;
+  const projectCheckout = workspace.projectId === project.id && githubWorkspaceRepository(workspace.repoUrl) &&
+    nonempty(project.gitAuthorizationGrantId);
   checks.push(project.workspaceReadError
     ? unknown('workspace', 'Primary workspace details could not be read from Paperclip.', 'Grant project workspace read access and retry.')
-    : nonempty(location)
-      ? ready('workspace', 'A project workspace location is configured.')
-      : blocked('workspace', 'No project workspace location is configured.', 'Configure the project workspace.'));
+    : projectCheckout
+      ? ready('workspace', 'A GitHub repository and project authorization are configured for Paperclip checkout.')
+      : nonempty(location)
+        ? ready('workspace', 'A project workspace location is configured.')
+        : blocked('workspace', 'No project workspace location is configured.', 'Configure the project workspace.'));
   return { projectId: project.id, name: project.name ?? project.id, status: statusOf(checks), checks };
 }
 

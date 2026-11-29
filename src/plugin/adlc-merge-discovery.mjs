@@ -3,6 +3,7 @@ import { canonical } from '../core/canonical.mjs';
 import { bindCandidateArtifact, currentCandidates } from '../core/engine.mjs';
 import { governedPackGraph, hasValidPackSnapshot } from './pack-host-support.mjs';
 import { mergeProducers } from './trusted-pack-adapters.mjs';
+import { projectGitHubAccess } from './project-github.mjs';
 import { PaperclipStore, advanceMergeDiscovery, markMergeDiscoveryAttempt, pendingMergeDiscovery,
   rejectSupersededMergeRequests, revokeUntrustedMergeRequests, saveMergeRequest } from './store.mjs';
 
@@ -147,7 +148,7 @@ export async function resolveCurrentMergeAdmission({ companyId, run, runs, decis
   return { payload, decision, manifest: { ...payload.manifest, bytes } };
 }
 
-async function discoverRun({ host, companyId, revision, run, runs, projects, decisions, resolveAdapter, runtimeBindingError }) {
+async function discoverRun({ host, companyId, revision, run, runs, config, decisions, resolveAdapter, runtimeBindingError }) {
   let operation = 'runtime-binding';
   try {
     const producers = mergeProducers.filter(row => row.packId === run.packId &&
@@ -170,8 +171,9 @@ async function discoverRun({ host, companyId, revision, run, runs, projects, dec
       const artifactRef = node.attempts.at(-1).artifacts?.findLast(ref => ref.kind === kind) ?? null;
       const payload = artifactRef ? descriptor?.candidatePayload(run, { ...artifactRef, nodeId }) ?? null : null;
       const projectId = run.input.projectId;
-      const project = typeof projectId === 'string' && projectId && Object.hasOwn(projects, projectId) ? projects[projectId] : null;
-      const repository = repositoryName(project?.repository);
+      const project = config?.adlcProjects?.[projectId] ?? {};
+      const access = await projectGitHubAccess(host, companyId, projectId, config);
+      const repository = repositoryName(access.mode === 'paperclip' ? access.repository : project.repository);
       const admissionReason = !bindingReason || bindingReason === 'untrusted-ancestor-binding'
         ? checkAdmission({ run, row, descriptor, payload, decisions, project, companyId, repository }) : null;
       const reason = admissionReason ?? bindingReason;
@@ -200,12 +202,12 @@ export async function discoverAdlcMerges({ host, resolveAdapter, runtimeBindingE
     try {
       const snapshot = await new PaperclipStore(db, companyId).read();
       if (!snapshot || snapshot.revision <= Number(lastRevision)) continue;
-      const projects = (await host.config?.get(companyId))?.adlcProjects ?? {};
+      const config = await host.config?.get(companyId);
       const decisions = new Map(snapshot.decisions.map(decision => [decision.id, decision]));
       let failed = false;
       for (const run of Object.values(snapshot.runs)) {
         if (!await discoverRun({ host, companyId, revision: snapshot.revision, run, runs: snapshot.runs,
-          projects, decisions, resolveAdapter, runtimeBindingError })) failed = true;
+          config, decisions, resolveAdapter, runtimeBindingError })) failed = true;
       }
       if (failed) {
         await markMergeDiscoveryAttempt(db, companyId);
