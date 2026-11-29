@@ -663,7 +663,7 @@ export function createAdlcContractVerify({ host, engineFor, resolveAdapter, runt
       if (!validGitHubApp(app)) continue;
       const installationTokenProvider = createInstallationTokenProvider({ host, companyId, app, fetch });
       for (const [id, value] of Object.entries(config.adlcProjects ?? {})) {
-        if (!Object.values(publications).some(({ gate }) => value?.contractPublication?.[gate] === true)
+        if (value?.githubAccess === 'paperclip' || !Object.values(publications).some(({ gate }) => value?.contractPublication?.[gate] === true)
             || (value.id !== undefined && value.id !== id)
             || githubAppConfigErrors({ githubApp: app, adlcProjects: { [id]: value } }).length) continue;
         const project = { ...value, id };

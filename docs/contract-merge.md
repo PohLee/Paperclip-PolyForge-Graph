@@ -2,7 +2,13 @@
 
 G2 publishes the product section of a contract under `knowledge/contracts`. G3 and G4 publish its design and technical sections. The author opens a proposal PR for one gate from `contract/<type>-<slug>_<contractId>` to `main` and supplies its PR number to the publication node for that gate. PolyForge verifies the proposal and posts a commit status. A human or GitHub auto-merge merges the PR. The worker verifies the landed contract before recording a receipt. The legacy Host contract merge action has been removed.
 
-## Configure the project
+## Start with the project's Paperclip connection
+
+Select the GitHub repository in the Paperclip project and authorize its GitHub connection. PolyForge resolves the repository from the project's primary workspace. PR-producing tasks use Paperclip's managed `git` and `gh` under the active run's GitHub identity. Paperclip evaluates that identity's access at execution time. A project can set `githubAccess` to `paperclip` to select this mode even in a company that has an existing verifier App. With no company App this is the default. An existing configured repository must match the selected workspace.
+
+Paperclip document approval, native PR authoring, and the repository's own GitHub Actions can use this setup. In Paperclip 2026.1117.0 the SDK restricts project Git credentials to host-issued project lifecycle and workspace operations. A plugin timer cannot use the project's connection to post a contract status, re-read the merged bytes for a receipt, inspect trusted G5 checks, or execute a merge. An admitted request remains pending at that boundary, including after someone merges the PR on GitHub. Downstream graphs requiring a verified contract pin must wait for that receipt.
+
+## Configure an existing background verifier
 
 1. Install a GitHub App on the project repository with **Metadata read**, **Contents read**, **Pull requests read**, and **Commit statuses write**.
 2. Store the App's private key in Paperclip Secrets. Set `githubApp.appId`, `githubApp.installationId`, and `githubApp.privateKeyRef` in the company's plugin configuration.

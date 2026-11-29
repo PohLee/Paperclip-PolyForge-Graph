@@ -77,3 +77,13 @@ test('a codebase path alone does not prove a primary workspace is configured', (
   assert.equal(result.projects[0].status, 'blocked');
   assert.ok(result.projects[0].checks.some(item => item.id === 'workspace' && item.status === 'blocked'));
 });
+
+test('a Paperclip-authorized GitHub primary workspace supports checkout without a fixed path', () => {
+  const source = { ...project, gitAuthorizationGrantId: 'grant', primaryWorkspace: {
+    projectId: project.id, id: 'workspace', repoUrl: 'https://github.com/owner/project.git' } };
+  const result = value => assessCompanyReadiness({ ...input, projects: [value] }).projects[0].status;
+  assert.equal(result(source), 'ready');
+  assert.equal(result({ ...source, gitAuthorizationGrantId: null }), 'blocked');
+  assert.equal(result({ ...source, primaryWorkspace: { ...source.primaryWorkspace, projectId: 'other' } }), 'blocked');
+  assert.equal(result({ ...source, workspaceReadError: true }), 'unknown');
+});

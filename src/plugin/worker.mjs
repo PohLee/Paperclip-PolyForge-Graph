@@ -1,4 +1,5 @@
 import { githubAppConfigErrors } from './github-app-config.mjs';
+import { projectGitHubAccess } from './project-github.mjs';
 import { createAdlcContractVerify } from './adlc-contract-verify.mjs';
 import { reconcileSeatRuntime } from './seat-runtime.mjs';
 import { createSeatDispatch } from './seat-dispatch.mjs';
@@ -671,6 +672,14 @@ async function dashboard(companyId, issueId = null, runId = null, hostActor = nu
       item.nodeId === issueDispatch.node_id && item.phase === 'supervisor' &&
       item.selfReviewRef?.attempt === issueDispatch.attempt)) : [];
   const runDecisions = run && !reviewScope ? await engine.listDecisions({ runId }) : [];
+  let github;
+  if (run?.input.projectId && !reviewScope && ['adlc', 'creative-team'].includes(run.packId)) {
+    try {
+      github = await projectGitHubAccess(host, companyId, run.input.projectId, await host.config.get(companyId));
+    } catch {
+      github = { repository: null, reason: 'project-repository-unavailable' };
+    }
+  }
   const mergeDecisions = (primary, additional) => [...new Map([...primary, ...additional].map((item) => [item.id, item])).values()]
     .sort((a, b) => String(a.at).localeCompare(String(b.at)));
   return {
@@ -699,6 +708,7 @@ async function dashboard(companyId, issueId = null, runId = null, hostActor = nu
     ready: run && !reviewScope && !runHostError ? await engine.getReadyNodes(runId) : [],
     work: workItems,
     blocked: run && !reviewScope ? await engine.getBlockedNodes(runId) : [],
+    github,
     mergeRequests: run && !reviewScope ? await listMergeRequests(host.db, companyId, run.id) : [],
     decisions: run && !reviewScope ? mergeDecisions(runDecisions, dispatchRequests) : [],
     interventions: run && !reviewScope ? await interventionReport(engine, runId) : undefined,

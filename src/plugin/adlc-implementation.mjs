@@ -52,6 +52,7 @@ async function connection(host, companyId, run, repository, pullNumber, write = 
       run.input.paperclipCompanyId !== companyId || (write && project.implementationMergeEnabled !== true)) {
     throw new Error('Project repository or merge permission is unavailable');
   }
+  if (project.githubAccess === 'paperclip' || !config?.githubApp) throw new Error('Paperclip does not expose project GitHub API operations to this plugin invocation');
   const transport = createHostGitHubTransport(host);
   const tokens = createInstallationTokenProvider({ host, companyId, app: config.githubApp,
     allowedPermissions: write ? githubMergePermissions : githubInspectionPermissions });
@@ -195,7 +196,7 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
         if (!run) throw new Error('Unknown run');
         const config = await host.config.get(companyId);
         const settings = config?.adlcProjects?.[run.input.projectId];
-        if (settings?.implementationMergeEnabled !== true) return null;
+        if (settings?.implementationMergeEnabled !== true || settings.githubAccess === 'paperclip') return null;
         const project = { ...settings, id: run.input.projectId };
         const admitted = await resolveCurrentMergeAdmission({ companyId, run, runs: state.runs, occurrence: row,
           project, decisions: new Map(state.decisions.map(item => [item.id, item])), resolveAdapter, runtimeBindingError });

@@ -14,6 +14,12 @@ const project = { repository: pr.repository, githubRepositoryId: 42, evidenceApp
 const app = { appId: 11, installationId: 12,
   privateKeyRef: { type: 'secret_ref', secretId: '12345678-1234-1234-1234-123456789abc' } };
 
+test('choosing Paperclip for a project never falls back to a company verifier credential', async () => {
+  const host = { config: { get: async () => ({ githubApp: app, adlcProjects: { p: { ...project, githubAccess: 'paperclip' } } }) },
+    secrets: { resolve: () => assert.fail('Unexpected credential lookup') }, http: { fetch: () => assert.fail('Unexpected GitHub request') } };
+  await assert.rejects(implementationServices(host, { companyId, run }).inspectCorrectionPull(pr), /does not expose project GitHub API/);
+});
+
 function inspector() {
   const observation = { appId: project.evidenceAppId, redResult: 'failure', changed: [fixPath], replayHead: head };
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });

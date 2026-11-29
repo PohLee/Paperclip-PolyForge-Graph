@@ -1,7 +1,7 @@
 import semver from 'semver';
 
 export const CORE_RUNTIME = Object.freeze({
-  version: '0.8.10',
+  version: '0.8.11',
   schemaVersion: 1,
   contracts: Object.freeze({ graph: 1, decision: 1, evidence: 1 }),
   capabilities: Object.freeze({

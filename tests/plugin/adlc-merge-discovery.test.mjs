@@ -26,7 +26,7 @@ const subject = candidate => ({ artifactId: candidate.id, version: candidate.ver
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const agent = role => ({ id: role, executionId: role + '-session', kind: 'agent', roles: [role] });
 const owner = { id: 'owner', kind: 'human', executionId: null, roles: ['human-owner'] };
-const project = { id: 'project', ownerId: owner.id, repository: 'example/app' };
+const project = { id: 'project', ownerId: owner.id, repository: 'example/app', githubAccess: 'github-app' };
 const pins = [{ section: 'product', contractId: 'P1', commit: '1'.repeat(40) },
   { section: 'technical', contractId: 'T1', commit: '2'.repeat(40) }];
 const pr = { id: 'pr:example/app#10', version: 'a'.repeat(40), repository: 'example/app', pullNumber: 10, headSha: 'a'.repeat(40) };
@@ -424,6 +424,25 @@ async function publishedProducer(h, row, { completeRun, ...options } = {}) {
   await publish(fixture, decision, { completeRun });
   return { ...fixture, decision };
 }
+
+test('native project discovery binds the workspace repository and keeps a real receipt pending', postgresOnly, async t => {
+  const h = await migratedHost(t);
+  h.config.adlcProjects.project = { ...project, githubAccess: 'paperclip' };
+  delete h.config.adlcProjects.project.repository;
+  h.host.projects = { getPrimaryWorkspace: async (id, company) => {
+    assert.equal(id, 'project');
+    assert.equal(company, h.companyId);
+    return { id: 'workspace', projectId: id, repoUrl: 'https://github.com/example/app.git' };
+  } };
+  const f = await publishedProducer(h, mergeProducers[0]);
+  await h.discover();
+  await h.verify();
+  const [request] = await listMergeRequests(h.db, h.companyId, f.run.id);
+  assert.equal(request.disposition, 'admitted');
+  assert.equal(request.request.repository, 'example/app');
+  assert.equal(request.executionState, undefined);
+  assert.deepEqual((await f.engine.getRun(f.run.id)).contractMerges ?? [], []);
+});
 
 test('missing adapter observations preserve admitted requests and can be replaced with validated requests', postgresOnly, async t => {
   const h = await migratedHost(t);
