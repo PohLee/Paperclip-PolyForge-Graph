@@ -28,6 +28,10 @@ export const githubAppSchema = {
 
 export const githubPublicationProjectProperties = {
   githubRepositoryId: idSchema,
+  implementationMergeEnabled: gateSchema,
+  evidenceAppId: idSchema,
+  regressionCheck: labelSchema, defectCheck: labelSchema, correctionReplayCheck: labelSchema,
+  githubAuthors: { type: 'object', additionalProperties: labelSchema },
   contractPublication: {
     type: 'object', additionalProperties: false,
     properties: {
@@ -72,6 +76,14 @@ export function githubAppConfigErrors(config) {
     if (project.githubRepositoryId !== undefined && !validGitHubId(project.githubRepositoryId)) {
       errors.add('github-repository-id-invalid');
     }
+    if (project.implementationMergeEnabled !== undefined && typeof project.implementationMergeEnabled !== 'boolean') {
+      errors.add('github-implementation-config-invalid');
+    }
+    if (project.implementationMergeEnabled === true && (!validGitHubApp(config.githubApp) ||
+        !validGitHubId(project.githubRepositoryId) || !repositoryName.test(project.repository ?? ''))) {
+      errors.add('github-implementation-binding-incomplete');
+    }
+    if (project.evidenceAppId !== undefined && !validGitHubId(project.evidenceAppId)) errors.add('github-evidence-app-invalid');
     if (project.contractPublication !== undefined && !validPublication(project.contractPublication)) {
       errors.add('github-publication-config-invalid');
     }

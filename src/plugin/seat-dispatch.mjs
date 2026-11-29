@@ -2,27 +2,31 @@ import { planModelSeats, seatUnavailable } from './model-seats.mjs';
 
 export function createSeatDispatch(host, rules) {
   return async function resolveSeat({ companyId, engine, run, node, config, attempt }) {
-    if (run.packId !== 'adlc' || !node.seat) return null;
+    if (run.packId !== 'adlc' && run.packId !== 'creative-team') return null;
     const operator = await host.config?.get(companyId);
     const project = operator?.adlcProjects?.[run.input.projectId];
-    const group = project?.seatGroups?.[run.graph.id]?.find(item => Object.hasOwn(item, node.id));
+    const slot = project?.seats?.[node.id];
+    const runOverride = run.startedBy?.kind === 'human' && run.startedBy.roles?.includes('human-owner') && run.input.seatOverrides?.[node.id];
+    const standalone = !node.seat && node.type === 'task' && (slot || runOverride);
+    if (!node.seat && !standalone) return null;
+    const group = standalone ? { [node.id]: true } : project?.seatGroups?.[run.graph.id]?.find(item => Object.hasOwn(item, node.id));
     if (!group) return { status: 'blocked', reason: 'Declared model seat has no project configuration' };
     if (!rules.resolveSeatOrder || !rules.checkSeatConstraints) return { status: 'blocked', reason: 'Installed Pack does not support model seats' };
     const declarations = Object.keys(group).map(nodeId =>
-      [nodeId, run.graph.nodes.find(item => item.id === nodeId)?.seat]);
+      [nodeId, standalone ? { name: nodeId, minSeats: 1, onUnavailable: 'block' } : run.graph.nodes.find(item => item.id === nodeId)?.seat]);
     const undeclared = declarations.find(([, seat]) => !seat);
     if (undeclared) return { status: 'blocked', reason: `Model seat group member ${undeclared[0]} has no Graph seat declaration` };
     const declaration = declarations.find(([nodeId]) => nodeId === node.id)[1];
     const seats = declarations.map(([nodeId, declaration]) => {
       const role = run.graph.nodes.find(item => item.id === nodeId)?.role;
       const roleAgentIds = [config.roleBindings?.[run.packId + ':' + role], config.roleBindings?.[role]].filter(Boolean);
-      const slot = project.seats?.[nodeId] ?? project.seats?.[declaration.name];
+      const slot = project?.seats?.[nodeId] ?? project?.seats?.[declaration.name];
       const profileName = typeof slot === 'string' ? slot : slot?.profile ?? declaration.name;
       return { name: declaration.name, declaration, roleAgentIds,
         boundAgentId: config.roleBindings?.[run.packId + ':' + role] ?? config.roleBindings?.[role],
-        layers: { companyProfile: operator.adlcProfiles?.[profileName], projectProfile: project.profiles?.[profileName],
+        layers: { companyProfile: operator?.adlcProfiles?.[profileName], projectProfile: project?.profiles?.[profileName],
           projectNodeSeat: typeof slot === 'object' ? slot : undefined,
-          runOverride: run.startedBy?.kind === 'human' && run.startedBy.roles.includes('human-owner')
+          runOverride: run.startedBy?.kind === 'human' && run.startedBy.roles?.includes('human-owner')
             ? run.input.seatOverrides?.[nodeId] : undefined },
       };
     });

@@ -142,7 +142,7 @@ function projectReceipts(project, snapshot) {
     event.repository?.toLowerCase() === project.repository.toLowerCase());
 }
 
-function sectionReceipts(project, { run, decision, snapshot }, section) {
+function sectionReceipts(project, { run, decision, snapshot, manifest }, section) {
   const pin = productPin(run);
   const receipts = projectReceipts(project, snapshot);
   const history = receipts.filter(event => event.contractId === pin.contractId);
@@ -164,6 +164,14 @@ function sectionReceipts(project, { run, decision, snapshot }, section) {
       throw stale();
     }
   }
+  const approved = JSON.parse(manifest.bytes);
+  const matches = ref => (ref?.id === pin.contractId && ref.version === pin.commit)
+    || (typeof currentReceipt.manifestId === 'string' && ref?.id === currentReceipt.manifestId &&
+      ref.version === currentReceipt.revisionId);
+  const productRef = section === 'design' ? approved.productContractRef :
+    run.input.versioned_requirement ?? approved.productContractRef;
+  if (!matches(productRef) || (approved.productContractRef && !matches(approved.productContractRef)) ||
+    (section === 'design' && !matches(run.input.approved_product_contract))) throw differs();
   return { currentReceipt, latestReceipt: history.at(-1), sectionReceipt };
 }
 

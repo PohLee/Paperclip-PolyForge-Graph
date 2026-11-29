@@ -1,0 +1,228 @@
+import { isDeepStrictEqual } from 'node:util';
+import { assertImplementationChecks, mergeImplementation } from '../host/implementation-merge.mjs';
+import { createImplementationGitHubAdapter } from '../host/implementation-github.mjs';
+import { normalizedPins, resolveCurrentMergeAdmission } from './adlc-merge-discovery.mjs';
+import { createInstallationTokenProvider, githubInspectionPermissions, githubMergePermissions } from './github-installation-token.mjs';
+import { validGitHubId } from './github-app-config.mjs';
+import { createHostGitHubTransport, readGitHubBlob } from './github-http-transport.mjs';
+import { PaperclipStore, table } from './store.mjs';
+import { modelSeatRules } from './trusted-pack-adapters.mjs';
+
+export function pullPins(body) {
+  const blocks = [...body.matchAll(/^\x60{3}polyforge-contract-pins\r?\n([\s\S]*?)^\x60{3}[ \t]*\r?$/gm)];
+  if (blocks.length !== 1) throw new Error('Expected one polyforge-contract-pins block in PR body');
+  const pins = JSON.parse(blocks[0][1]);
+  if (!normalizedPins(pins)) throw new Error('Invalid PR contract pins');
+  return pins;
+}
+
+function journal(db, repositoryId, pullNumber) {
+  const name = table(db.namespace, 'adlc_implementation_receipts');
+  const key = [repositoryId, pullNumber];
+  let previous = null;
+  return {
+    async get() {
+      const rows = await db.query('SELECT receipt FROM ' + name + ' WHERE repository_id=$1 AND pull_number=$2', key);
+      previous = rows[0]?.receipt ?? null;
+      if (typeof previous === 'string') previous = JSON.parse(previous);
+      return previous;
+    },
+    async set(_, value) {
+      const result = previous === null
+        ? await db.execute('INSERT INTO ' + name + ' VALUES ($1,$2,$3::jsonb) ON CONFLICT DO NOTHING', [...key, JSON.stringify(value)])
+        : await db.execute('UPDATE ' + name + ' SET receipt=$3::jsonb WHERE repository_id=$1 AND pull_number=$2 AND receipt=$4::jsonb',
+          [...key, JSON.stringify(value), JSON.stringify(previous)]);
+      if (result.rowCount !== 1) throw new Error('Concurrent merge receipt update');
+      previous = value;
+    },
+    async delete() {
+      const result = await db.execute('DELETE FROM ' + name + ' WHERE repository_id=$1 AND pull_number=$2 AND receipt=$3::jsonb',
+        [...key, JSON.stringify(previous)]);
+      if (result.rowCount !== 1) throw new Error('Concurrent merge receipt update');
+      previous = null;
+    },
+  };
+}
+
+async function connection(host, companyId, run, repository, pullNumber, write = false) {
+  const config = await host.config.get(companyId);
+  const project = { ...config?.adlcProjects?.[run.input.projectId], id: run.input.projectId };
+  if (!validGitHubId(project.githubRepositoryId) || !Number.isSafeInteger(pullNumber) || pullNumber < 1 ||
+      !/^[\w.-]+\/[\w.-]+$/.test(repository) || project.repository?.toLowerCase() !== repository.toLowerCase() ||
+      run.input.paperclipCompanyId !== companyId || (write && project.implementationMergeEnabled !== true)) {
+    throw new Error('Project repository or merge permission is unavailable');
+  }
+  const transport = createHostGitHubTransport(host);
+  const tokens = createInstallationTokenProvider({ host, companyId, app: config.githubApp,
+    allowedPermissions: write ? githubMergePermissions : githubInspectionPermissions });
+  const prefix = 'https://api.github.com/repos/' + repository + '/';
+  const github = createImplementationGitHubAdapter({
+    getInstallationToken: () => tokens.getToken({ repositoryId: project.githubRepositoryId }),
+    fetch: (url, options) => {
+      if (!url.startsWith(prefix)) throw new Error('Unexpected repository');
+      return transport('https://api.github.com/repositories/' + project.githubRepositoryId + '/' + url.slice(prefix.length), options);
+    },
+    installedValidator: { judgeVerificationManifest: modelSeatRules.judgeVerificationManifest,
+      async readVerificationCriteria({ receipt, productReceipt }, { readFile }) {
+        const folder = receipt.folder ?? productReceipt?.folder;
+        if (!folder) throw new Error('Missing contract folder');
+        return JSON.parse(await readFile(folder + '/product/criteria.json'));
+      } },
+    receipts: journal(host.db, project.githubRepositoryId, pullNumber), readBlobResponse: readGitHubBlob,
+  });
+  async function snapshot() {
+    const baseSha = await github.getRef({ repository, ref: 'refs/heads/main' });
+    return github.getPullSnapshot({ repository, pullNumber, baseSha });
+  }
+  async function completedCheck(head, name) {
+    if (!validGitHubId(project.evidenceAppId) || !name) throw new Error('A trusted CI evidence App and check name are required');
+    const matches = (await github.checkRuns(repository, head)).filter(check =>
+      check.app?.id === project.evidenceAppId && check.name === name);
+    if (matches.length !== 1 || matches[0].status !== 'completed') {
+      throw new Error('Missing expected trusted CI result');
+    }
+    return matches[0];
+  }
+  async function trustedCheck(head, name, conclusion) {
+    const check = await completedCheck(head, name);
+    if (check.conclusion !== conclusion) throw new Error('Missing expected trusted CI result');
+    return check;
+  }
+  github.assertRegressionCheck = async ({ headSha, name }) => {
+    if (!name || name !== project.regressionCheck) throw new Error('Full regression check must match project configuration');
+    await trustedCheck(headSha, name, 'success');
+  };
+  github.assertPullPins = (pr, pins) => {
+    if (!isDeepStrictEqual(normalizedPins(pullPins(pr.body)), normalizedPins(pins))) throw new Error('PR contract pins changed');
+  };
+  return { project, app: config.githubApp, github, snapshot, trustedCheck, completedCheck };
+}
+
+export function implementationServices(host, { companyId, run }, engineFor) {
+  if (run?.packId !== 'adlc') return {};
+  function connect(repository, pullNumber) { return connection(host, companyId, run, repository, pullNumber); }
+  return {
+    async confirmDeveloperExecutions({ nodeId, assignments, actor }) {
+      const children = await host.db.query('SELECT h.id AS execution_id, h.agent_id, i.id AS issue_id, i.title FROM ' +
+        table(host.db.namespace, 'graph_dispatch') + ' d JOIN public.issues i ON i.parent_id=d.issue_id AND i.company_id=d.company_id ' +
+        "JOIN public.heartbeat_runs h ON h.agent_id=i.assignee_agent_id AND h.company_id=i.company_id AND " +
+        "COALESCE(to_jsonb(h)->>'issue_id',to_jsonb(h)->>'native_issue_id',h.context_snapshot->>'issueId')=i.id::text " +
+        "WHERE d.company_id=$1 AND d.graph_run_id=$2 AND d.node_id=$5 AND d.phase='work' AND d.agent_id=$3 " +
+        "AND i.project_id=$4 AND i.status='done' AND h.status='succeeded'", [companyId, run.id, actor.id, run.input.projectId, nodeId]);
+      const issues = new Set();
+      for (const { id, executionId, assignee } of assignments) {
+        const child = children.find(item => item.execution_id === executionId && item.agent_id === assignee &&
+          item.agent_id !== actor.id && item.title.startsWith('[' + id + '] '));
+        if (!child || issues.has(child.issue_id)) throw new Error('Completed ticket requires its assigned child issue and successful execution');
+        issues.add(child.issue_id);
+      }
+    },
+    async getExecutionModelProfile(executionId) {
+      const rows = await host.db.query("SELECT h.runner_profile_json #>> '{nativeExecutionInput,provider,model}' AS model " +
+        'FROM public.heartbeat_runs h JOIN ' + table(host.db.namespace, 'graph_dispatch') + ' d ON d.agent_run_id=h.id ' +
+        "WHERE h.company_id=$1 AND d.company_id=$1 AND d.graph_run_id=$2 AND h.id=$3 AND d.phase='work' AND d.agent_id=h.agent_id",
+      [companyId, run.id, executionId]);
+      const model = rows[0]?.model;
+      return model ? { id: model, model } : null;
+    },
+    async inspectImplementationPull({ repository, pullNumber, headSha }) {
+      const { project, github, snapshot, completedCheck } = await connect(repository, pullNumber);
+      const pr = await snapshot();
+      if (pr.headSha !== headSha) throw new Error('PR head changed');
+      const { engine } = await engineFor(companyId);
+      if (run.graph.version === '0.1.10') {
+        const manifest = run.nodeStates['verify-head']?.attempts.at(-1)?.output?.adlcProductMethods?.verification_manifest;
+        if (!project.regressionCheck || manifest?.regressionCheck !== project.regressionCheck) throw new Error('Regression check identity changed');
+        const check = await completedCheck(headSha, project.regressionCheck);
+        if (validGitHubId(check.id) && ['success', 'failure'].includes(check.conclusion)) {
+          await engine.recordCIResult({ runId: run.id, repository, pullNumber, headSha, executionId: 'github-check:' + check.id,
+            result: check.conclusion === 'success' ? 'pass' : 'fail', actor: { id: host.manifest.id, kind: 'system', roles: [] } });
+        }
+        if (check.conclusion !== 'success') throw new Error('Full regression check must pass');
+      }
+      await assertImplementationChecks(github, project, repository, headSha);
+      await engine.assertCurrentContractPins(run.id);
+      const dependencyChanges = await github.getDependencyChanges({ repository, ...pr });
+      const changes = pr.changes.map(({ path, previousPath, status }) => ({ path, previousPath, status }));
+      const deps = dependencyChanges ?? [{ name: 'unclassified', from: null, to: null }];
+      const assessment = modelSeatRules.assessDeterministicRisk({ ...project, changes, dependencyChanges: deps });
+      return { headSha, upToDate: true, checksPassed: true, currentPins: (await engine.getRun(run.id)).contract_pins,
+        prPins: pullPins(pr.body), changes, dependencyChanges: deps, changedFiles: changes.flatMap(c => [c.path, c.previousPath].filter(Boolean)),
+        majorDependencyBump: assessment.rules.includes('major-dependency-bump'), neverAutoMerge: assessment.neverAutoMerge,
+        authorAgentId: Object.hasOwn(project.githubAuthors ?? {}, pr.author.toLowerCase()) ? project.githubAuthors[pr.author.toLowerCase()] : null };
+    },
+    async inspectDefectFix({ pr, red, proof }) {
+      const { repository, pullNumber, headSha } = pr;
+      const { project, github, snapshot, trustedCheck } = await connect(repository, pullNumber);
+      const observed = await snapshot();
+      if (observed.headSha !== headSha || red.redCommit === headSha || red.redCommit === observed.baseSha) throw new Error('Defect fix head mismatch');
+      await github.comparePaths(repository, observed.baseSha, red.redCommit);
+      await github.assertRedPaths(repository, red.redCommit, red.testPaths);
+      const changed = [...new Set(await github.comparePaths(repository, red.redCommit, headSha))].sort();
+      if (!isDeepStrictEqual(changed, [...proof.changedPaths].sort()) || red.testPaths.some(path => changed.includes(path))) {
+        throw new Error('Fix diff does not match the red-test proof');
+      }
+      if (red.checkName !== project.defectCheck) throw new Error('Red check must match the project defect check');
+      await trustedCheck(red.redCommit, red.checkName, 'failure');
+      await trustedCheck(headSha, red.checkName, 'success');
+    },
+    async inspectCorrectionPull({ repository, pullNumber, headSha }) {
+      const { project, snapshot, trustedCheck } = await connect(repository, pullNumber);
+      if ((await snapshot()).headSha !== headSha) throw new Error('Correction PR head changed');
+      const check = await trustedCheck(headSha, project.correctionReplayCheck, 'success');
+      const proof = JSON.parse(check.output.summary);
+      if (proof.headSha !== headSha || !Array.isArray(proof.historicalChecks)) throw new Error('Invalid replay receipt');
+      return { headSha, touchesGovernance: proof.touchesGovernance, historicalChecks: proof.historicalChecks };
+    },
+  };
+}
+
+export async function executeImplementationRequests({ host, engineFor, resolveAdapter, runtimeBindingError }) {
+  const queue = table(host.db.namespace, 'adlc_merge_requests');
+  const rows = await host.db.query('SELECT * FROM ' + queue +
+    " WHERE kind='implementation_merge_request' AND disposition='admitted' AND execution_state IS DISTINCT FROM 'recorded' ORDER BY updated_at LIMIT 100");
+  for (const row of rows) {
+    const { company_id: companyId, run_id: runId } = row;
+    const filter = " WHERE company_id=$1 AND run_id=$2 AND node_id=$3 AND attempt_index=$4 AND kind=$5 AND fingerprint=$6 AND disposition='admitted'";
+    const subject = [companyId, runId, row.node_id, row.attempt_index, row.kind, row.fingerprint];
+    try {
+      const { engine } = await engineFor(companyId);
+      async function admission() {
+        const current = await host.db.query('SELECT 1 FROM ' + queue + filter, subject);
+        if (!current.length) throw new Error('Implementation request is no longer admitted');
+        const state = await new PaperclipStore(host.db, companyId).read();
+        const run = state?.runs[runId];
+        if (!run) throw new Error('Unknown run');
+        const config = await host.config.get(companyId);
+        const settings = config?.adlcProjects?.[run.input.projectId];
+        if (settings?.implementationMergeEnabled !== true) return null;
+        const project = { ...settings, id: run.input.projectId };
+        const admitted = await resolveCurrentMergeAdmission({ companyId, run, runs: state.runs, occurrence: row,
+          project, decisions: new Map(state.decisions.map(item => [item.id, item])), resolveAdapter, runtimeBindingError });
+        if (!admitted?.manifest) throw new Error('Current implementation admission required');
+        return { ...admitted, project, app: config.githubApp, run };
+      }
+      const approved = await admission();
+      if (approved) {
+        const { payload, manifest, run } = approved;
+        const { repository, pullNumber, decisionId } = payload;
+        const { project, app, github } = await connection(host, companyId, run, repository, pullNumber, true);
+        const merge = github.merge;
+        github.merge = (input, authorize) => merge(input, async () => {
+          const fresh = await admission();
+          if (!fresh || !isDeepStrictEqual(fresh.project, project) || !isDeepStrictEqual(fresh.app, app)) {
+            throw new Error('GitHub merge authorization changed');
+          }
+          return authorize();
+        });
+        await mergeImplementation({ engine, github, project, runId, pullNumber, decisionId, manifest,
+          resolveAuthor: login => Object.hasOwn(project.githubAuthors ?? {}, login.toLowerCase()) ? project.githubAuthors[login.toLowerCase()] : null });
+      }
+      await host.db.execute('UPDATE ' + queue + ' SET execution_state=$7, execution_reason=NULL, updated_at=now()' + filter,
+        [...subject, approved ? 'recorded' : null]);
+    } catch {
+      await host.db.execute('UPDATE ' + queue + " SET execution_state='verification-failed', execution_reason='implementation-verification-pending', updated_at=now()" + filter +
+        " AND execution_state IS DISTINCT FROM 'recorded'", subject);
+    }
+  }
+}

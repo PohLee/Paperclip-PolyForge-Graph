@@ -2,6 +2,7 @@ import { contractPublicationError } from './contract-publication-causes.mjs';
 import { resolveAutomationMode } from './automation-mode.mjs';
 import { modelSeatRules } from '../plugin/trusted-pack-adapters.mjs';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { currentCandidates } from '../core/engine.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
@@ -102,6 +103,12 @@ function aggregatedReviewsPass(run, headSha) {
   const state = run.nodeStates['review-head'];
   const report = state?.status === 'completed' ? state.attempts.at(-1)?.output?.adlcProductMethods?.pr_reviews : null;
   if (!report || report.headSha !== headSha) return false;
+  if (run.graph.version === '0.1.10') {
+    const security = run.nodeStates['security-review'];
+    const independent = security?.attempts.at(-1)?.output?.adlcProductMethods?.head_security_review;
+    if (security?.status !== 'completed' || independent?.headSha !== headSha ||
+        !isDeepStrictEqual(independent.review, report.reviews?.['security-review'])) return false;
+  }
   return blockingReviews.every(name => {
     const review = report.reviews?.[name];
     return review?.status === 'completed' && Array.isArray(review.findings)
@@ -129,7 +136,7 @@ async function assessRisk(github, snapshot, repository, assessDeterministicRisk,
 
 // The Host supplies immutable verification bytes and resolves the author identity.
 export async function mergeImplementation({
-  engine, github, project, runId, pullNumber, decisionId, manifest, authorAgentId,
+  engine, github, project, runId, pullNumber, decisionId, manifest, authorAgentId, resolveAuthor,
 }, { assessDeterministicRisk = modelSeatRules.assessDeterministicRisk } = {}) {
   const { repository } = project;
   if (!repository || !project.id || !Number.isSafeInteger(pullNumber) || pullNumber < 1
@@ -179,6 +186,7 @@ export async function mergeImplementation({
   const baseSha = await github.getRef({ repository, ref: 'refs/heads/main' });
   if (!sha.test(baseSha)) throw new Error('Invalid main commit SHA');
   const pr = await github.getPullSnapshot({ repository, pullNumber, baseSha });
+  if (resolveAuthor) authorAgentId = resolveAuthor(pr.author);
   if (pr.headSha !== headSha || pr.baseRef !== 'main' || pr.baseSha !== baseSha) {
     throw new Error('Implementation PR head or base changed');
   }
@@ -197,6 +205,7 @@ export async function mergeImplementation({
   if (!pr.changes.length || pr.changes.some(item => isContract(item.path) || isContract(item.previousPath))) {
     throw new Error('Implementation PR must change files outside contract paths');
   }
+  await github.assertPullPins?.(pr, run.contract_pins);
   const validator = await github.loadValidator({ repository, ref: baseSha });
   await assertVerificationScope(validator, run, project, contractsRoot, verification, await engine.getAudit());
   const judgment = validator.judgeVerificationManifest(verification);
@@ -211,6 +220,9 @@ export async function mergeImplementation({
   async function authorizeCurrent() {
     const { current, decision } = await currentApproval();
     const { model, evidenceComplete } = gateEvidence(current, decision, subjects[0]);
+    if (current.graph.version === '0.1.10' && !aggregatedReviewsPass(current, headSha)) {
+      throw new Error('Independent security and integrated review must pass for the current head');
+    }
     const riskLevel = deterministic && model ? levels[Math.max(levels.indexOf(deterministic.floor), levels.indexOf(model))] : null;
     const autoMerged = !owner(decision, project);
     if (autoMerged && (decision.actor?.kind !== 'agent' || !authorAgentId || decision.actor.id === authorAgentId
@@ -224,10 +236,18 @@ export async function mergeImplementation({
   }
   const authorization = await authorizeCurrent();
   const mergeCommitSha = await github.merge({ ...request, runId, baseSha, authorization }, async () => {
+    if (github.assertPullPins) {
+      const final = await github.getPullSnapshot({ repository, pullNumber, baseSha });
+      if (final.headSha !== headSha) throw new Error('Implementation head changed');
+      await github.assertPullPins(final, run.contract_pins);
+    }
     const current = await authorizeCurrent();
     if (JSON.stringify(current) !== JSON.stringify(authorization)) throw new Error('Implementation authorization changed');
     await assertVerificationScope(validator, (await currentApproval()).current, project, contractsRoot, verification, await engine.getAudit());
     await assertImplementationChecks(github, project, repository, headSha);
+    if (run.graph.version === '0.1.10') {
+      await github.assertRegressionCheck({ repository, headSha, name: verification.regressionCheck });
+    }
   });
   if (!sha.test(mergeCommitSha)) throw new Error('Invalid implementation receipt');
   return engine.recordImplementationMerge(runId, { ...request, baseSha, mergeCommitSha, ...authorization });
