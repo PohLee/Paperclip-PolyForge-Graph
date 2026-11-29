@@ -28,7 +28,7 @@ const bearer = 'Bearer synthetic-transport-probe';
 const headers = { authorization: bearer };
 const mintPath = '/app/installations/2/access_tokens';
 const repository = 'octo/probe';
-const refPath = '/repositories/3/commits/main';
+const refPath = '/repositories/3/commits/heads/main';
 const replies = new Map([
   [mintPath, [201, { 'content-type': 'application/json' },
     JSON.stringify({ token: 'synthetic-transport-probe', expires_at: new Date(Date.now() + 3_600_000).toISOString() })]],
