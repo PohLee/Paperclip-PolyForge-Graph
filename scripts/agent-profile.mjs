@@ -1,6 +1,6 @@
 // Fields Paperclip rewrites on its own while Agents work. The Graph recovery
 // Agent heartbeats on a timer, so these can change during any alignment.
-const runtimeFields = ['updatedAt', 'updated_at', 'lastHeartbeatAt', 'spentMonthlyCents', 'spendMonthUtc', 'errorReason'];
+const runtimeFields = ['updatedAt', 'updated_at', 'lastHeartbeatAt', 'spentMonthlyCents', 'spendMonthUtc', 'errorReason', 'lifecycleError'];
 // Heartbeats move an Agent between these. Pause, termination and approval stay compared.
 const activityStates = ['active', 'idle', 'running', 'error'];
 

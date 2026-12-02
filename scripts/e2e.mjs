@@ -1,3 +1,4 @@
+import { provisionPack } from '../src/plugin/alignment.mjs';
 import assert from 'node:assert/strict';
 import { fixtureContractInputs } from './fixture-contract-inputs.mjs';
 import { manualReviewReady, assistedAcceptanceReady } from './e2e-gate-state.mjs';
@@ -180,7 +181,7 @@ export async function runE2E({ restart = true, unattended = false } = {}) {
   };
 
   await companyCommand('enable-pack', { packId: localPack.id, version: localPack.version });
-  const provision = (await companyCommand('provision-pack', { packId: localPack.id, version: localPack.version })).data;
+  const provision = await provisionPack(async (op, fields) => (await companyCommand(op, fields)).data, localPack);
   assert.deepEqual(Object.keys(provision.roleBindings ?? {}).filter(key => key !== 'ceo').sort(),
     Object.keys(localPack.roles).map(roleId => `${localPack.id}:${roleId}`).sort(),
     'managed role bindings must match the current Pack declarations exactly');

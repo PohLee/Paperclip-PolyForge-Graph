@@ -43,7 +43,7 @@ async function applyReportingPlan({ companyId, plan, readAgent, patchAgent }) {
 
 export async function alignCompanyOrganization({ companyId, organization, pack, command, readAgent, patchAgent }) {
   if (pack) {
-    await command('provision-pack', { packId: pack.id, version: pack.version, reason: 'Provision selected Pack roles and skills' });
+    await provisionPack(command, pack);
   }
   try {
     await command('configure-organization', { derive: true,
@@ -62,4 +62,24 @@ export async function alignCompanyOrganization({ companyId, organization, pack, 
     }
     throw new Error(`Roles provisioned for ${pack.id}. Organization alignment is pending. ${error.message} Check the enabled Packs and retry alignment in Organization & readiness.`, { cause: error });
   }
+}
+
+/** Each RPC reconciles one resource. Restarting after failure safely reconciles earlier progress. */
+export async function provisionPack(command, pack) {
+  let cursor = 0, version = pack.version;
+  const result = { agents: [], skills: [] };
+  do {
+    const page = await command('provision-pack', { packId: pack.id, version, cursor,
+      reason: 'Provision selected Pack roles and skills' });
+    // Older hosts complete in one request.
+    if (!page) return result;
+    version = page.version ?? version;
+    result.agents.push(...(page.agents ?? []));
+    result.skills.push(...(page.skills ?? []));
+    for (const key of ['packId', 'version', 'roleBindings', 'recoveryAgent']) if (page[key] != null) result[key] = page[key];
+    if (page.ceo?.agentId) result.ceo = page.ceo;
+    if (page.nextCursor != null && (!Number.isInteger(page.nextCursor) || page.nextCursor <= cursor)) throw new Error('Invalid provisioning progress from host');
+    cursor = page.nextCursor;
+  } while (cursor != null);
+  return result;
 }

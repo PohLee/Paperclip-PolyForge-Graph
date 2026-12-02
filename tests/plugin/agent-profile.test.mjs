@@ -17,3 +17,8 @@ test('configuration and lifecycle changes are reported by field name', () => {
     reportsTo: 'ceo' }), ['adapterConfig', 'budgetMonthlyCents', 'reportsTo', 'status']);
   assert.deepEqual(compare({ reportsTo: 'ceo' }, ['reportsTo']), []);
 });
+
+test('host lifecycle diagnostics may change while an unmanaged paused agent is verified', () => {
+  assert.deepEqual(compare({ lifecycleError: 'Execution configuration check failed' }), []);
+  assert.deepEqual(compare({ lifecycleState: 'terminated' }), ['lifecycleState']);
+});

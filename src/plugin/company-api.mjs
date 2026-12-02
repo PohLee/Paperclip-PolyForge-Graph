@@ -41,6 +41,7 @@ export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, g
   patchRoleBindings, trustedActor, dispatchReady,
   capabilitiesFor, getEvidenceProviders, setEvidenceProviders, shadowRuntime: suppliedShadowRuntime, temporaryAgentRuntime,
   packRegistry, githubPacks }) {
+  const provisioning = new Set();
   const shadowRuntime = suppliedShadowRuntime ?? createShadowRuntime({ host, engineFor, getConfig });
   async function identity(companyId, hostActor) {
     const config = await getConfig(host.db, companyId);
@@ -541,46 +542,64 @@ export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, g
       if (!(await control.getSetup()).enabledPacks.some((item) => item.packId === pack.id && item.version === pack.version)) {
         throw new Error('Enable this Pack before provisioning managed resources');
       }
-      const agents = [], skills = [], assignments = {};
-      let roleBindings = { ...config.roleBindings };
-      const ceo = await host.agents.managed.reconcile('company:ceo', companyId);
-      if (ceo.agentId && roleBindings.ceo && roleBindings.ceo !== ceo.agentId) {
-        throw new Error('Existing CEO binding differs from the managed company CEO; resolve the organization conflict');
-      }
-      if (ceo.agentId) { roleBindings.ceo = ceo.agentId; assignments.ceo = ceo.agentId; }
-      for (const id of Object.keys(pack.skills ?? {})) {
-        const key = resourceKey(pack.id, id);
-        if (!host.manifest.skills?.some((item) => item.skillKey === key)) throw new Error(`Pack skill ${key} is missing from installed manifest`);
-        skills.push(await host.skills.managed.reconcile(key, companyId));
-      }
-      for (const id of Object.keys(pack.roles ?? {})) {
-        const key = resourceKey(pack.id, id);
-        if (!host.manifest.agents?.some((item) => item.agentKey === key)) throw new Error(`Pack agent ${key} is missing from installed manifest`);
-        if (pack.id === 'adlc' && config.roleBindings[id]) {
-          const existingManaged = await host.agents.managed.get(key, companyId);
-          if (existingManaged?.agentId !== config.roleBindings[id]) {
-            throw new Error(`Legacy ADLC ${id} binding has no matching namespaced managed identity; preserve it until the Board approves migration`);
+      // Fail fast rather than queue work inside the host's RPC deadline. One worker owns this API.
+      if (provisioning.has(companyId)) throw new Error('Company provisioning is already in progress; retry after the current request finishes');
+      provisioning.add(companyId);
+      try {
+        const config = await getConfig(host.db, companyId);
+        const resources = ['ceo', ...Object.keys(pack.skills ?? {}).map(id => 'skill:' + id),
+          ...Object.keys(pack.roles ?? {}).map(id => 'agent:' + id), 'recovery'];
+        const cursor = payload.cursor;
+        if (cursor === undefined) throw new Error('Provisioning requires cursor: 0, then nextCursor until null; use provisionPack');
+        if (cursor > 0 && !payload.version) throw new Error('Provisioning continuation requires the selected Pack version');
+        if (!Number.isInteger(cursor) || cursor < 0 || cursor >= resources.length) throw new Error('Invalid provisioning cursor');
+        const selected = resources[cursor];
+        const agents = [], skills = [], assignments = {};
+        let roleBindings = { ...config.roleBindings };
+        const ceo = selected === 'ceo' ? await host.agents.managed.reconcile('company:ceo', companyId) : {};
+        if (ceo.agentId && roleBindings.ceo && roleBindings.ceo !== ceo.agentId) {
+          throw new Error('Existing CEO binding differs from the managed company CEO; resolve the organization conflict');
+        }
+        if (ceo.agentId) { roleBindings.ceo = ceo.agentId; assignments.ceo = ceo.agentId; }
+        for (const id of Object.keys(pack.skills ?? {}).filter(id => selected === 'skill:' + id)) {
+          const key = resourceKey(pack.id, id);
+          if (!host.manifest.skills?.some((item) => item.skillKey === key)) throw new Error(`Pack skill ${key} is missing from installed manifest`);
+          skills.push(await host.skills.managed.reconcile(key, companyId));
+        }
+        for (const id of Object.keys(pack.roles ?? {}).filter(id => selected === 'agent:' + id)) {
+          const key = resourceKey(pack.id, id);
+          if (!host.manifest.agents?.some((item) => item.agentKey === key)) throw new Error(`Pack agent ${key} is missing from installed manifest`);
+          if (pack.id === 'adlc' && config.roleBindings[id]) {
+            const existingManaged = await host.agents.managed.get(key, companyId);
+            if (existingManaged?.agentId !== config.roleBindings[id]) {
+              throw new Error(`Legacy ADLC ${id} binding has no matching namespaced managed identity; preserve it until the Board approves migration`);
+            }
+          }
+          const resolution = await host.agents.managed.reconcile(key, companyId);
+          agents.push(resolution);
+          if (pack.id === 'adlc' && config.roleBindings[id] && resolution.agentId &&
+              config.roleBindings[id] !== resolution.agentId) {
+            throw new Error(`Legacy ADLC ${id} binding points to another agent; preserve it until the Board approves an identity migration`);
+          }
+          if (resolution.agentId && roleBindings[key] && roleBindings[key] !== resolution.agentId) {
+            throw new Error(`Existing ${key} binding differs from its managed agent; resolve the organization conflict`);
+          }
+          if (resolution.agentId) { roleBindings[key] = resolution.agentId; assignments[key] = resolution.agentId; }
+        }
+        if (Object.keys(assignments).length) {
+          if (patchRoleBindings) roleBindings = (await patchRoleBindings(host.db, companyId, assignments)).roleBindings;
+          else {
+            const latest = await getConfig(host.db, companyId);
+            roleBindings = { ...latest.roleBindings, ...assignments };
+            await setConfig(host.db, companyId, { ...latest, roleBindings });
           }
         }
-        const resolution = await host.agents.managed.reconcile(key, companyId);
-        agents.push(resolution);
-        if (pack.id === 'adlc' && config.roleBindings[id] && resolution.agentId &&
-            config.roleBindings[id] !== resolution.agentId) {
-          throw new Error(`Legacy ADLC ${id} binding points to another agent; preserve it until the Board approves an identity migration`);
-        }
-        if (resolution.agentId && roleBindings[key] && roleBindings[key] !== resolution.agentId) {
-          throw new Error(`Existing ${key} binding differs from its managed agent; resolve the organization conflict`);
-        }
-        if (resolution.agentId) { roleBindings[key] = resolution.agentId; assignments[key] = resolution.agentId; }
-      }
-      if (patchRoleBindings) roleBindings = (await patchRoleBindings(host.db, companyId, assignments)).roleBindings;
-      else {
-        const latest = await getConfig(host.db, companyId);
-        roleBindings = { ...latest.roleBindings, ...assignments };
-        await setConfig(host.db, companyId, { ...latest, roleBindings });
-      }
-      return { packId: pack.id, version: pack.version, ceo, agents, skills, roleBindings,
-        recoveryAgent: await provisionRecovery(host, companyId) };
+        const recoveryAgent = selected === 'recovery' ? await provisionRecovery(host, companyId) : null;
+        const nextCursor = cursor + 1 < resources.length ? cursor + 1 : null;
+        await engine.recordDecision({ type: 'pack_provisioning', status: 'applied', outcome: selected,
+          ...common, evidence: [{ kind: 'managed_resource', packId: pack.id, version: pack.version, cursor, nextCursor }] });
+        return { packId: pack.id, version: pack.version, ceo, agents, skills, roleBindings, recoveryAgent, nextCursor };
+      } finally { provisioning.delete(companyId); }
     }
     if (operation === 'configure-organization') {
       admin();
