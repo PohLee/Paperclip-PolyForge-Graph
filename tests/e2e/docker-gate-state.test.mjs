@@ -9,6 +9,11 @@ test('assisted polling waits for state, ready nodes and human work to agree', ()
   const missingWork = structuredClone(settled); missingWork.work = [];
   const staleQa = structuredClone(settled); staleQa.run.nodeStates.qa.status = 'pending';
   const consumed = structuredClone(settled); consumed.run.nodeStates['acceptance-gate'].attempts = [{}];
+  const renewed = structuredClone(settled);
+  renewed.run.nodeStates['acceptance-gate'].attempts = [{ status: 'abandoned_before_submission', actor: null }];
+  assert.equal(assistedAcceptanceReady(renewed), true);
+  renewed.run.nodeStates['acceptance-gate'].attempts[0].decisionId = 'consumed';
+  assert.equal(assistedAcceptanceReady(renewed), false);
   const autonomous = structuredClone(settled); autonomous.run.mode = 'autonomous';
   const paused = structuredClone(settled); paused.run.status = 'paused';
   assert.deepEqual([{}, missingWork, staleQa, consumed, autonomous, paused, settled]

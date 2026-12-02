@@ -336,14 +336,14 @@ export async function runE2E({ restart = true } = {}) {
   assert.match(humanDecision?.reason ?? '', /explicitly accepted/);
 
   const assisted = (await command('start', { graphId: 'verification', mode: 'assisted', input: { ...waitingInput, ...fixtureContractInputs('verification', 'REQ-E2E-1'), implementation_candidate: implementationHandoff } })).data.run;
-  const assertAssistedGate = value => {
+  const assertAssistedGate = (value, priorAttempts = 0) => {
     assert.equal(value.run.status, 'running');
     assert.equal(value.run.mode, 'assisted');
     assert.equal(value.run.nodeStates['acceptance-gate'].status, 'pending');
     assert.equal(value.run.nodeStates.qa.status, 'completed');
     assert.ok(value.ready.some(node => node.id === 'acceptance-gate'));
     assert.ok(value.work.some(item => item.nodeId === 'acceptance-gate' && item.kind === 'human' && item.operation === 'decide'));
-    assert.equal(value.run.nodeStates['acceptance-gate'].attempts.length, 0);
+    assert.equal(value.run.nodeStates['acceptance-gate'].attempts.length, priorAttempts);
   };
   const assistedAtGate = await waitFor(async () => {
     const value = await read(assisted.id);
@@ -363,7 +363,7 @@ export async function runE2E({ restart = true } = {}) {
     const value = await read(assisted.id);
     return assistedAcceptanceReady(value) && value.run.nodeStates.qa.attempts.length === 2 ? value : null;
   }, 'human retry of QA and renewed assisted gate');
-  assertAssistedGate(assistedAfterRetry);
+  assertAssistedGate(assistedAfterRetry, 1);
   assert.equal(assistedAfterRetry.run.nodeStates.qa.attempts[0].artifacts[0].id, priorQaAttempt.artifacts[0].id);
   assert.notEqual(assistedAfterRetry.run.nodeStates.qa.attempts[1].artifacts[0].id, priorQaAttempt.artifacts[0].id);
   const retryHeartbeatId = assistedAfterRetry.run.nodeStates.qa.attempts[1].actor.executionId;
@@ -395,7 +395,7 @@ export async function runE2E({ restart = true } = {}) {
       const value = await read(assisted.id);
       return assistedAcceptanceReady(value) && value.run.nodeStates.qa.attempts.length === 2 ? value : null;
     }, 'restored assisted human acceptance gate');
-    assertAssistedGate(afterAssisted);
+    assertAssistedGate(afterAssisted, 1);
     assert.equal(afterAssisted.run.nodeStates.qa.attempts.length, 2);
     assert.deepEqual(afterAssisted.run.nodeStates.qa.attempts, assistedAfterRetry.run.nodeStates.qa.attempts,
       'restart changed the completed QA retry history');
