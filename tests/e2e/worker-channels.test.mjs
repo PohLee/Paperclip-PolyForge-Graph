@@ -1,4 +1,5 @@
 import { graphFixtureWrite } from '../helpers/graph-state-write.mjs';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import plugin from '../../src/plugin/worker.mjs';
@@ -60,4 +61,65 @@ test('worker registers native company-scoped event, jobs, webhook, and channel r
     body: { companyId: 'other', settings: { recipients: [] } } });
   assert.equal(crossCompany.status, 403);
   assert.equal(configs.get('c').outboundMode, 'simulate');
+});
+
+test('a global job and a scoped dashboard can load company capabilities concurrently', async () => {
+  const companyId = 'scope-regression', jobs = new Map(), scopes = new AsyncLocalStorage();
+  let state, nativeLookups = 0;
+  const control = { organization: { ceo: { id: 'ceo' } }, shadowPolicy: {
+    enabled: true, allowedAdapterTypes: ['process'], maxDurationSeconds: 120,
+  } };
+  const agent = { companyId, adapterType: 'process', status: 'idle', adapterConfig: { timeoutSec: 60 },
+    runtimeConfig: { heartbeat: { maxConcurrentRuns: 2 } }, budgetMonthlyCents: 100, spentMonthlyCents: 0 };
+  let enterMetadata, releaseMetadata;
+  const entered = new Promise(resolve => { enterMetadata = resolve; });
+  const released = new Promise(resolve => { releaseMetadata = resolve; });
+  const host = {
+    manifest, logger: { warn() {} },
+    db: { namespace: 'plugin_test',
+      async query(sql, args = []) {
+        if (sql.includes('AS control')) {
+          enterMetadata();
+          await released;
+          return [{ control }];
+        }
+        if (sql.includes('graph_config')) return [{ role_bindings: { ceo: 'ceo', reviewer: 'reviewer' }, user_roles: {} }];
+        if (sql.includes('FROM public.agents')) {
+          assert.equal(args[0], companyId);
+          assert.deepEqual(JSON.parse(args[1]), ['reviewer']);
+          return [{ agent }];
+        }
+        if (sql.includes('SELECT company_id') && sql.includes('graph_state')) return [{ company_id: companyId }];
+        if (sql.includes('graph_state') && state) return [{ revision: state.revision, document: structuredClone(state) }];
+        return [];
+      },
+      async execute(_sql, args) {
+        return graphFixtureWrite(state, args, next => { state = next; });
+      } },
+    agents: {
+      async get() {
+        nativeLookups++;
+        if (scopes.getStore() !== companyId) throw new Error('missing, expired, or unknown invocation scope');
+        return agent;
+      },
+      sessions: { create() {}, sendMessage() {}, close() {}, list() {} },
+    },
+    access: { members: { list: async () => [
+      { principalType: 'user', principalId: 'owner', status: 'active', membershipRole: 'owner' },
+    ] } },
+    events: { on() {} }, actions: { register() {} }, tools: { register() {} },
+    jobs: { register: (key, handler) => jobs.set(key, handler) },
+  };
+  await plugin.definition.setup(host);
+  const job = Promise.allSettled([jobs.get('outcome-reminders')()]);
+  await entered;
+  const dashboard = scopes.run(companyId, () => plugin.definition.onApiRequest({
+    routeKey: 'company-graph-read', companyId, actor: { actorType: 'user', userId: 'owner' }, query: {},
+  }));
+  releaseMetadata();
+  const [completed] = await job;
+  assert.equal(completed.status, 'fulfilled', completed.reason?.message);
+  const result = await dashboard;
+  assert.equal(result.body.error, undefined, JSON.stringify(result.body));
+  assert.equal(nativeLookups, 0);
 });

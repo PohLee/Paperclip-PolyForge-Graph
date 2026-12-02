@@ -16,6 +16,7 @@ const image = 'ghcr.io/paperclipai/paperclip:2026.1117.0@sha256:bdf38d10544dc6c8
 const name = `polyforge-composition-${process.pid}`;
 const driver = resolve('scripts/e2e-workflow-composition.mjs');
 const fixture = resolve('scripts/e2e-workflow-composition-fixture-agent.mjs');
+const guardrails = resolve('scripts/e2e-guardrails.mjs');
 const helper = resolve('scripts/e2e-minimal-helpers.mjs');
 
 async function docker(args, timeoutMs = 120000, env = process.env) {
@@ -91,6 +92,7 @@ async function main() {
     '--mount', `type=bind,source=${packs},target=/opt/polyforge/packs,readonly`,
     '--mount', `type=bind,source=${driver},target=/opt/v1/driver.mjs,readonly`,
     '--mount', `type=bind,source=${fixture},target=/opt/v1/fixture.mjs,readonly`,
+    '--mount', `type=bind,source=${guardrails},target=/opt/v1/e2e-guardrails.mjs,readonly`,
     '--mount', `type=bind,source=${helper},target=/opt/v1/e2e-minimal-helpers.mjs,readonly`,
     '-e', 'HOST=127.0.0.1', '-e', 'PAPERCLIP_BIND=loopback', '-e', 'PAPERCLIP_DEPLOYMENT_MODE=local_trusted',
     '-e', 'SERVE_UI=false', '-e', 'PAPERCLIP_TELEMETRY_DISABLED=1',

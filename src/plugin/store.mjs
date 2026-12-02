@@ -202,6 +202,20 @@ export async function companiesWithTemporaryWork(db) {
   return rows.map(row => field(row, 'company_id', 'companyId'));
 }
 
+export async function listShadowAgentMetadata(db, companyId, boundIds) {
+  if (!boundIds.length) return [];
+  const rows = await db.query(`SELECT jsonb_build_object(
+    'adapterType', adapter_type, 'status', status,
+    'adapterConfig', jsonb_build_object('timeoutSec', adapter_config->'timeoutSec'),
+    'runtimeConfig', jsonb_build_object('heartbeat',
+      jsonb_build_object('maxConcurrentRuns', runtime_config#>'{heartbeat,maxConcurrentRuns}')),
+    'budgetMonthlyCents', budget_monthly_cents, 'spentMonthlyCents', spent_monthly_cents
+  ) AS agent FROM public.agents
+  WHERE company_id=$1 AND id::text IN (SELECT jsonb_array_elements_text($2::jsonb))`,
+  [companyId, JSON.stringify(boundIds)]);
+  return rows.map(row => row.agent);
+}
+
 export async function listGraphCompanies(db) {
   const rows = await db.query(`SELECT company_id FROM ${table(db.namespace, 'graph_state')} WHERE section=''`);
   return rows.map((row) => field(row, 'company_id', 'companyId')).filter((id) => typeof id === 'string' && id);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
+import { fixtureGuardrails } from './e2e-guardrails.mjs';
 
 const base = (env = process.env) => (env.PAPERCLIP_API_BASE || env.PAPERCLIP_API_URL || 'http://127.0.0.1:3100').replace(/\/$/, '');
 const sourceRef = (kind, key) => ({ kind, summary: 'Synthetic fixture source from the pinned workflow input.', sourceRef: { kind: 'run_input', key } });
@@ -165,7 +166,8 @@ export async function runWorkflowCompositionFixture(env = process.env) {
       decisionIds = [decisionId];
     }
     const submission = command('submit', { output, payloads, artifacts, decisionIds,
-      evidence: [{ kind: 'fixture_result', subjectRefs: artifacts.map(item => ({ artifactId: item.id, version: item.version })) }] });
+      evidence: [{ kind: 'fixture_result', subjectRefs: artifacts.map(item => ({ artifactId: item.id, version: item.version })) },
+        ...(run.packId === 'adlc' ? fixtureGuardrails(node, artifacts, runId) : [])] });
     const wrong = JSON.parse(await readFile(env.POLYFORGE_COMPOSITION_WRONG_AGENT_FILE, 'utf8'));
     assert.notEqual(wrong.id, agentId);
     const before = await call('GET', `${path}?runId=${runId}`);

@@ -48,7 +48,7 @@ import {
   PaperclipStore, getDispatch, getGraphConfig, setGraphConfig, compareAndSetGraphConfig, patchGraphRoleBindings,
   getDispatchForRunIssue, hasDispatchForIssue,
   appendDispatchRequest, listDispatchRequests, getEvidenceProviders, setEvidenceProviders,
-  companiesWithTemporaryWork, getPackRuntime, recordPackRuntime, listMergeRequests,
+  companiesWithTemporaryWork, getPackRuntime, recordPackRuntime, listMergeRequests, listShadowAgentMetadata,
 } from './store.mjs';
 
 let host;
@@ -103,16 +103,12 @@ async function loadCompanyCapabilities(companyId) {
     if (policy?.enabled && ceoId && config.roleBindings?.ceo === ceoId) {
       const boundIds = [...new Set(Object.values(config.roleBindings ?? {}))]
         .filter((id) => typeof id === 'string' && id !== ceoId);
-      for (const id of boundIds) {
-        try {
-          const agent = await host.agents.get(id, companyId);
-          if (agent?.companyId === companyId && shadowAgentEligible(agent, policy)) {
-            capabilities['shadow-review-execution'] = '1.0.0';
-            break;
-          }
-        } catch (error) {
-          if (/INVOCATION_SCOPE_DENIED|invocation scope/i.test(String(error?.code) + ' ' + errorMessage(error))) throw error;
-        }
+      // This load is shared by company requests and instance jobs. Read only
+      // the eligibility fields here. Native Shadow operations check the live
+      // agent and use the caller's company-scoped Host invocation.
+      const agents = await listShadowAgentMetadata(host.db, companyId, boundIds);
+      if (agents.some(agent => shadowAgentEligible(agent, policy))) {
+        capabilities['shadow-review-execution'] = '1.0.0';
       }
     }
   }
