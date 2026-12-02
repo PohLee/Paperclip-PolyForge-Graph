@@ -60,7 +60,9 @@ test('Docker MVP fixture enables its company Pack and checks exact managed roles
           if (variant === 'provision-unavailable' || variant === 'exact' && provisionAttempts < 3) {
             return new Response('{"error":"temporary RPC timeout"}', { status: provisionAttempts === 1 ? 502 : 503 });
           }
-          data = { packId: body.packId, version: pack.version, agents: [], nextCursor: null, roleBindings: bindings, ceo: { agentId: 'company-ceo' }, skills: Object.keys(pack.skills) };
+          const last = body.cursor > 0;
+          data = { packId: body.packId, version: pack.version, agents: [], nextCursor: last ? null : 1, roleBindings: bindings,
+            ceo: { agentId: 'company-ceo' }, skills: last ? Object.keys(pack.skills) : [] };
         }
         else if (body?.operation === 'configure') data = { configured: true };
         else if (body?.operation === 'configure-organization') data = { configured: true };
@@ -89,8 +91,13 @@ test('Docker MVP fixture enables its company Pack and checks exact managed roles
       assert.equal(commands[1].body.packId, pack.id);
       assert.equal(commands[1].body.version, pack.version);
       const provisions = commands.filter(call => call.body.operation === 'provision-pack');
-      assert.equal(provisions.length, ['exact', 'provision-unavailable'].includes(variant) ? 3 : 1);
-      for (const provision of provisions) assert.deepEqual(provision.body, provisions[0].body);
+      assert.equal(provisions.length, { exact: 4, 'provision-unavailable': 3 }[variant] ?? 2);
+      const pages = new Map();
+      for (const { body } of provisions) {
+        if (pages.has(body.cursor)) assert.deepEqual(body, pages.get(body.cursor), 'a retried page repeats its request');
+        else pages.set(body.cursor, body);
+      }
+      assert.equal(new Set([...pages.values()].map(body => body.idempotencyKey)).size, pages.size, 'every page needs its own key');
       assert.equal(commands.some(call => call.body.operation === 'start'), variant === 'exact');
       if (variant === 'exact') {
         const configured = commands.find(call => call.body.operation === 'configure').body;

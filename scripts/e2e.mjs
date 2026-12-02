@@ -145,7 +145,9 @@ export async function runE2E({ restart = true, unattended = false } = {}) {
   const companyCommand = (operation, fields = {}) => request('POST', companyPath, {
     companyId: company.id, operation, ...fields,
     reason: `Configure isolated Docker fixture: ${operation}`,
-    idempotencyKey: `e2e:${operation}:${company.id}:${localPack.id}:${localPack.version}`
+    // A retried request keeps its key; every provisioning page is its own request.
+    idempotencyKey: `e2e:${operation}:${company.id}:${localPack.id}:${localPack.version}` +
+      (fields.cursor === undefined ? '' : `:${fields.cursor}`)
   });
   const successfulHeartbeat = (heartbeatId, label) => waitFor(async () => {
     const heartbeat = (await request('GET', `/api/heartbeat-runs/${heartbeatId}`)).data;
