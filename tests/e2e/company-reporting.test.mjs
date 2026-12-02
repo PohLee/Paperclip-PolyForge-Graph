@@ -280,6 +280,15 @@ for (const changed of ['cursor', 'actor', 'pack', 'version', 'company']) {
   });
 }
 
+test('provisioning audit and response keep native identities, never Agent or skill records', async () => {
+  const f = fixture();
+  f.host.agents.managed.reconcile = async key => ({ agentId: key, resourceKey: key, status: 'created',
+    agent: { id: key, adapterConfig: { env: { TOKEN: 'native-configuration' } } } });
+  const page = await f.command('provision-pack', { packId: 'adlc', version: '1.0.0', cursor: 1, idempotencyKey: 'identity' });
+  assert.deepEqual(page.agents, [{ agentId: 'adlc:cpo', resourceKey: 'adlc:cpo', status: 'created' }]);
+  assert.doesNotMatch(JSON.stringify(await f.engine.listDecisions()), /native-configuration|adapterConfig/);
+});
+
 test('completed provisioning replays its saved page without host effects', async () => {
   const f = fixture();
   const fields = { packId: 'adlc', version: '1.0.0', cursor: 0, idempotencyKey: 'replay' };

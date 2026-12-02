@@ -612,7 +612,15 @@ export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, g
         }
         const recoveryAgent = selected === 'recovery' ? await provisionRecovery(host, companyId) : null;
         const nextCursor = cursor + 1 < resources.length ? cursor + 1 : null;
-        const result = { packId: pack.id, version: pack.version, ceo, agents, skills, roleBindings, recoveryAgent, nextCursor };
+        // Audit history and replay keep identities only: native Agent and skill records carry configuration.
+        const withoutRecord = (resolution) => {
+          if (!resolution) return resolution;
+          const { agent, skill, ...reference } = resolution;
+          return reference;
+        };
+        const result = { packId: pack.id, version: pack.version, ceo: withoutRecord(ceo),
+          agents: agents.map(withoutRecord), skills: skills.map(withoutRecord), roleBindings,
+          recoveryAgent: withoutRecord(recoveryAgent), nextCursor };
         await engine.recordDecision({ type: 'pack_provisioning', status: 'applied', outcome: selected,
           ...common, supersedes: approved.id, idempotencyKey: `${requestKey}:provision-result`,
           evidence: [{ kind: 'managed_resource', packId: pack.id, version: pack.version, cursor, nextCursor, result }] });
