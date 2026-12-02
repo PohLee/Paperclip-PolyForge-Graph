@@ -172,12 +172,12 @@ test('goal revisions apply to new runs; child, retry and old run retain the full
   const { control, engine } = await setup();
   await assert.rejects(() => control.setGoals({ scope: 'agent', subjectId: 'a', goals: [], actor: ceo, reason: 'Overwrite' }), /cannot name the company/);
   await assert.rejects(() => control.setGoals({ scope: 'company', subjectId: 'other', goals: [], actor: owner, reason: 'Wrong company' }), /must name this company/);
-  const company = await control.setGoals({ scope: 'company', subjectId: 'a', goals: [{ id: 'growth', title: 'Grow', keyResults: [{ id: 'k', target: 10, unit: 'customers', source: 'crm', window: 'month' }] }], actor: owner, reason: 'Board target' });
-  const v1 = await control.setGoals({ scope: 'agent', subjectId: agent.id, goals: [{ id: 'acquire', title: 'Acquire', parentGoalId: 'growth', keyResults: [{ id: 'k2', target: 5, unit: 'customers', source: 'crm', window: 'month' }] }], actor: ceo, reason: 'Delegate' });
+  const company = await control.setGoals({ scope: 'company', subjectId: 'a', goals: [{ id: 'growth', kind: 'long-term', title: 'Grow', keyResults: [{ id: 'k', target: 10, unit: 'customers', source: 'crm', window: 'month' }] }], actor: owner, reason: 'Board target' });
+  const v1 = await control.setGoals({ scope: 'agent', subjectId: agent.id, goals: [{ id: 'acquire', kind: 'quarterly-okr', quarter: '2027-Q1', title: 'Acquire', parentGoalId: 'growth', keyResults: [{ id: 'k2', target: 5, unit: 'customers', source: 'crm', window: 'month' }] }], actor: ceo, reason: 'Delegate' });
   const first = await engine.startRun({ packId: 'adlc', packVersion: '1.0.0', graphId: 'task', actor: owner, input: { paperclipCompanyId: 'a', projectId: 'p', goalContext: { forged: true } } });
   assert.deepEqual(first.goalContext.revisions.map(item => item.id), [company.id, v1.id]);
   assert.deepEqual(first.input.goalContext, first.goalContext);
-  await control.setGoals({ scope: 'agent', subjectId: agent.id, goals: [{ id: 'acquire', title: 'Acquire more', parentGoalId: 'growth', keyResults: [{ id: 'k2', target: 8, unit: 'customers', source: 'crm', window: 'month' }] }], actor: ceo, reason: 'New target' });
+  await control.setGoals({ scope: 'agent', subjectId: agent.id, goals: [{ id: 'acquire', kind: 'quarterly-okr', quarter: '2027-Q1', title: 'Acquire more', parentGoalId: 'growth', keyResults: [{ id: 'k2', target: 8, unit: 'customers', source: 'crm', window: 'month' }] }], actor: ceo, reason: 'New target' });
   const child = await engine.startRun({ packId: 'adlc', packVersion: '1.0.0', graphId: 'task', actor: owner, input: { parentRunId: first.id, paperclipCompanyId: 'a', projectId: 'p' } });
   const next = await engine.startRun({ packId: 'adlc', packVersion: '1.0.0', graphId: 'task', actor: owner, input: { paperclipCompanyId: 'a', projectId: 'p' } });
   assert.deepEqual(child.goalContext, first.goalContext);
@@ -341,8 +341,8 @@ test('handoff binds a completed source event, declared route, digest and target 
 
 test('outcome review keeps unknown values and strategy only revises subordinate goals with observed proof', async () => {
   const { control } = await setup();
-  const company = await control.setGoals({ scope: 'company', subjectId: 'a', goals: [{ id: 'growth', title: 'Grow', keyResults: [{ id: 'k', target: 10, unit: 'customers', source: 'crm', window: 'month' }] }], actor: owner, reason: 'Board target' });
-  await control.setGoals({ scope: 'agent', subjectId: agent.id, goals: [{ id: 'acquire', title: 'Acquire', parentGoalId: 'growth', keyResults: [{ id: 'k2', target: 5, unit: 'customers', source: 'crm', window: 'month' }] }], actor: ceo, reason: 'Delegate' });
+  const company = await control.setGoals({ scope: 'company', subjectId: 'a', goals: [{ id: 'growth', kind: 'long-term', title: 'Grow', keyResults: [{ id: 'k', target: 10, unit: 'customers', source: 'crm', window: 'month' }] }], actor: owner, reason: 'Board target' });
+  await control.setGoals({ scope: 'agent', subjectId: agent.id, goals: [{ id: 'acquire', kind: 'quarterly-okr', quarter: '2027-Q1', title: 'Acquire', parentGoalId: 'growth', keyResults: [{ id: 'k2', target: 5, unit: 'customers', source: 'crm', window: 'month' }] }], actor: ceo, reason: 'Delegate' });
   const unknown = await control.reviewOutcome({ projectId: 'p', goalId: 'growth', goalRevisionId: company.id, observations: [{ keyResultId: 'k', value: 3, window: 'month' }], actor: ceo, reason: 'No source yet' });
   assert.equal(unknown.observations[0].status, 'unknown');
   await assert.rejects(() => control.adjustStrategy({ reviewId: unknown.id, changes: [], actor: ceo, reason: 'Pivot' }), /observed evidence/);
@@ -354,14 +354,71 @@ test('outcome review keeps unknown values and strategy only revises subordinate 
   const proof = await control.recordEvidenceReceipt({ receipt: metricReceipt,
     actor: { id: 'metric-ingestor', kind: 'system', roles: ['evidence-provider:test-provider'] }, reason: 'HMAC verified CRM observation' });
   const observed = await control.reviewOutcome({ projectId: 'p', goalId: 'growth', goalRevisionId: company.id, observations: [{ keyResultId: 'k', evidenceReceiptId: proof.id, window: 'month' }], actor: ceo, reason: 'Observed' });
-  const changed = await control.adjustStrategy({ reviewId: observed.id, changes: [{ subjectId: agent.id, goals: [{ id: 'acquire', title: 'Acquire', parentGoalId: 'growth', keyResults: [{ id: 'k2', target: 7, unit: 'customers', source: 'crm', window: 'month' }] }] }], actor: ceo, reason: 'Increase target from review' });
+  const beforeAdjustment = await control.getGoalContext();
+  await assert.rejects(control.adjustStrategy({ reviewId: observed.id, changes: [
+    { subjectId: agent.id, goals: [] }, { subjectId: agent.id, goals: [{ id: 'one', title: 'Close COS-12', kind: 'long-term' }] },
+  ], actor: ceo, reason: 'Try a mixed batch' }), /Issue or Graph node/);
+  assert.deepEqual((await control.getGoalContext()).revisions, beforeAdjustment.revisions);
+  const changed = await control.adjustStrategy({ reviewId: observed.id, changes: [{ subjectId: agent.id, goals: [{ id: 'acquire', kind: 'quarterly-okr', quarter: '2027-Q1', title: 'Acquire', parentGoalId: 'growth', keyResults: [{ id: 'k2', target: 7, unit: 'customers', source: 'crm', window: 'month' }] }] }], actor: ceo, reason: 'Increase target from review' });
   assert.equal(changed.goalRevisionIds.length, 1);
   await assert.rejects(() => control.adjustStrategy({ reviewId: observed.id, changes: [], actor: ceo, reason: 'Duplicate' }), /already adjusted/);
 });
 
+test('goal writes accept strategic commitments and reject assignment payloads atomically', async () => {
+  const { control, store } = await setup();
+  const standing = { id: 'quality', title: 'Resolve issue backlogs sustainably', kind: 'long-term' };
+  const kr = { id: 'rate', target: 99.9, unit: 'percent', source: 'telemetry', window: 'daily' };
+  const quarterly = { id: 'availability', kind: 'quarterly-okr', quarter: '2027-Q1',
+    title: 'Increase availability', parentGoalId: standing.id, keyResults: [kr] };
+  const save = goals => control.setGoals({ scope: 'company', subjectId: 'a', goals, actor: owner, reason: 'Board plan' });
+  const revision = await save([standing, quarterly]);
+  const before = await store.read();
+  for (const invalid of [
+    { ...standing, kind: undefined }, { ...standing, kind: 'task' }, { ...standing, quarter: '2027-Q1' },
+    { ...standing, issueId: 'COS-42' }, { ...standing, nodeId: 'write-prd' },
+    { ...quarterly, quarter: 'today' }, { ...quarterly, quarter: '2027-Q5' }, { ...quarterly, quarter: undefined },
+    { ...quarterly, keyResults: [] }, { ...quarterly, keyResults: [{ ...kr, taskId: 'one' }] },
+    { ...standing, title: 'Finish one ticket today' }, { ...standing, title: '今天完成一张票' },
+    { ...standing, title: 'Ship the login fix tomorrow' }, { ...standing, title: '今天部署登录服务' },
+  ]) {
+    await assert.rejects(save([standing, { ...invalid, id: 'bad' }]), /goal|quarter|key result|Issue/i);
+  }
+  assert.deepEqual(await store.read(), before);
+  assert.deepEqual((await control.getGoalContext()).revisions, [revision]);
+  assert.deepEqual((await save([])).goals, []);
+});
+
+test('unclassified history stays pinned to old runs until explicitly replaced for new work', async () => {
+  const { control, store, engine } = await setup();
+  const start = (extra = {}) => engine.startRun({ packId: 'adlc', packVersion: '1.0.0', graphId: 'task', actor: owner,
+    input: { paperclipCompanyId: 'a', projectId: 'p', ...extra } });
+  const parent = await start();
+  const legacy = { id: 'original', companyId: 'a', scope: 'company', subjectId: 'a', version: 1,
+    goals: [{ id: 'ticket', title: 'Finish one ticket today', keyResults: [
+      { id: 'done', target: 1, unit: 'ticket', source: 'tracker', window: 'today' }] }] };
+  const state = await store.read(), previous = state.revision;
+  state.control.goalHistory.push(legacy);
+  const snapshot = { ...parent.goalContext, revisions: [legacy] };
+  state.runs[parent.id].goalContext = snapshot;
+  state.runs[parent.id].input.goalContext = snapshot;
+  state.revision++;
+  await store.write(state, previous);
+  assert.deepEqual((await start()).goalContext.revisions, []);
+  assert.deepEqual((await control.getGoalContext()).revisions, []);
+  const request = { scope: 'company', subjectId: 'a', goals: [{ id: 'quality', kind: 'long-term', title: 'Sustain quality' }],
+    actor: owner, reason: 'Classify objectives', expectedRevisionId: legacy.id, idempotencyKey: 'classify' };
+  const revision = await control.setGoals(request);
+  assert.deepEqual(await control.setGoals(request), revision);
+  await assert.rejects(control.setGoals({ ...request, goals: [], idempotencyKey: 'stale' }), /revision changed/);
+  assert.deepEqual((await start()).goalContext.revisions, [revision]);
+  assert.deepEqual((await start({parentRunId: parent.id})).goalContext, snapshot);
+  assert.deepEqual((await engine.getRun(parent.id)).goalContext, snapshot);
+  assert.deepEqual((await store.read()).control.goalHistory, [legacy, revision]);
+});
+
 test('outcome attribution uses a completed run and its original goal revision', async () => {
   const {control,engine}=await setup();
-  const goals=[{id:'growth',title:'Grow',keyResults:[{id:'k',target:10,unit:'users',source:'crm',window:'month'}]}];
+  const goals=[{id:'growth',kind:'long-term',title:'Grow',keyResults:[{id:'k',target:10,unit:'users',source:'crm',window:'month'}]}];
   const original=await control.setGoals({scope:'company',subjectId:'a',goals,actor:owner,reason:'Original company target'});
   const run=await engine.startRun({packId:'adlc',packVersion:'1.0.0',graphId:'task',input:{projectId:'p',paperclipCompanyId:'a'},actor:owner});
   const changed=await control.setGoals({scope:'company',subjectId:'a',goals:[{...goals[0],title:'Revised target'}],actor:owner,reason:'Target for future tasks'});
@@ -491,7 +548,7 @@ test('missing outcome capability leaves an explicit unknown route available', as
 
 test('due outcome reminders queue once without changing goals or creating reviews', async () => {
   const { control } = await setup();
-  await control.setGoals({ scope: 'company', subjectId: 'a', goals: [{ id: 'renewal', title: 'Renew', keyResults: [
+  await control.setGoals({ scope: 'company', subjectId: 'a', goals: [{ id: 'renewal', kind: 'long-term', title: 'Renew', keyResults: [
     { id: 'rate', target: 80, unit: 'percent', source: 'billing', window: 'month', windowEnd: new Date(Date.now() - 3600000).toISOString() },
   ] }], actor: owner, reason: 'Board target' });
   const system = { id: 'scheduler', kind: 'system', roles: [] };

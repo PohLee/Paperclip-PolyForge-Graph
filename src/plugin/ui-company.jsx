@@ -233,9 +233,90 @@ function Plans({ data, control, catalog, enabled, command, busy }) {
   </div>;
 }
 
+function GoalKindFields({ kind, quarter, onChange, allowOmit = false }) {
+  return <>
+    <Field label="Goal type"><select required value={kind ?? ''} onChange={e=>onChange({kind:e.target.value,quarter:''})}>
+      <option value="">Choose a type</option>
+      <option value="long-term">Long-term goal</option>
+      <option value="quarterly-okr">Quarterly OKR</option>
+      {allowOmit && <option value="omit">Keep in history only</option>}
+    </select></Field>
+    {kind==='quarterly-okr' && <Field label="Quarter (YYYY-Q1 to YYYY-Q4)"><input required pattern="[0-9]{4}-Q[1-4]" placeholder="2027-Q1" value={quarter ?? ''} onChange={e=>onChange({kind,quarter:e.target.value})}/></Field>}
+  </>;
+}
+
+function StrategicGoalForm({ prior, scope, subjectId, parents, command, busy }) {
+  const [classification, setClassification] = useState({});
+  const [choices, setChoices] = useState({});
+  const [hasMetric, setHasMetric] = useState(false);
+  const needsReview = prior?.goals?.length > 0 && prior.goalSchemaVersion !== 2;
+  function classified({ quarter: previousQuarter, ...goal }, choice) {
+    return { ...goal, kind: choice.kind, ...(choice.kind==='quarterly-okr' ? {quarter:choice.quarter} : {}) };
+  }
+  async function save(event) {
+    event.preventDefault();
+    const form = event.currentTarget, fields = new FormData(form);
+    let goals;
+    if (needsReview) {
+      goals = prior.goals.flatMap(goal => {
+        const choice = choices[goal.id];
+        if (choice.kind === 'omit') return [];
+        const revised = classified(goal, choice);
+        if (fields.has('unlink-'+goal.id)) delete revised.parentGoalId;
+        return [revised];
+      });
+    } else {
+      const title = fields.get('title'), parentGoalId = fields.get('parent'), target = fields.get('target');
+      const keyResults = target === '' ? [] : [{
+        id:crypto.randomUUID(), target:Number(target), unit:fields.get('unit'), source:fields.get('source'), window:fields.get('window'),
+        ...(fields.get('baseline') !== '' ? {baseline:Number(fields.get('baseline'))} : {}),
+      }];
+      const goal = { id:crypto.randomUUID(), title, ...(parentGoalId ? {parentGoalId} : {}), keyResults };
+      goals = [...(prior?.goals ?? []), classified(goal, classification)];
+    }
+    try {
+      await command('set-goals', {scope, subjectId, expectedRevisionId:prior?.id ?? null, goals, reason:fields.get('reason')});
+    } catch { /* command displays the error and preserves the form */ }
+  }
+  const metricRequired = classification.kind === 'quarterly-okr' || hasMetric;
+  return <form className="pfg-company-form" onSubmit={save}>
+    <h3>{needsReview ? 'Classify existing objectives' : 'Add an objective'}</h3>
+    <p className="pfg-company-muted">Track one-time assignments in an Issue or Graph node.</p>
+    {needsReview ? <>
+      <p>Choose which objectives to include in new runs. Earlier runs keep their original revision.</p>
+      {prior.goals.map(goal=><fieldset key={goal.id}><legend>{goal.title}</legend>
+        <GoalKindFields {...choices[goal.id]} allowOmit onChange={value=>setChoices({...choices,[goal.id]:value})}/>
+        {goal.parentGoalId && choices[goal.id]?.kind !== 'omit' &&
+          <label><input type="checkbox" name={'unlink-'+goal.id}/> Remove link to parent {goal.parentGoalId}</label>}
+      </fieldset>)}
+    </> : <>
+      <GoalKindFields {...classification} onChange={setClassification}/>
+      <Field label="Objective"><input name="title" required/></Field>
+      <Field label="Supports company objective"><select name="parent"><option value="">Top-level objective</option>
+        {parents.map(goal=><option key={goal.id} value={goal.id}>{goal.title}</option>)}
+      </select></Field>
+      <fieldset onChange={event=>setHasMetric([...event.currentTarget.querySelectorAll('input')].some(input=>input.value!==''))}>
+        <legend>{classification.kind === 'quarterly-okr' ? 'Key result' : 'Key result (optional)'}</legend>
+        <Field label="Baseline (if known)"><input name="baseline" type="number" step="any"/></Field>
+        <Field label="Target"><input name="target" type="number" step="any" required={metricRequired}/></Field>
+        <Field label="Measurement unit"><input name="unit" required={metricRequired}/></Field>
+        <Field label="Measurement source"><input name="source" required={metricRequired}/></Field>
+        <Field label="Observation window"><input name="window" required={metricRequired} placeholder="Monthly"/></Field>
+      </fieldset>
+    </>}
+    <Field label="Reason"><input name="reason" required/></Field>
+    <button className="pfg-primary" disabled={busy}>{needsReview ? 'Save classified objectives' : 'Save objective'}</button>
+  </form>;
+}
+
 function Goals({ data, control, command, busy, companyId }) {
   const revisions=currentGoals(control),org=data.setup?.organization;
-  const [subject,setSubject]=useState('company'),[objective,setObjective]=useState(''),[target,setTarget]=useState(''),[baseline,setBaseline]=useState(''),[unit,setUnit]=useState(''),[source,setSource]=useState(''),[window,setWindow]=useState(''),[parent,setParent]=useState(''),[reason,setReason]=useState('');
+  const [subject,setSubject]=useState('company');
+  const scope=subject==='company'?'company':'agent', subjectId=scope==='company'?control.companyId:subject;
+  const prior=revisions.find(revision=>revision.scope===scope&&revision.subjectId===subjectId);
+  const owners = new Map(revisions.filter(row=>row.scope==='agent').map(row=>[row.subjectId,row.subjectId]));
+  if (org?.ceo?.id) owners.set(org.ceo.id, 'CEO');
+  for (const head of array(org?.domainHeads)) owners.set(head.agentId, name(head.domain));
   const [reviewGoal,setReviewGoal]=useState(''),[reviewProject,setReviewProject]=useState(''),[receiptIds,setReceiptIds]=useState({}),[reviewRun,setReviewRun]=useState('');
 
   const goals=revisions.flatMap(revision=>revision.goals.map(goal=>({...goal,revisionId:revision.id,subjectId:revision.subjectId})));
@@ -243,10 +324,12 @@ function Goals({ data, control, command, busy, companyId }) {
   const reviewGoals=reviewRun?array(delivery.data?.run?.goalContext?.revisions).flatMap(revision=>revision.goals.map(goal=>({...goal,revisionId:revision.id}))):goals;
   const selectedGoal=reviewGoals.find(goal=>goal.id===reviewGoal);
   const receipts=array(control.evidenceReceipts).map(item=>item.receipt).filter(Boolean).filter(receipt=>receipt.kind==='metric'&&receipt.projectId===reviewProject&&receipt.data?.goalId===reviewGoal&&receipt.data?.goalRevisionId===selectedGoal?.revisionId&&Date.parse(receipt.expiresAt)>Date.now());
-  async function save(event){event.preventDefault();const subjectId=subject==='company'?control.companyId:subject;const prior=revisions.find(item=>item.subjectId===subjectId);try{await command('set-goals',{scope:subject==='company'?'company':'agent',subjectId,goals:[...(prior?.goals??[]),{id:crypto.randomUUID(),title:objective,...(parent?{parentGoalId:parent}:{}),keyResults:[{id:crypto.randomUUID(),target:Number(target),...(baseline!==''?{baseline:Number(baseline)}:{}),unit,source,window}]}],reason});setObjective('');}catch{}}
+
   async function review(event){event.preventDefault();if(!selectedGoal)return;const observations=receipts.filter(receipt=>receiptIds[receipt.data.keyResultId]===receipt.id).map(receipt=>({keyResultId:receipt.data.keyResultId,evidenceReceiptId:receipt.id}));try{await command('review-outcome',{projectId:reviewProject,goalId:selectedGoal.id,...(reviewRun?{runId:reviewRun}:{goalRevisionId:selectedGoal.revisionId}),observations,reason:observations.length?'Company owner reviewed verified measurement receipts':'Company owner recorded an outcome review with unavailable measurement'});}catch{}}
-  return <><div className="pfg-company-split"><section><h2>Objectives & key results</h2><p className="pfg-company-muted">Goal changes apply to new work. Existing runs, retries and temporary agent sessions retain their original goal context.</p>{revisions.length?revisions.map(revision=><section key={revision.id} className="pfg-company-goal"><p className="pfg-company-muted">{revision.scope==='company'?'Company':revision.subjectId} · revision {revision.version}</p>{revision.goals.map(goal=><div key={goal.id}><h3>{goal.title}</h3>{goal.parentGoalId&&<p className="pfg-company-muted">Supports: {goals.find(item=>item.id===goal.parentGoalId)?.title??goal.parentGoalId}</p>}<ul>{goal.keyResults.map(kr=><li key={kr.id}>{kr.baseline??'Unknown baseline'} → <strong>{kr.target} {kr.unit}</strong><br/><span className="pfg-company-muted">{typeof kr.window==='string'?kr.window:JSON.stringify(kr.window)} · {typeof kr.source==='string'?kr.source:JSON.stringify(kr.source)}</span></li>)}</ul></div>)}</section>):<Empty>Add a measurable company objective, then assign supporting objectives to domain leaders.</Empty>}</section>
-    <form className="pfg-company-form" onSubmit={save}><h3>Add an objective</h3><Field label="Owner"><select value={subject} onChange={e=>setSubject(e.target.value)}><option value="company">Company</option>{org?.ceo?.id&&<option value={org.ceo.id}>CEO</option>}{array(org?.domainHeads).map(head=><option key={head.agentId} value={head.agentId}>{name(head.domain)}</option>)}</select></Field><Field label="Objective"><input value={objective} onChange={e=>setObjective(e.target.value)} required /></Field><Field label="Supports company objective"><select value={parent} onChange={e=>setParent(e.target.value)}><option value="">Top-level objective</option>{goals.map(goal=><option key={goal.id} value={goal.id}>{goal.title}</option>)}</select></Field><div className="pfg-company-fieldrow"><Field label="Baseline (if known)"><input type="number" step="any" value={baseline} onChange={e=>setBaseline(e.target.value)}/></Field><Field label="Target"><input type="number" step="any" value={target} onChange={e=>setTarget(e.target.value)} required/></Field></div><Field label="Measurement unit"><input value={unit} onChange={e=>setUnit(e.target.value)} required placeholder="Paid subscriptions"/></Field><Field label="Measurement source"><input value={source} onChange={e=>setSource(e.target.value)} required /></Field><Field label="Observation window"><input value={window} onChange={e=>setWindow(e.target.value)} required placeholder="10 days after verified launch"/></Field><Field label="Reason"><input value={reason} onChange={e=>setReason(e.target.value)} required /></Field><button className="pfg-primary" disabled={busy}>Save objective</button></form>
+  return <><div className="pfg-company-split"><section><h2>Objectives & key results</h2><p className="pfg-company-muted">Goal changes apply to new work. Existing runs, retries and temporary agent sessions retain their original goal context.</p>{revisions.length?revisions.map(revision=><section key={revision.id} className="pfg-company-goal"><p className="pfg-company-muted">{revision.scope==='company'?'Company':revision.subjectId} · revision {revision.version}</p>{revision.goals.map(goal=><div key={goal.id}><h3>{goal.title}</h3><small>{revision.goalSchemaVersion !== 2 ? 'Awaiting classification' : goal.kind === 'quarterly-okr' ? 'Quarterly OKR '+goal.quarter : 'Long-term goal'}</small>{goal.parentGoalId&&<p className="pfg-company-muted">Supports: {goals.find(item=>item.id===goal.parentGoalId)?.title??goal.parentGoalId}</p>}<ul>{goal.keyResults.map(kr=><li key={kr.id}>{kr.baseline??'Unknown baseline'} → <strong>{kr.target} {kr.unit}</strong><br/><span className="pfg-company-muted">{typeof kr.window==='string'?kr.window:JSON.stringify(kr.window)} · {typeof kr.source==='string'?kr.source:JSON.stringify(kr.source)}</span></li>)}</ul></div>)}</section>):<Empty>Add a long-term goal or quarterly company OKR, then assign supporting objectives to domain leaders.</Empty>}</section>
+    <section className="pfg-company-form"><Field label="Owner"><select value={subject} onChange={e=>setSubject(e.target.value)}><option value="company">Company</option>{[...owners].map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></Field>
+      <StrategicGoalForm key={JSON.stringify([scope,subjectId,prior?.id])} {...{prior,scope,subjectId,command,busy}} parents={revisions.filter(row=>row.goalSchemaVersion===2).flatMap(row=>row.goals)}/>
+    </section>
     </div><section className="pfg-company-section"><h2>Outcome reviews</h2><p className="pfg-company-muted">Measurements need a source and observation window. Unavailable data remains unknown.</p><div className="pfg-company-split"><div>{array(control.reviews??control.outcomes).length?<ul className="pfg-company-list">{array(control.reviews??control.outcomes).map(item=><li key={item.id}><strong>{goals.find(goal=>goal.id===item.goalId)?.title??item.goalId}</strong>{array(item.observations).map(observation=><p key={observation.keyResultId}>{observation.status==='unknown'?'Unknown':observation.value} / target {observation.target}<br/><span className="pfg-company-muted">{name(observation.status)}</span></p>)}<Evidence value={item}/></li>)}</ul>:<Empty>No measured outcomes yet.</Empty>}</div><form className="pfg-company-form" onSubmit={review}><h3>Record an observation</h3><Field label="Project"><ProjectSelect data={data} value={reviewProject} onChange={value=>{setReviewProject(value);setReceiptIds({});setReviewRun('');setReviewGoal('');}}/></Field><Field label="Related delivery (optional)"><select value={reviewRun} onChange={e=>{setReviewRun(e.target.value);setReviewGoal('');setReceiptIds({});}}><option value="">Company outcome without Pack attribution</option>{array(data.runs).filter(run=>run.projectId===reviewProject&&run.status==='completed').map(run=><option key={run.id} value={run.id}>{name(run.packId)} · {name(run.graphId)}</option>)}</select></Field><Field label="Objective"><select value={reviewGoal} onChange={e=>{setReviewGoal(e.target.value);setReceiptIds({});}} required><option value="">Choose objective</option>{reviewGoals.map(goal=><option key={goal.id} value={goal.id}>{goal.title}</option>)}</select></Field><p className="pfg-company-muted">{reviewRun?'Objectives and receipts below use the selected delivery’s original goal revisions.':'Select a verified measurement for each key result.'}</p>{array(selectedGoal?.keyResults).map(kr=><Field key={kr.id} label={`${kr.id} — target ${kr.target} ${kr.unit}`}><select value={receiptIds[kr.id]??''} onChange={e=>setReceiptIds({...receiptIds,[kr.id]:e.target.value})}><option value="">No verified measurement — record as unknown</option>{receipts.filter(receipt=>receipt.data.keyResultId===kr.id).map(receipt=><option key={receipt.id} value={receipt.id}>{receipt.data.value} · {receipt.providerId} · {receipt.data.observedAt}</option>)}</select></Field>)}<p className="pfg-company-muted">Measurements must come from a configured evidence provider. A manually entered URL is not a verified measurement.</p><button disabled={busy||!selectedGoal||!reviewProject||delivery.loading}>Record review</button></form></div></section></>;
 }
 

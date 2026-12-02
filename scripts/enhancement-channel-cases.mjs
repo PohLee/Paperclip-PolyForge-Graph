@@ -123,7 +123,7 @@ export async function runChannelCases({ state, save, record, command, read, data
     'A distinct subordinate Agent is required for CEO strategy adjustment');
   const subordinateGoalId = `channel-subordinate-${a.companyId}`;
   const subordinate = await command(a.companyId, 'set-goals', {
-    scope: 'agent', subjectId: subordinateId, goals: [{ id: subordinateGoalId,
+    scope: 'agent', subjectId: subordinateId, goals: [{ id: subordinateGoalId, kind: 'long-term',
       title: 'Improve a synthetic subordinate outcome', parentGoalId: 'enhancement-users',
       keyResults: [{ id: 'local-subordinate', baseline: 0, target: 3, unit: 'cases',
         source: 'local-fixture', window: 'synthetic-launch+10d' }] }],
@@ -200,8 +200,8 @@ export async function runChannelCases({ state, save, record, command, read, data
   state.channelWindowEnd ??= new Date(Date.now() - 60000).toISOString();
   await save();
   await command(a.companyId, 'set-goals', { scope: 'agent', subjectId: ceoId, goals: [{
-    id: dueKey, title: 'Review synthetic channel outcome evidence', parentGoalId: 'enhancement-users',
-    keyResults: [{ id: 'local-review', baseline: 0, target: 1, unit: 'review', source: 'local-fixture',
+    id: dueKey, kind: 'long-term', title: 'Improve coverage of channel outcome evidence', parentGoalId: 'enhancement-users',
+    keyResults: [{ id: 'local-review', baseline: 0, target: 90, unit: 'percent', source: 'local-fixture',
       window: 'local-channel-window', windowEnd: state.channelWindowEnd }],
   }] }, 'channel:due-review-goal');
   const reminderJob = await trigger('outcome-reminders');

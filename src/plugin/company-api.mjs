@@ -95,6 +95,7 @@ export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, g
           (uuid(goal.parentGoalId) ? (await host.goals.get(goal.parentGoalId, companyId))?.id : undefined) : undefined;
         if (goal.parentGoalId && !parentId) throw new Error(`Native parent goal ${goal.parentGoalId} not found`);
         const description = [goalMarker(id), `PolyForge revision: ${revision.id}`,
+          ...(goal.kind ? [`Goal kind: ${goal.kind}${goal.quarter ? ` (${goal.quarter})` : ''}`] : []),
           ...goal.keyResults.map((kr) => `- ${kr.id}: target ${kr.target} ${kr.unit}; baseline ${kr.baseline ?? 'unknown'}; source ${kr.source}; window ${kr.window}`)].join('\n');
         const existing = linked.get(id) ?? (uuid(id) ? await host.goals.get(id, companyId) : null);
         const desired = { title: goal.title, description, level: revision.scope,
@@ -729,9 +730,9 @@ export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, g
       if (payload.scope === 'company') admin();
       else if (payload.scope === 'agent') await ownerOrCeo('agent-goal');
       else throw new Error('Goal scope must be company or agent');
-      const goals = list(payload.goals);
+      const goals = payload.goals;
       if (payload.scope === 'agent') await agent(companyId, payload.subjectId);
-      const revision = await control.setGoals({ scope: payload.scope, subjectId: payload.subjectId, goals, ...common });
+      const revision = await control.setGoals({ scope: payload.scope, subjectId: payload.subjectId, goals, expectedRevisionId: payload.expectedRevisionId, ...common });
       const current = list((await store.read())?.control?.goalHistory)
         .filter((item) => item.scope === revision.scope && item.subjectId === revision.subjectId).at(-1);
       if (!current) throw new Error('Current goal revision missing after update');

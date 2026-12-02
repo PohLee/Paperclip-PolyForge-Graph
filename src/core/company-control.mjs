@@ -1,3 +1,4 @@
+import { currentGoalRevisions, strategicGoalRevisions, validateGoals } from './goal-revisions.mjs';
 import { canonical } from './canonical.mjs';
 import { randomUUID } from 'node:crypto';
 import { MemoryStore, RevisionConflict } from './store.mjs';
@@ -64,29 +65,6 @@ function canManageAgent(c, actor, subjectId) {
   return actor.kind === 'agent' && c.organization?.domainHeads.some(head => head.agentId === actor.id && head.subordinateIds?.includes(subjectId));
 }
 function currentGoals(c, subjectId, scope) { return [...c.goalHistory].reverse().find(item => item.subjectId === subjectId && (!scope || item.scope === scope)) ?? null; }
-function allCurrentGoals(c) {
-  const result = new Map();
-  for (const item of c.goalHistory) result.set(`${item.scope}:${item.subjectId}`, item);
-  return [...result.values()];
-}
-function validateGoals(c, goals, subjectId) {
-  if (!Array.isArray(goals)) throw new Error('goals must be an array');
-  const ids = new Set();
-  const parents = new Set(allCurrentGoals(c).filter(item => item.subjectId !== subjectId).flatMap(item => item.goals.map(goal => goal.id)));
-  for (const goal of goals) {
-    required(goal.id, 'goal.id'); required(goal.title, 'goal.title');
-    if (ids.has(goal.id)) throw new Error('Duplicate goal id');
-    ids.add(goal.id);
-    if (!Array.isArray(goal.keyResults) || goal.keyResults.length === 0) throw new Error('Measurable key results required');
-    for (const kr of goal.keyResults) {
-      for (const field of ['id', 'target', 'unit', 'source', 'window']) required(kr[field], `keyResult.${field}`);
-      if (typeof kr.target !== 'number' || !Number.isFinite(kr.target)) throw new Error('Key result target must be finite');
-      if (kr.baseline !== undefined && (typeof kr.baseline !== 'number' || !Number.isFinite(kr.baseline))) throw new Error('Invalid key result baseline');
-      if (kr.windowEnd !== undefined && !Number.isFinite(Date.parse(kr.windowEnd))) throw new Error('Invalid key result windowEnd');
-    }
-  }
-  for (const goal of goals) if (goal.parentGoalId && !ids.has(goal.parentGoalId) && !parents.has(goal.parentGoalId)) throw new Error(`Unknown parent goal: ${goal.parentGoalId}`);
-}
 function shadowContext(c, run, args) {
   const ref = args.contextRef;
   const snapshot = (c.shadowContexts ?? []).find(item => item.id === ref?.snapshotId && item.parentRunId === run.id && item.parentTaskId === args.parentTaskId);
@@ -356,9 +334,13 @@ export class CompanyControlPlane {
     if (args.scope === 'agent' && args.subjectId === c.companyId) throw new Error('Agent goals cannot name the company');
     if (args.scope === 'company' && !owner(actor)) throw new Error('Company commitments require human owner');
     else if (!canManageAgent(c, actor, args.subjectId)) throw new Error('Actor cannot set subordinate goals');
-    required(args.subjectId, 'subjectId'); validateGoals(c, args.goals, args.subjectId);
+    required(args.subjectId, 'subjectId');
+    const goals = validateGoals(c.goalHistory, args.goals, args.subjectId);
     const prior = currentGoals(c, args.subjectId, args.scope);
-    const revision = { id: randomUUID(), companyId: c.companyId, scope: args.scope, subjectId: args.subjectId, version: (prior?.version ?? 0) + 1, goals: copy(args.goals), createdAt: at, supersedes: prior?.id ?? null };
+    if (args.expectedRevisionId !== undefined && args.expectedRevisionId !== (prior?.id ?? null)) {
+      throw new Error('Goal revision changed. Reload the current objectives before saving.');
+    }
+    const revision = { id: randomUUID(), companyId: c.companyId, scope: args.scope, subjectId: args.subjectId, version: (prior?.version ?? 0) + 1, goalSchemaVersion: 2, goals: copy(goals), createdAt: at, supersedes: prior?.id ?? null };
     c.goalHistory.push(revision);
     decision(c, 'goals.revised', actor, args.reason, prior && { id: prior.id, version: prior.version }, { id: revision.id, version: revision.version }, at);
     notify(c, args.subjectId, 'goals.revised', { goalRevisionId: revision.id }, at);
@@ -366,7 +348,7 @@ export class CompanyControlPlane {
   }); }
   async getGoalContext({ agentId } = {}) {
     const c = await this.#control();
-    const current = allCurrentGoals(c).filter(item => item.scope === 'company' || !agentId || item.subjectId === agentId);
+    const current = strategicGoalRevisions(c.goalHistory).filter(item => item.scope === 'company' || !agentId || item.subjectId === agentId);
     return { companyId: c.companyId, capturedAt: this.now(), revisions: current.map(item => copy(item)) };
   }
   async recordKnowledge(args) { return this.#change('knowledge-record', args, (c, _state, actor, at) => {
@@ -637,7 +619,7 @@ export class CompanyControlPlane {
     if (sourceRun && (!pinnedRevision || args.goalRevisionId && args.goalRevisionId !== pinnedRevision.id)) throw new Error('Outcome goal revision differs from the source run snapshot');
     const revisionId = pinnedRevision?.id ?? args.goalRevisionId;
     const revision = revisionId ? c.goalHistory.find(item => item.id === revisionId)
-      : allCurrentGoals(c).find(item => item.goals.some(goal => goal.id === args.goalId));
+      : currentGoalRevisions(c.goalHistory).find(item => item.goals.some(goal => goal.id === args.goalId));
     const goal = revision?.goals.find(item => item.id === args.goalId);
     if (!goal) throw new Error('Goal not found');
     const observedIds = (args.observations ?? []).map(item => item.keyResultId);
@@ -678,8 +660,8 @@ export class CompanyControlPlane {
       const prior = currentGoals(c, change.subjectId, 'agent');
       if (!prior || prior.scope !== 'agent') throw new Error('Only subordinate agent goals may be revised');
       if (!canManageAgent(c, actor, change.subjectId)) throw new Error('Goal outside actor authority');
-      validateGoals(c, change.goals, change.subjectId);
-      const revision = { id: randomUUID(), companyId: c.companyId, scope: 'agent', subjectId: change.subjectId, version: prior.version + 1, goals: copy(change.goals), createdAt: at, supersedes: prior.id };
+      const goals = validateGoals(c.goalHistory, change.goals, change.subjectId);
+      const revision = { id: randomUUID(), companyId: c.companyId, scope: 'agent', subjectId: change.subjectId, version: prior.version + 1, goalSchemaVersion: 2, goals: copy(goals), createdAt: at, supersedes: prior.id };
       c.goalHistory.push(revision); revisions.push(revision);
       decision(c, 'goals.revised', actor, args.reason, { id: prior.id, version: prior.version }, { id: revision.id, version: revision.version }, at);
       notify(c, change.subjectId, 'goals.revised', { goalRevisionId: revision.id }, at);
@@ -700,7 +682,7 @@ export class CompanyControlPlane {
   async queueOutcomeReviewReminders(args) { return this.#change('outcome-reminders', args, (c, _state, actor, at) => {
     if (actor.kind !== 'system') throw new Error('Outcome reminder scan requires trusted system');
     let queued = 0, skipped = 0;
-    for (const revision of allCurrentGoals(c)) for (const goal of revision.goals) for (const kr of goal.keyResults) {
+    for (const revision of currentGoalRevisions(c.goalHistory)) for (const goal of revision.goals) for (const kr of goal.keyResults) {
       const dueAt = kr.windowEnd ?? kr.window;
       if (!Number.isFinite(Date.parse(dueAt)) || Date.parse(dueAt) > Date.parse(at)) { skipped++; continue; }
       const ref = { goalRevisionId: revision.id, goalId: goal.id, keyResultId: kr.id, window: kr.window };

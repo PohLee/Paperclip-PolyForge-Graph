@@ -69,6 +69,10 @@ Pack and run dashboard API read models expose host-support status and validation
 
 Goal revisions project into native company/Agent goals. Omitted goals are cancelled in the native projection while historical Core revisions remain. Each dispatched task receives an immutable `goal.md` issue document built from its run snapshot. A later revision or replay cannot replace that snapshot.
 
+`set-goals` replaces the selected owner's objectives. Each entry requires an ID, a title and an explicit `kind`. Use `long-term` for a standing outcome, with optional key results. A `quarterly-okr` requires a `quarter` such as `2027-Q1` and at least one key result with an ID, numeric target, unit, measurement source and observation window. Daily or monthly observation windows can measure a quarterly commitment. Record single assignments, their owners and their due dates in Issues or Graph nodes. Subordinate revisions submitted through `adjust-strategy` follow the same contract.
+
+On upgrade, new root runs use only classified goal revisions. Under **Company operations → Goals & outcomes**, review each earlier objective, select its type and quarter where applicable, or keep it in history only. Saving creates a revision. Existing runs and their child runs retain their original snapshots. API clients replacing a goal list can supply `expectedRevisionId` (or `null` for the first revision) to detect concurrent edits.
+
 ## Product decision approval handoff (Core 0.8.3 candidate)
 
 An Agent that detects a change to approved product behavior may record a `proposed` product replacement with the active decision ID, exact change scope, rationale and impact evidence. An Agent acting on an ordinary Paperclip issue must own the current checkout; a Graph Agent must be bound to its current node attempt. A Graph run pauses when its Agent proposes a replacement, and no further node dispatch occurs while the proposal awaits a human. The same Agent cannot approve, reject or defer its proposal.
