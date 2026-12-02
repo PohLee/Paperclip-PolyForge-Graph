@@ -10,7 +10,9 @@ import { checkPinnedWorkspacePolicy } from './workspace-admission.mjs';
 import { getAssignment, beginAssignment, confirmAssignment, retireAssignment, cancelAssignmentRetirements, listAssignmentRetirements } from './assignment-ledger.mjs';
 import { affectedNodes } from '../core/engine.mjs';
 import { activeDispatchAttempt, assignmentAttempt, nodeAttemptNumber } from '../core/node-attempt.mjs';
+import { selfReviewKey } from '../core/self-review-receipt.mjs';
 import { restoreHeldClock } from '../core/delivery-limits.mjs';
+import { reconcileWorkflowChild } from '../core/workflow-runtime.mjs';
 import { runValidationDigest } from '../core/index.mjs';
 import { canonical } from '../core/canonical.mjs';
 
@@ -218,9 +220,10 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
 
   function callbackKey(operation, runId, nodeId, idempotencyKey) {
     if (!idempotencyKey) return null;
+    if (operation === 'self-review') return selfReviewKey(runId, nodeId, idempotencyKey);
     if (operation === 'product-decision') return `product:${idempotencyKey}`;
     if (operation === 'open-conflict') return `conflict:${runId}:${idempotencyKey}`;
-    const prefix = { submit: 'node', 'self-review': 'self', review: 'review',
+    const prefix = { submit: 'node', review: 'review',
       decide: 'decide', escalate: 'escalate', 'record-work-decision': 'work-decision',
       'record-conflict-position': 'conflict-position' }[operation];
     return prefix ? `${prefix}:${runId}:${nodeId}:${idempotencyKey}` : null;
@@ -784,8 +787,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
           const latest = await engine.getRun(currentId);
           if (!latest || latest.status !== 'running' || latest.nodeStates?.[nodeId]?.childRunId !== child.id ||
               !await eligibleLineage(latest)) continue;
-          const reconciled = await engine.reconcileChildWorkflow({ runId: currentId, nodeId, actor: systemActor(),
-            expectedRunDigest: runValidationDigest(latest) });
+          const reconciled = await reconcileWorkflowChild(engine, latest, nodeId, systemActor());
           if (reconciled?.nodeStates?.[nodeId]?.status !== 'waiting_child' &&
               (reconciled?.nodeStates?.[nodeId]?.status !== state.status || reconciled?.status !== before.status)) changed = true;
         } catch (error) { failed(error, currentId, nodeId, 'work'); }
@@ -845,7 +847,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
         const parent = await engine.getRun(parentId);
         if (!parent || parent.status !== 'running' || parent.nodeStates?.[nodeId]?.childRunId !== child.id ||
             !await eligibleLineage(child)) break;
-        await engine.reconcileChildWorkflow({ runId: parentId, nodeId, actor: systemActor() });
+        await reconcileWorkflowChild(engine, parent, nodeId, systemActor());
         await dispatchRun(parentId);
         child = await engine.getRun(parentId);
       }

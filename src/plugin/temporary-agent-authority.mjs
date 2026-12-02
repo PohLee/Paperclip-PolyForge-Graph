@@ -8,6 +8,7 @@ const read = (row, snake, camel) => row?.[snake] ?? row?.[camel];
 function currentParentAssignment(run, dispatch) {
   const state = run?.nodeStates?.[dispatch?.node_id];
   if (!state || !dispatch?.attempt) return false;
+  // Preserve the resolver's legacy 'running' work status.
   if (state.status === 'running' && dispatch.phase === 'work') return nodeAttemptNumber(state) === dispatch.attempt;
   return assignmentAttempt(state, dispatch.phase)?.attempt === dispatch.attempt;
 }

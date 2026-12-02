@@ -2232,6 +2232,41 @@ async function linkedAssignmentFixture() {
 }
 
 
+test('a child callback cannot reconcile a replacement child before its own assessment', async () => {
+  const { f, child } = await linkedAssignmentFixture();
+  const actor = { id: 'producer', kind: 'agent', roles: ['maker'], executionId: 'execution' };
+  const system = { id: 'plugin', kind: 'system', roles: [] };
+  async function completeChild(id) {
+    await f.engine.submitNode({ runId: id, nodeId: 'child-work', actor });
+    await f.engine.submitNode({ runId: id, nodeId: 'child-end', actor: system });
+  }
+  await completeChild(child.id);
+  const assessed = [];
+  let replacement;
+  f.host.assessGraphDispatchLifecycle = async ({ nodeId, attempt }) => {
+    if (nodeId === 'call') {
+      assessed.push(attempt);
+      if (assessed.length === 2) {
+        await f.engine.retryNode({ runId: f.run.id, nodeId: 'make',
+          actor: { id: 'owner', kind: 'human', roles: ['human-owner'] }, reason: 'Replace linked workflow' });
+        await f.engine.submitNode({ runId: f.run.id, nodeId: 'make', actor });
+        replacement = await f.engine.startChildWorkflow({ runId: f.run.id, nodeId, actor: system });
+        await completeChild(replacement.id);
+      }
+    }
+    return { dependencies: [], workspaceFinalize: 'confirmed_success' };
+  };
+  const actions = await f.dispatch.dispatchAfterCommit('company', f.engine, child.id, {});
+  assert.ok(actions.some(row => row.status === 'dispatch_error' && /changed since validation/.test(row.reason)));
+  assert.deepEqual(assessed, [1, 1]);
+  const link = (await f.engine.getRun(f.run.id)).nodeStates.call;
+  assert.equal(link.childRunId, replacement.id);
+  assert.equal(link.status, 'waiting_child');
+  await f.dispatch.dispatchReady('company', f.engine, replacement.id, {});
+  assert.ok(assessed.includes(2));
+  assert.equal((await f.engine.getRun(f.run.id)).nodeStates.call.status, 'completed');
+});
+
 test('parent retry atomically rejects a linked child advancing beyond the guarded attempt', async (t) => {
   const { f, child } = await linkedAssignmentFixture();
   const retry = f.engine.retryNode.bind(f.engine);

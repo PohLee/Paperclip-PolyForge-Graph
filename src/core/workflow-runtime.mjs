@@ -1,4 +1,9 @@
 import { projectWorkflowOutput } from './workflow-contracts.mjs';
+import { runValidationDigest } from './engine.mjs';
+
+export function reconcileWorkflowChild(engine, parent, nodeId, actor) {
+  return engine.reconcileChildWorkflow({ runId: parent.id, nodeId, actor, expectedRunDigest: runValidationDigest(parent) });
+}
 
 // A Host can fail to confirm an adapter binding after Core has committed a run.
 export class WorkflowBindingError extends Error {
@@ -113,7 +118,7 @@ export function createWorkflowRuntime({ engine, dispatch } = {}) {
         const ns = run.nodeStates[node.id];
         let child = null;
         if (ns?.status === 'pending' && (await engine.getReadyNodes(runId)).some(item => item.id === node.id)) {
-          child = await engine.startChildWorkflow({ runId, nodeId: node.id, actor });
+          child = await engine.startChildWorkflow({ runId, nodeId: node.id, actor, expectedRunDigest: runValidationDigest(run) });
         } else if (ns?.status === 'waiting_child') {
           child = await engine.getRun(ns.childRunId);
         }
@@ -122,7 +127,10 @@ export function createWorkflowRuntime({ engine, dispatch } = {}) {
         if (dispatch && child?.status === 'running' && await engine.isDispatchEligible(child.id)) {
           await dispatch(child);
         }
-        run = await engine.reconcileChildWorkflow({ runId, nodeId: node.id, actor });
+        run = await engine.getRun(runId);
+        if (run.status !== 'running') break;
+        if (!child || run.nodeStates[node.id].childRunId !== child.id) continue;
+        run = await reconcileWorkflowChild(engine, run, node.id, actor);
         if (run.status !== 'running') break;
       }
       return result(run);

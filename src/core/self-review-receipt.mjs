@@ -1,6 +1,15 @@
 import { createHash } from 'node:crypto';
-import { canonical } from '../core/canonical.mjs';
-import { latestAttemptArtifacts } from '../core/artifact-output.mjs';
+import { canonical } from './canonical.mjs';
+import { latestAttemptArtifacts } from './artifact-output.mjs';
+
+export function selfReviewKey(runId, nodeId, idempotencyKey) {
+  return idempotencyKey && `self:${runId}:${nodeId}:${idempotencyKey}`;
+}
+
+export async function readSelfReviewReceipt(store, { runId, nodeId, idempotencyKey }) {
+  const state = await store.read();
+  return state?.idempotency?.[selfReviewKey(runId, nodeId, idempotencyKey)];
+}
 
 export function selfReviewRequestDigest({ expectedRunDigest, ...command }) {
   return createHash('sha256').update(canonical(command)).digest('hex');

@@ -1,4 +1,5 @@
 import { activeDispatchAttempt, nextAttemptNumber, nodeAttemptNumber } from './node-attempt.mjs';
+import { selfReviewKey } from './self-review-receipt.mjs';
 import { contractHistory } from './contract-history.mjs';
 import { strategicGoalRevisions } from './goal-revisions.mjs';
 import { automationMetrics } from './automation-metrics.mjs';
@@ -1514,7 +1515,7 @@ export class GraphEngine {
   }
   async recordSelfReview({ runId, nodeId, actor, findings = [], fixes = [], artifactVersion, revisedArtifact = null, revisedOutput, expectedDispatch, expectedRunDigest, evidence = [], idempotencyKey }, { hostRequestDigest } = {}) {
     const identity = trustedActor(actor);
-    return this.#change(idempotencyKey && `self:${runId}:${nodeId}:${idempotencyKey}`, (state) => {
+    return this.#change(selfReviewKey(runId, nodeId, idempotencyKey), (state) => {
       const run = state.runs[runId], node = run?.graph.nodes.find((item) => item.id === nodeId), ns = run?.nodeStates[nodeId];
       if (!node?.review || ns.status !== 'awaiting_self_review') throw new Error('Work is not awaiting self review');
       if (run.status !== 'running') throw new Error(`Run is ${run.status}`);

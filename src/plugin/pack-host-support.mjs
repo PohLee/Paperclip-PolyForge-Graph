@@ -2,7 +2,7 @@ import { WorkflowBindingError } from '../core/workflow-runtime.mjs';
 import { canonical } from '../core/canonical.mjs';
 import { createHash } from 'node:crypto';
 import { workflowChildInput } from '../core/workflow-child-input.mjs';
-import { previousSelfReviewNode, selfReviewRequestDigest } from './pack-self-review.mjs';
+import { previousSelfReviewNode, readSelfReviewReceipt, selfReviewRequestDigest } from '../core/self-review-receipt.mjs';
 
 
 const digest = value => `sha256:${createHash('sha256').update(value).digest('hex')}`;
@@ -221,8 +221,7 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
       let hostRequestDigest;
       if (methodName === 'recordSelfReview' && args.idempotencyKey) {
         hostRequestDigest = selfReviewRequestDigest(args);
-        const key = `self:${args.runId}:${args.nodeId}:${args.idempotencyKey}`;
-        const receipt = (await engine.store.read())?.idempotency?.[key];
+        const receipt = await readSelfReviewReceipt(engine.store, args);
         if (receipt?.hostRequestDigest) {
           if (receipt.hostRequestDigest !== hostRequestDigest) throw new Error('Idempotency key reused with different Pack request or actor');
           return structuredClone(receipt.result);
@@ -234,7 +233,7 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
       }
       const preserveDigest = methodName === 'resolveHumanGate' ||
         (args.expectedRunDigest !== undefined && (methodName === 'decideNode' ||
-          (methodName === 'submitNode' && actor.kind === 'system')));
+          (methodName === 'submitNode' && actor?.kind === 'system')));
       const expectedRunDigest = preserveDigest ? args.expectedRunDigest : runValidationDigest(run);
       const validationEngine = new Proxy(engine, { get(target, property) {
         if (property === 'getRun') return async id => id === capturedRun.id ? structuredClone(capturedRun) : target.getRun(id);
