@@ -7,7 +7,7 @@ const checkpoint = resolve(root, '.e2e/enhancement-checkpoint.json');
 const state = JSON.parse(await readFile(checkpoint, 'utf8'));
 const proof = state.cases.find(item => item.name === 'Real bounded Shadow SDK session and pinned candidate review').proof;
 const { data } = await client();
-const graphPath = `/api/plugins/${pluginId}/api/issues/${state.development.issueId}/graph?runId=${proof.runId}`;
+const graphPath = `/api/plugins/${pluginId}/api/issues/${proof.issueId ?? state.development.issueId}/graph?runId=${proof.runId}`;
 const current = (await data('GET', graphPath)).run;
 const company = await data('GET', `/api/plugins/${pluginId}/api/company?companyId=${proof.companyId}`);
 const path = resolve(root, '.e2e/recovery-before.json');
