@@ -2,6 +2,7 @@ import { WorkflowBindingError } from '../core/workflow-runtime.mjs';
 import { canonical } from '../core/canonical.mjs';
 import { createHash } from 'node:crypto';
 import { workflowChildInput } from '../core/workflow-child-input.mjs';
+import { previousSelfReviewNode, selfReviewRequestDigest } from './pack-self-review.mjs';
 
 
 const digest = value => `sha256:${createHash('sha256').update(value).digest('hex')}`;
@@ -217,14 +218,31 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
       // Pack identity was resolved above. Writes still reach the real engine,
       // whose expectedRunDigest precondition rejects a concurrent change.
       const capturedRun = structuredClone(run);
+      let hostRequestDigest;
+      if (methodName === 'recordSelfReview' && args.idempotencyKey) {
+        hostRequestDigest = selfReviewRequestDigest(args);
+        const key = `self:${args.runId}:${args.nodeId}:${args.idempotencyKey}`;
+        const receipt = (await engine.store.read())?.idempotency?.[key];
+        if (receipt?.hostRequestDigest) {
+          if (receipt.hostRequestDigest !== hostRequestDigest) throw new Error('Idempotency key reused with different Pack request or actor');
+          return structuredClone(receipt.result);
+        }
+        if (receipt) {
+          const previous = previousSelfReviewNode(receipt);
+          if (previous) capturedRun.nodeStates[args.nodeId] = previous;
+        }
+      }
       const preserveDigest = methodName === 'resolveHumanGate' ||
-        (methodName === 'decideNode' && args.expectedRunDigest !== undefined);
+        (args.expectedRunDigest !== undefined && (methodName === 'decideNode' ||
+          (methodName === 'submitNode' && actor.kind === 'system')));
       const expectedRunDigest = preserveDigest ? args.expectedRunDigest : runValidationDigest(run);
       const validationEngine = new Proxy(engine, { get(target, property) {
         if (property === 'getRun') return async id => id === capturedRun.id ? structuredClone(capturedRun) : target.getRun(id);
+        if (property === 'recordSelfReview' && hostRequestDigest) return checked =>
+          target.recordSelfReview({ ...checked, expectedDispatch: args.expectedDispatch }, { hostRequestDigest });
         // Adapters compute their own validation digest. Preserve the owner's displayed
         // snapshot through that boundary; Core performs the final atomic check.
-        if (['decideNode', 'resolveHumanGate'].includes(methodName) && property === methodName)
+        if ((preserveDigest || methodName === 'decideNode') && property === methodName)
           return checked => target[property]({ ...checked, expectedRunDigest, expectedDispatch: args.expectedDispatch });
         if (args.expectedDispatch && property === methodName)
           return checked => target[property]({ ...checked, expectedDispatch: args.expectedDispatch });
@@ -267,7 +285,7 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
         // orchestration system actor to a domain actor.
         const request = { ...ref, input: workflowChildInput(parent, node), actor: root.startedBy,
           mode: parent.mode, deliveryLimits: parent.deliveryLimits };
-        const expectedRunDigest = runValidationDigest(parent);
+        const expectedRunDigest = args.expectedRunDigest ?? runValidationDigest(parent);
         let created = null;
         const childEngine = new Proxy(target, { get(inner, name) {
           if (name === 'startRun') return async checked => {

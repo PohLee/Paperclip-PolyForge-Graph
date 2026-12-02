@@ -1,5 +1,5 @@
 import { nodeAttemptNumber } from '../core/node-attempt.mjs';
-﻿import { infrastructureFailure } from './model-seats.mjs';
+import { infrastructureFailure } from './model-seats.mjs';
 
 const reported = value => typeof value === 'string' && value.trim() ? value : 'unverified';
 

@@ -1758,6 +1758,35 @@ test('automatic progression cannot bypass privileged finalization', async () => 
   assert.equal(action.reason, 'workspace_finalize_unknown'); assert.equal(submits, 0);
 });
 
+test('an automatic join must obtain fresh approval when its upstream attempt changes during assessment', async () => {
+  const graph = { nodes: [{ id: 'make', type: 'task', role: 'maker' }, { id: 'join', type: 'join', mode: 'all', hostLifecycle: { privileged: true } },
+    { id: 'follow', type: 'task', role: 'maker' }], edges: [{ from: 'make', to: 'join' }, { from: 'join', to: 'follow' }] };
+  const f = await fixture({ graph });
+  const producer = { id: 'producer', kind: 'agent', roles: ['maker'], executionId: 'execution' };
+  const owner = { id: 'owner', kind: 'human', roles: ['human-owner'] };
+  const make = () => f.engine.submitNode({ runId: f.run.id, nodeId: 'make', actor: producer });
+  await make();
+  const assessed = [];
+  f.host.assessGraphDispatchLifecycle = async ({ attempt, nodeId }) => {
+    assert.equal(nodeId, 'join');
+    assessed.push(attempt);
+    if (attempt === 1) {
+      await f.engine.submitNode({ runId: f.run.id, nodeId, actor: owner });
+      await f.engine.retryNode({ runId: f.run.id, nodeId: 'make', actor: owner, reason: 'Replace upstream input' });
+      await make();
+    }
+    return { dependencies: [], workspaceFinalize: attempt === 1 ? 'confirmed_success' : 'unknown' };
+  };
+  const first = await f.dispatch.dispatchAfterCommit('company', f.engine, f.run.id, {});
+  assert.match(first[0].reason, /Stale Graph attempt|Run changed since validation/);
+  const second = await f.dispatch.dispatchReady('company', f.engine, f.run.id, {});
+  assert.equal(second[0].reason, 'workspace_finalize_unknown');
+  assert.deepEqual(assessed, [1, 2]);
+  const state = (await f.engine.getRun(f.run.id)).nodeStates.join;
+  assert.equal(state.status, 'pending');
+  assert.equal(state.attempts.length, 1);
+});
+
 
 test('retry retires only previous attempts', async () => {
   const retired = [];
@@ -2366,6 +2395,16 @@ test('a paused product proposal can replay only its committed command', async ()
   await assert.rejects(f.dispatch.assertAgentCallback({ ...callback, idempotencyKey: 'new-proposal' }), /Stale Graph attempt/);
   const replay = await f.dispatch.assertAgentCallback({ ...callback, idempotencyKey: proposal.idempotencyKey });
   assert.deepEqual(await f.engine.recordProductDecision({ ...proposal, expectedDispatch: replay }), saved);
+  await f.engine.recordProductDecision({ feature: 'shipping', status: 'approved', outcome: 'Ship parcels',
+    actor: { id: 'owner', kind: 'human', roles: ['human-owner'] }, reason: 'Company policy', idempotencyKey: 'standalone' });
+  const old = await f.engine.store.read();
+  delete old.idempotency['product:proposal'].dispatch;
+  await f.engine.store.write({ ...old, revision: old.revision + 1 }, old.revision);
+  const checkouts = f.checkoutCalls;
+  await assert.rejects(f.dispatch.assertAgentCallback({ ...callback, idempotencyKey: 'standalone' }), /Stale Graph attempt/);
+  assert.equal(f.checkoutCalls, checkouts);
+  const legacy = await f.dispatch.assertAgentCallback({ ...callback, idempotencyKey: proposal.idempotencyKey });
+  assert.deepEqual(await f.engine.recordProductDecision({ ...proposal, expectedDispatch: legacy }), saved);
 });
 
 test('a stale supervisor work item cannot create an issue for a pending producer', async t => {

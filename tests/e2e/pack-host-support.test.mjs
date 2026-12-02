@@ -137,8 +137,21 @@ test('installed ADLC facade completes a reviewed experiment through revised payl
       const prior = payloads.experiment_record;
       const revised = { ...prior, version: '2', evidenceType: 'direct-user',
         observationRef: 'user-session-1', observedResult: 'Participants completed the task' };
-      await guarded.recordSelfReview({ runId: run.id, nodeId: node.id, actor: worker, artifactVersion: '2', findings: [],
-        revisedArtifact: { kind: 'experiment_record', id: prior.id, version: '2' }, revisedPayload: revised });
+      const command = { runId: run.id, nodeId: node.id, actor: worker, artifactVersion: '2', findings: [],
+        idempotencyKey: 'revised-probe', expectedDispatch: { runId: run.id, nodeId: node.id, attempt: 1, phase: 'work' },
+        revisedArtifact: { kind: 'experiment_record', id: prior.id, version: '2' }, revisedPayload: revised };
+      const saved = await guarded.recordSelfReview(command);
+      assert.deepEqual(await guarded.recordSelfReview(command), saved);
+      const changed = { ...command, revisedPayload: { ...revised, observedResult: 'A different result' } };
+      await assert.rejects(guarded.recordSelfReview(changed), /different Pack request/);
+      const state = await coreStore.read();
+      const receipt = state.idempotency[`self:${run.id}:${node.id}:revised-probe`];
+      assert.ok(receipt.hostRequestDigest);
+      delete receipt.hostRequestDigest;
+      await coreStore.write({ ...state, revision: state.revision + 1 }, state.revision);
+      assert.deepEqual(await guarded.recordSelfReview(command), saved);
+      await assert.rejects(guarded.recordSelfReview(changed), /different request/);
+      assert.equal((await coreStore.read()).revision, state.revision + 1);
     } else {
       await guarded.recordSelfReview({ runId: run.id, nodeId: node.id, actor: worker,
         artifactVersion: artifacts.at(-1).version, findings: [] });
@@ -202,9 +215,12 @@ test('installed ADLC facade completes a reviewed experiment through revised payl
     reason: 'The revised record has direct user evidence', evidence });
   const automatic = (await guarded.getWorkItems(run.id))[0];
   assert.equal(automatic.nodeId, 'experiment-build');
-  await guarded.submitNode({ runId: run.id, nodeId: automatic.nodeId,
+  const complete = { runId: run.id, nodeId: automatic.nodeId,
     actor: { id: 'test.graph', kind: 'system', roles: [], executionId: null },
-    output: { automatedTransition: true }, idempotencyKey: `auto:${run.id}` });
+    expectedDispatch: { runId: run.id, nodeId: automatic.nodeId, attempt: 1, phase: 'work' },
+    output: { automatedTransition: true }, idempotencyKey: `auto:${run.id}` };
+  await assert.rejects(guarded.submitNode({ ...complete, expectedRunDigest: runValidationDigest(displayedWait) }), /Run changed since validation/);
+  await guarded.submitNode({ ...complete, expectedRunDigest: runValidationDigest(await guarded.getRun(run.id)) });
   assert.equal((await guarded.getRun(run.id)).status, 'completed');
   assert.equal((await adapters.runStatus(guarded, 'company-lifecycle', await guarded.getRun(run.id))).available, true);
 

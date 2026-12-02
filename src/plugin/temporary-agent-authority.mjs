@@ -1,9 +1,16 @@
 import { getDispatchForRunIssue, hasDispatchForIssue } from './store.mjs';
+import { assignmentAttempt, nodeAttemptNumber } from '../core/node-attempt.mjs';
 import { createTemporaryAgentSnapshot } from './temporary-agent-snapshot.mjs';
 
 const nonempty = value => typeof value === 'string' && Boolean(value.trim());
 const childTaskKey = value => /^plugin:[^:]+:session:(temporary|shadow):/.test(value ?? '');
 const read = (row, snake, camel) => row?.[snake] ?? row?.[camel];
+function currentParentAssignment(run, dispatch) {
+  const state = run?.nodeStates?.[dispatch?.node_id];
+  if (!state || !dispatch?.attempt) return false;
+  if (state.status === 'running' && dispatch.phase === 'work') return nodeAttemptNumber(state) === dispatch.attempt;
+  return assignmentAttempt(state, dispatch.phase)?.attempt === dispatch.attempt;
+}
 const actorForPack = (actor, pack) => ({ ...actor, roles: [...new Set([
   ...(actor.roles ?? []),
   ...Object.keys(pack?.roles ?? {}).filter(role =>
@@ -67,7 +74,7 @@ export function createTemporaryAgentParentResolver({ host, engineFor, getConfig,
 
     let trustedRun = null;
     let trustedNodeId = null;
-    let trustedPhase = null;
+    let trustedDispatch = null;
     const graphBacked = await hasDispatchForIssue(host.db, companyId, parent.taskId);
     if (graphBacked || parent.runId) {
       if (!nonempty(parent.runId)) throw new Error('Graph child delegation requires a parent Graph run');
@@ -79,20 +86,15 @@ export function createTemporaryAgentParentResolver({ host, engineFor, getConfig,
       }
       trustedRun = run;
       const graphDispatch = await getDispatchForRunIssue(host.db, companyId, parent.taskId, run.id);
-      const nodeStatus = run.nodeStates?.[graphDispatch?.node_id]?.status;
-      const expectedStatus = graphDispatch?.phase === 'supervisor'
-        ? nodeStatus === 'awaiting_supervisor_review'
-        : ['pending', 'running'].includes(nodeStatus);
       if (!graphDispatch || graphDispatch.agent_id !== actor.id ||
           graphDispatch.agent_run_id !== actor.executionId || graphDispatch.state !== 'woken' ||
-          !['work', 'supervisor'].includes(graphDispatch.phase) ||
           parent.nodeId && parent.nodeId !== graphDispatch.node_id ||
-          !expectedStatus ||
+          !currentParentAssignment(run, graphDispatch) ||
           !run.graph?.nodes?.some(node => node.id === graphDispatch.node_id)) {
         throw new Error('Current Graph dispatch and active pinned node required');
       }
       trustedNodeId = graphDispatch.node_id;
-      trustedPhase = graphDispatch.phase;
+      trustedDispatch = graphDispatch;
       if (dispatch?.assertAgentCallback) {
         await dispatch.assertAgentCallback({ companyId, issueId: parent.taskId, run,
           actor: actorForPack(actor, run.pack), nodeId: graphDispatch.node_id,
@@ -116,10 +118,7 @@ export function createTemporaryAgentParentResolver({ host, engineFor, getConfig,
       const capturedAt = new Date().toISOString();
       const snapshotRun = trustedRun ? snapshotState.runs?.[trustedRun.id] : null;
       if (trustedRun) {
-        const status = snapshotRun?.nodeStates?.[trustedNodeId]?.status;
-        const active = trustedPhase === 'supervisor'
-          ? status === 'awaiting_supervisor_review' : ['pending', 'running'].includes(status);
-        if (!snapshotRun || snapshotRun.status !== 'running' || !active ||
+        if (snapshotRun?.status !== 'running' || !currentParentAssignment(snapshotRun, trustedDispatch) ||
             snapshotRun.input?.paperclipCompanyId !== companyId ||
             snapshotRun.packId !== trustedRun.packId || snapshotRun.packVersion !== trustedRun.packVersion ||
             snapshotRun.input?.feature !== trustedRun.input?.feature ||

@@ -22,3 +22,9 @@ export function activeDispatchAttempt(state) {
       return null;
   }
 }
+
+// Self-review continues on the producer's existing issue.
+export function assignmentAttempt(state, phase) {
+  const active = activeDispatchAttempt(state);
+  return active?.phase === phase && state?.status !== 'awaiting_self_review' ? active : null;
+}

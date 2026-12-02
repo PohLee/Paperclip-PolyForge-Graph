@@ -96,7 +96,7 @@ test('Graph child requires the exact active dispatch, pinned run and callback au
     request: graphRequest }), /Active pinned/);
   const supervisorDispatch = { ...graphDispatch, phase: 'supervisor' };
   const reviewRun = { ...graphRun, nodeStates: {
-    work: { status: 'awaiting_supervisor_review' } }, pack: {
+    work: { status: 'awaiting_supervisor_review', attempts: [{}] } }, pack: {
     id: 'adlc', roles: { lead: {} },
   } };
   const supervisor = fixture({ graphBacked: true, graphDispatch: supervisorDispatch,
@@ -142,4 +142,8 @@ test('snapshot authority is sourced from trusted Graph and company state', async
   assert.ok(refreshed.contextSnapshot.authority.decisions.some(item => item.id === 'late-rejection'));
   const stopped = fixture({ ...inputs, afterCheckout: state => { state.runs['graph-1'].status = 'stopped'; } });
   await assert.rejects(stopped.resolve({ companyId, actor, request: shadow }), /changed before snapshot/);
+  const retried = fixture({ ...inputs, afterCheckout: state => {
+    state.runs['graph-1'].nodeStates.work.attempts = [{ status: 'abandoned_before_submission' }];
+  } });
+  await assert.rejects(retried.resolve({ companyId, actor, request: shadow }), /changed before snapshot/);
 });

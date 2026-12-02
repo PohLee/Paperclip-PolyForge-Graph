@@ -725,7 +725,7 @@ export class GraphEngine {
     this.store = store; this.now = now; this.availableCapabilities = availableCapabilities; this.queue = Promise.resolve();
   }
   async #read() { return (await this.store.read()) ?? { revision: 0, packs: {}, runs: {}, decisions: [], audit: [], idempotency: {} }; }
-  async #change(key, fn, request = null, { runResult = false, bindRunDigest = false, expectedRevision } = {}) {
+  async #change(key, fn, request = null, { runResult = false, bindRunDigest = false, expectedRevision, hostRequestDigest } = {}) {
     const operation = this.queue.then(async () => {
       for (let attempt = 0; attempt < 8; attempt++) {
         const state = await this.#read();
@@ -739,6 +739,9 @@ export class GraphEngine {
         const requestFingerprint = key ? fingerprint(requestIdentity) : null;
         if (key && Object.hasOwn(state.idempotency, key)) {
           const saved = state.idempotency[key];
+          if (saved.hostRequestDigest && hostRequestDigest && saved.hostRequestDigest !== hostRequestDigest) {
+            throw new Error('Idempotency key reused with different Pack request or actor');
+          }
           if (saved.dispatch && fingerprint(saved.dispatch) !== fingerprint(request?.expectedDispatch)) {
             throw new Error('Idempotency key belongs to a different Graph dispatch');
           }
@@ -810,6 +813,7 @@ export class GraphEngine {
           ? { fingerprint: requestFingerprint, runId: result.id }
           : { fingerprint: requestFingerprint, result: copy(result) };
         if (key && request?.expectedDispatch) state.idempotency[key].dispatch = copy(request.expectedDispatch);
+        if (key && hostRequestDigest) state.idempotency[key].hostRequestDigest = hostRequestDigest;
         const revision = state.revision;
         state.revision++;
         try { await this.store.write(state, revision); return copy(result); }
@@ -1508,7 +1512,7 @@ export class GraphEngine {
     }, { runId, nodeId, actor: identity, output, artifacts, evidence, decisionIds, productDecisionRefs,
       approvedChangeDecisionId, changeScope, expectedDispatch, expectedRunDigest, submissionReview });
   }
-  async recordSelfReview({ runId, nodeId, actor, findings = [], fixes = [], artifactVersion, revisedArtifact = null, revisedOutput, expectedDispatch, expectedRunDigest, evidence = [], idempotencyKey }) {
+  async recordSelfReview({ runId, nodeId, actor, findings = [], fixes = [], artifactVersion, revisedArtifact = null, revisedOutput, expectedDispatch, expectedRunDigest, evidence = [], idempotencyKey }, { hostRequestDigest } = {}) {
     const identity = trustedActor(actor);
     return this.#change(idempotencyKey && `self:${runId}:${nodeId}:${idempotencyKey}`, (state) => {
       const run = state.runs[runId], node = run?.graph.nodes.find((item) => item.id === nodeId), ns = run?.nodeStates[nodeId];
@@ -1545,7 +1549,7 @@ export class GraphEngine {
       if (!severe || round === max || node.outputContract) ns.status = 'awaiting_supervisor_review';
       audit(state, 'self_review.recorded', { runId, nodeId, round, severe, exhausted: round === max }, this.now);
       return copy(ns);
-    }, { runId, nodeId, actor: identity, findings, fixes, artifactVersion, revisedArtifact, revisedOutput, expectedDispatch, expectedRunDigest, evidence });
+    }, { runId, nodeId, actor: identity, findings, fixes, artifactVersion, revisedArtifact, revisedOutput, expectedDispatch, expectedRunDigest, evidence }, { hostRequestDigest });
   }
   async reviewWork({ runId, nodeId, actor, outcome, reason, evidence = [], knownRisks = [], expectedDispatch, expectedRunDigest, idempotencyKey }) {
     const identity = trustedActor(actor);

@@ -9,7 +9,7 @@ import { assessDispatchLifecycle } from './dispatch-lifecycle.mjs';
 import { checkPinnedWorkspacePolicy } from './workspace-admission.mjs';
 import { getAssignment, beginAssignment, confirmAssignment, retireAssignment, cancelAssignmentRetirements, listAssignmentRetirements } from './assignment-ledger.mjs';
 import { affectedNodes } from '../core/engine.mjs';
-import { activeDispatchAttempt, nodeAttemptNumber } from '../core/node-attempt.mjs';
+import { activeDispatchAttempt, assignmentAttempt, nodeAttemptNumber } from '../core/node-attempt.mjs';
 import { restoreHeldClock } from '../core/delivery-limits.mjs';
 import { runValidationDigest } from '../core/index.mjs';
 import { canonical } from '../core/canonical.mjs';
@@ -22,12 +22,6 @@ const childExecutionInstructions = [
   'Work in the Paperclip workspace assigned to this child issue. Starting with Paperclip 2026.1117.0, isolated child checkouts start from the project base. For Git handoffs, push or merge the changes and cite the accessible commit or ref. Publish other handoffs as retrievable, versioned Graph artifacts.',
   'In a native Paperclip Runner, complete the Graph commands for your assigned phase while this run owns the child issue checkout. After Graph accepts the required commands, report the outcome with paperclip_finish. If you cannot complete those commands, use paperclip_block with the reason and any recorded Graph evidence. Paperclip updates the native issue status from these tools.',
 ].join('\n\n');
-
-// Self-review continues on the producer's existing issue.
-function assignmentAttempt(state, phase) {
-  const active = activeDispatchAttempt(state);
-  return active?.phase === phase && state?.status !== 'awaiting_self_review' ? active : null;
-}
 
 function dispatchPhaseInstructions(node, phase, historical, legacyReview) {
   if (phase === 'supervisor') {
@@ -248,7 +242,11 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
       const key = callbackKey(operation, run.id, nodeId, idempotencyKey);
       const state = key ? await persistence.readState(companyId) : null;
       const saved = key && state?.idempotency?.[key];
-      if (!saved || (saved.dispatch && canonical(saved.dispatch) !== canonical(identity))) {
+      const original = saved && !saved.dispatch ? JSON.parse(saved.fingerprint) : null;
+      const matches = saved?.dispatch ? canonical(saved.dispatch) === canonical(identity) :
+        original?.runId === run.id && original.nodeId === nodeId && original.actor?.kind === 'agent' &&
+        original.actor.id === actor.id && original.actor.executionId === actor.executionId;
+      if (!matches) {
         throw new Error('Stale Graph attempt or wrong dispatch phase');
       }
     }
@@ -774,7 +772,8 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
           if (lifecycle.admission === 'blocked') { actions.push({ nodeId, phase: 'work', status: 'blocked', reason: lifecycle.reason, lifecycle }); continue; }
           const { admitted, ...refusal } = await admission.workspace(nodeId, attempt, 'work');
           if (!admitted) { actions.push({ nodeId, phase: 'work', ...refusal }); continue; }
-          const child = await engine.startChildWorkflow({ runId: currentId, nodeId, actor: systemActor() });
+          const child = await engine.startChildWorkflow({ runId: currentId, nodeId, actor: systemActor(),
+            expectedRunDigest: runValidationDigest(before) });
           if (!child || child.parentWorkflow?.runId !== currentId ||
               child.parentWorkflow?.nodeId !== nodeId ||
               child.parentWorkflow?.attempt !== attempt) {
@@ -785,7 +784,8 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
           const latest = await engine.getRun(currentId);
           if (!latest || latest.status !== 'running' || latest.nodeStates?.[nodeId]?.childRunId !== child.id ||
               !await eligibleLineage(latest)) continue;
-          const reconciled = await engine.reconcileChildWorkflow({ runId: currentId, nodeId, actor: systemActor() });
+          const reconciled = await engine.reconcileChildWorkflow({ runId: currentId, nodeId, actor: systemActor(),
+            expectedRunDigest: runValidationDigest(latest) });
           if (reconciled?.nodeStates?.[nodeId]?.status !== 'waiting_child' &&
               (reconciled?.nodeStates?.[nodeId]?.status !== state.status || reconciled?.status !== before.status)) changed = true;
         } catch (error) { failed(error, currentId, nodeId, 'work'); }
@@ -796,13 +796,16 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
         let submitted = false;
         for (const item of automatic) {
           try {
-            const node = run.graph.nodes.find((entry) => entry.id === item.nodeId);
-            const state = run.nodeStates[item.nodeId];
-            if (state.status !== 'pending') continue;
+            const before = await engine.getRun(currentId);
+            const state = before?.nodeStates[item.nodeId];
+            if (before?.status !== 'running' || state?.status !== 'pending') continue;
+            const node = before.graph.nodes.find((entry) => entry.id === item.nodeId);
             const attempt = nodeAttemptNumber(state);
-            const lifecycle = await assessDispatchLifecycle({ host, companyId, run, node, attempt, phase: 'work' });
+            const lifecycle = await assessDispatchLifecycle({ host, companyId, run: before, node, attempt, phase: 'work' });
             if (lifecycle.admission === 'blocked') { actions.push({ nodeId: item.nodeId, phase: 'work', status: 'blocked', reason: lifecycle.reason, lifecycle }); continue; }
             await engine.submitNode({ runId: currentId, nodeId: item.nodeId, actor: systemActor(),
+              expectedDispatch: { runId: currentId, nodeId: item.nodeId, attempt, phase: 'work' },
+              expectedRunDigest: runValidationDigest(before),
               output: { automatedTransition: true }, idempotencyKey: `automatic:${currentId}:${item.nodeId}:${attempt}` });
             submitted = true;
           } catch (error) { failed(error, currentId, item.nodeId, item.phase); }
