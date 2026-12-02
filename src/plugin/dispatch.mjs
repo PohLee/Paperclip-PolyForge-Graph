@@ -1,6 +1,6 @@
 import { PLUGIN_RPC_ERROR_CODES } from '@paperclipai/plugin-sdk/protocol';
 import { createHash, randomUUID } from 'node:crypto';
-import { PaperclipStore, getDispatch, claimDispatch, claimDispatchWakeup, releaseDispatchWakeup, bindDispatchRunFromCheckout, updateDispatch, getDispatchForIssue, listGraphCompanies, reconcileDispatchSlots, reserveDispatchSlot, markDispatchCheckoutVerified } from './store.mjs';
+import { PaperclipStore, getDispatch, claimDispatch, claimDispatchWakeup, releaseDispatchWakeup, bindDispatchRunFromCheckout, updateDispatch, getDispatchForIssue, listGraphCompanies, reconcileDispatchSlots, reserveDispatchSlot, markDispatchCheckoutVerified, dispatchExecutionFinished } from './store.mjs';
 import { contextInventory, reviewPacket } from './review-context.mjs';
 import { createDispatchAdmission } from './dispatch-admission.mjs';
 import { beginEffect, confirmEffect, settleAbsentEffect, reconcileEffectSuccess, getEffect, retireUnsentEffect, cancelUnsentEffects } from './effect-ledger.mjs';
@@ -96,24 +96,25 @@ export function pinnedGoalMarkdown(run) {
   return lines.join('\n');
 }
 
-// Product memory and human resolutions can change while an earlier issue creation
-// is still outstanding. Compare the remaining instructions and routing fields exactly.
-function samePendingIssueContext(stored, request) {
+function issuedContext(description) {
   const marker = '## Pinned node contract and work context\n\n';
+  if (typeof description !== 'string') return null;
+  const start = description.indexOf(marker);
+  if (start < 0) return null;
+  const offset = start + marker.length;
+  const separator = description.indexOf('\n\n', offset);
+  const end = separator < 0 ? description.length : separator;
+  try { return { value: JSON.parse(description.slice(offset, end)), offset, end }; }
+  catch { return null; }
+}
+
+// Shared memory may change before issue creation or its confirmation is reconciled.
+function sameIssuedContext(stored, request) {
   function stable(item) {
-    if (typeof item?.description !== 'string') return null;
-    const start = item.description.indexOf(marker);
-    if (start < 0) return null;
-    const offset = start + marker.length;
-    const end = item.description.indexOf('\n\n', offset);
-    if (end < 0) return null;
-    try {
-      const context = JSON.parse(item.description.slice(offset, end));
-      if (!Object.hasOwn(context, 'productMemory') || !Object.hasOwn(context, 'humanResolutions')) return null;
-      delete context.productMemory;
-      delete context.humanResolutions;
-      return canonical({ ...item, description: item.description.slice(0, offset) + canonical(context) + item.description.slice(end) });
-    } catch { return null; }
+    const parsed = issuedContext(item?.description);
+    if (!parsed?.value || !Object.hasOwn(parsed.value, 'productMemory') || !Object.hasOwn(parsed.value, 'humanResolutions')) return null;
+    const { productMemory, humanResolutions, ...context } = parsed.value;
+    return canonical({ ...item, description: item.description.slice(0, parsed.offset) + canonical(context) + item.description.slice(parsed.end) });
   }
   const original = stable(stored);
   return original !== null && original === stable(request);
@@ -131,11 +132,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
   readState: (companyId) => new PaperclipStore(host.db, companyId).read(),
   reconcileSlots: (...args) => reconcileDispatchSlots(host.db, ...args),
   reserveSlot: (input) => reserveDispatchSlot(host.db, input),
-  executionFinished: async (companyId, agentId, executionId) => {
-    const rows = await host.db.query('SELECT finished_at FROM public.heartbeat_runs WHERE company_id=$1 AND agent_id=$2 AND id=$3 AND finished_at IS NOT NULL',
-      [companyId, agentId, executionId]);
-    return Boolean(rows[0]?.finished_at);
-  },
+  executionFinished: (...args) => dispatchExecutionFinished(host.db, ...args),
   getEffect: (...args) => getEffect(host.db, ...args),
   retireEffect: (...args) => retireUnsentEffect(host.db, ...args),
   cancelRetirements: (...args) => cancelUnsentEffects(host.db, ...args),
@@ -213,7 +210,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
       assigneeAgentId: agentId })) return { status: 'mismatched' };
 
     const issueId = found.id;
-    return { status: 'matched', issueId, reconcile: persistence.reconcileEffect &&
+    return { status: 'matched', issueId, description: found.description, reconcile: persistence.reconcileEffect &&
       (() => persistence.reconcileEffect(origin.companyId, operationId, { issueId })) };
   }
 
@@ -528,6 +525,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
       if (issueUserId(issue)) return ownershipConflict(node.id, phase, issue, agentId, lifecycle);
     }
     if (!issueId) {
+      let issuedDescription;
       const parent = await assertIssue(companyId, parentIssueId);
       const evidence = await lookupAssignedIssue(issueAttempt, agentId, parent);
       if (!await currentAttemptEligible(run, node.id, phase, attempt)) {
@@ -536,6 +534,11 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
       if (evidence.status === 'matched') {
         issueId = evidence.issueId;
         await evidence.reconcile?.();
+        if (run.input.feature) {
+          const receipt = await persistence.getEffect?.(companyId, operationId);
+          const request = typeof receipt?.request === 'string' ? JSON.parse(receipt.request) : receipt?.request;
+          issuedDescription = request?.description ?? evidence.description;
+        }
       } else if (evidence.status === 'ownership_conflict') {
         return { ...ownershipConflict(node.id, phase, evidence.issue, agentId, lifecycle), operationId };
       } else if (evidence.status !== 'absent') {
@@ -608,7 +611,8 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
         }
         const effect = persistence.beginEffect ? await persistence.beginEffect(companyId, operationId,
           { ...request, intendedAssigneeAgentId: agentId },
-          previousRequests.map(item => ({ ...item, intendedAssigneeAgentId: agentId })), samePendingIssueContext) : { owner: true };
+          previousRequests.map(item => ({ ...item, intendedAssigneeAgentId: agentId })), sameIssuedContext) : { owner: true };
+        issuedDescription = effect.request?.description ?? (effect.owner ? request.description : undefined);
         if (!effect.owner) {
           if (effect.outcome === 'confirmed_success' && effect.result?.issueId) {
             const issue = await assertIssue(companyId, effect.result.issueId);
@@ -661,17 +665,17 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
           }
         }
       }
+      const activeMemory = run.input.feature && issuedContext(issuedDescription)?.value?.productMemory?.active;
+      if (Array.isArray(activeMemory)) {
+        await engine.recordDecision({ type: 'product_memory_context', status: 'applied', outcome: 'included_in_issue',
+          reason: `Current product memory for ${run.input.feature} was included in the Graph dispatch context`,
+          actor: { id: host.manifest.id, kind: 'system', roles: [], executionId: null },
+          runId: run.id, nodeId: node.id, issueId,
+          evidence: [{ kind: 'active_product_decisions', decisionIds: activeMemory.flatMap(item => typeof item?.id === 'string' ? [item.id] : []) }],
+          idempotencyKey: `memory-context:${originId}` });
+      }
       await persistence.update(companyId, run.id, node.id, attempt, phase, { issueId });
       dispatch = await persistence.get(companyId, run.id, node.id, attempt, phase);
-    }
-    if (run.input.feature) {
-      const memory = await engine.getProductMemory(run.input.feature);
-      await engine.recordDecision({ type: 'product_memory_context', status: 'applied', outcome: 'included_in_issue',
-        reason: `Current product memory for ${run.input.feature} was included in the Graph dispatch context`,
-        actor: { id: host.manifest.id, kind: 'system', roles: [], executionId: null },
-        runId: run.id, nodeId: node.id, issueId,
-        evidence: [{ kind: 'active_product_decisions', decisionIds: memory.active.map((item) => item.id) }],
-        idempotencyKey: `memory-context:${originId}` });
     }
     const action = await assignIssue(issueId, agentId);
     if (action) return action;
@@ -1042,7 +1046,10 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
           const { operationId, assignmentOperationId } = assignedIssueAttempt(companyId, run, node.id, attempt, phase);
           if (row.issue_id) {
             assignment = await persistence.getAssignment?.(companyId, assignmentOperationId);
-            if (row.agent_run_id) executionFinished = await persistence.executionFinished?.(companyId, row.agent_id, row.agent_run_id);
+            if (row.agent_run_id) {
+              try { executionFinished = await persistence.executionFinished?.(companyId, row.agent_id, row.agent_run_id); }
+              catch { host.logger?.warn?.('Could not read the bound Paperclip execution status', { companyId, runId: run.id, nodeId: node.id }); }
+            }
             if (assignment?.outcome === 'unknown') receiptStatus = 'assignment_pending';
           } else if ((await persistence.getEffect?.(companyId, operationId))?.outcome === 'unknown') {
             receiptStatus = 'effect_unknown';

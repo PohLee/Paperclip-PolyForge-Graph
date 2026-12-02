@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { dispatchExecutionFinished } from '../../src/plugin/store.mjs';
 import { implementationServices } from '../../src/plugin/adlc-implementation.mjs';
 import { createPostgresShadowDatabase, postgresShadowAvailable } from '../helpers/postgres-shadow.mjs';
 import { validatePluginRuntimeQuery, graphCoreReadTables } from '../helpers/paperclip-sql-validator.mjs';
@@ -23,7 +24,7 @@ test('PostgreSQL binds council model and developer evidence to their dispatched 
     await sql.unsafe(`ALTER TABLE ${namespace}.issues ADD parent_id uuid, ADD company_id uuid, ADD assignee_agent_id uuid,
       ADD project_id uuid, ADD status text, ADD title text`);
     await sql.unsafe(`CREATE TABLE ${namespace}.heartbeat_runs (id uuid PRIMARY KEY, agent_id uuid, company_id uuid,
-      issue_id uuid, status text, context_snapshot jsonb, runner_profile_json jsonb)`);
+      issue_id uuid, status text, finished_at timestamptz, context_snapshot jsonb, runner_profile_json jsonb)`);
     await sql.unsafe(`INSERT INTO ${namespace}.agents VALUES ($1), ($2)`, [lead, dev]);
     await sql.unsafe(`INSERT INTO ${namespace}.issues(id, parent_id, company_id, assignee_agent_id, project_id, status, title)
       VALUES ($1,null,$3,$4,$6,'in_progress','Build'),($2,$1,$3,$5,$6,'done','[T1] Add report')`,
@@ -38,6 +39,11 @@ test('PostgreSQL binds council model and developer evidence to their dispatched 
       return sql.unsafe(statement.replaceAll('public.heartbeat_runs', namespace + '.heartbeat_runs')
         .replaceAll('public.issues', namespace + '.issues'), parameters);
     } };
+    assert.equal(await dispatchExecutionFinished(db, companyId, lead, execution), false);
+    await sql.unsafe(`UPDATE ${namespace}.heartbeat_runs SET finished_at=now() WHERE id=$1`, [childExecution]);
+    assert.equal(await dispatchExecutionFinished(db, companyId, dev, childExecution), true);
+    assert.equal(await dispatchExecutionFinished(db, companyId, lead, childExecution), false);
+    assert.equal(await dispatchExecutionFinished(db, randomUUID(), dev, childExecution), false);
     const scoped = { ...run, input: { projectId: project }, nodeStates: { build: { status: 'pending', attempts: [] } } };
     const seat = { type: 'model-seat-dispatch', nodeId: 'build', actor: { kind: 'system' }, evidence: [{ attempt: 1,
       selection: { agentId: lead, name: 'build', requested: { model: 'configured' }, vendor: 'vendor' } }] };

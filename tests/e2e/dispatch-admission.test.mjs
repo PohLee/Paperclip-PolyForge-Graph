@@ -62,6 +62,16 @@ test('simultaneous sibling Graph Runs cannot admit more assignments than the pin
   assert.equal(created, 3);
   assert.equal(slots.size, 3);
   assert.equal(result.flat().filter((item) => item.status === 'deferred_agent_limit').length, 1);
+  const deferred = result.findIndex(actions => actions.some(action => action.status === 'deferred_agent_limit'));
+  const ownerOfSlots = runs[1 - deferred];
+  await engine.pauseRun({ runId: ownerOfSlots.id, actor: owner, reason: 'Pause assigned work' });
+  const dispatchRun = run => dispatch.dispatchReady('company', engine, run.id, { roleBindings: { 'probe:maker': 'agent' } });
+  await dispatchRun(ownerOfSlots);
+  assert.ok((await dispatchRun(runs[deferred])).some(action => action.status === 'deferred_agent_limit'));
+  await engine.resumeRun({ runId: ownerOfSlots.id, actor: owner, reason: 'Resume the same assignments' });
+  await dispatchRun(ownerOfSlots);
+  assert.equal(slots.size, 3);
+  assert.equal(created, 3);
 });
 
 test('PostgreSQL dispatch slots enforce simultaneous claims and release completed attempts',

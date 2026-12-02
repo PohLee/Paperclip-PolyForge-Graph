@@ -931,6 +931,13 @@ test('changed product memory preserves an unknown issue-create receipt without a
   await f.engine.recordProductDecision({ feature: 'billing', outcome: 'Keep billing monthly', reason: 'Owner decision',
     actor: { id: 'owner', kind: 'human', roles: ['human-owner'] } });
   assert.equal((await dispatch())[0].status, 'effect_unknown');
+  stored.outcome = 'confirmed_failure';
+  assert.equal((await dispatch())[0].status, 'effect_confirmed_failure');
+  stored.outcome = 'confirmed_success';
+  stored.result = { issueId: 'child-1' };
+  assert.equal((await dispatch())[0].issueId, 'child-1');
+  const audit = (await f.engine.listDecisions({ runId: f.run.id })).find(item => item.type === 'product_memory_context');
+  assert.deepEqual(audit.evidence[0].decisionIds, []);
   assert.equal(sender.mock.callCount(), 1);
 });
 
@@ -2299,4 +2306,17 @@ test('a follow-up dispatch error leaves the committed result available and dispa
   const actions = await f.dispatch.dispatchAfterCommit('company', f.engine, f.run.id, { roleBindings: { 'pack:maker': 'agent' } });
   assert.deepEqual(actions.map(({ nodeId, status }) => [nodeId, status]), [['first', 'dispatch_error'], ['second', 'issued']]);
   assert.equal((await f.engine.getRun(f.run.id)).nodeStates.make.output.version, 'v1');
+});
+
+test('completion closes the agent phase while exact submission replay still succeeds', async () => {
+  const f = await fixture();
+  await f.dispatch.dispatchReady('company', f.engine, f.run.id, { roleBindings: { 'pack:maker': 'agent' } });
+  const expectedDispatch = await f.callbackPromise;
+  const command = { runId: f.run.id, nodeId: 'make', expectedDispatch,
+    actor: { id: 'agent', kind: 'agent', roles: ['maker'], executionId: 'checked-out-run' } };
+  const submit = { ...command, output: {}, idempotencyKey: 'finish' };
+  const result = await f.engine.submitNode(submit);
+  await assert.rejects(f.engine.recordProductDecision({ ...command, feature: 'billing', status: 'proposed',
+    reason: 'Propose a decision', outcome: 'Review billing policy', idempotencyKey: 'late' }), /Stale Graph attempt/);
+  assert.deepEqual(await f.engine.submitNode(submit), result);
 });

@@ -199,7 +199,7 @@ export async function mergeImplementation({
     throw new Error('Trusted ADLC Pack lacks contract layout v2 helpers');
   }
   if (!modelSeatRules.isContractsRoot(contractsRoot)) throw new Error('Invalid contracts root');
-  // The Pack folds compatibility forms and full case (Å¿/s, áºž/ss, Ï‚/Ïƒ), so every case-insensitive spelling matches.
+  // Use the Pack?s Unicode normalization and full case folding for every path component.
   const fold = modelSeatRules.foldContractPath;
   const root = fold(contractsRoot);
   const isContract = path => {

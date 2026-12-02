@@ -54,21 +54,31 @@ export function createWorkflowRuntime({ engine, dispatch } = {}) {
     return 'running';
   }
 
-  async function result(run) {
-    const handle = { runId: run.id, status: await statusOf(run), workflow: {
+  function workflowHandle(run, status) {
+    const handle = { runId: run.id, status, workflow: {
       packId: run.packId, packVersion: run.packVersion, graphId: run.graph.id, graphVersion: run.graph.version,
     } };
     if (run.status === 'completed' && run.graph.workflowContract) {
       handle.output = projectWorkflowOutput(run);
     }
-    return { run, handle };
+    return handle;
+  }
+
+  async function result(run) {
+    return { run, handle: workflowHandle(run, await statusOf(run)) };
   }
 
   return {
     async start(args) {
       const run = await engine.startRun(args);
-      if (dispatch) await dispatch(run);
-      return result(await engine.getRun(run.id));
+      const errors = {};
+      try { if (dispatch) await dispatch(run); }
+      catch (error) { errors.dispatchError = error instanceof Error ? error.message : String(error); }
+      try { return { ...await result(await engine.getRun(run.id)), ...errors }; }
+      catch (error) {
+        errors.readbackError = error instanceof Error ? error.message : String(error);
+        return { run, handle: workflowHandle(run, run.status), ...errors };
+      }
     },
     async inspect(runId) {
       const run = await engine.getRun(runId);

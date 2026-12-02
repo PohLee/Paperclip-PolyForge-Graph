@@ -445,7 +445,7 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
       const confirmation = response?.result?.nextAttempt === null
         ? 'The retry did not open a new attempt. Review the recorded decision.'
         : 'Node retry recorded.';
-      onNotice([confirmation, dispatchReceiptNotice(response?.dispatch)].filter(Boolean).join(' '));
+      onNotice([confirmation, dispatchReceiptNotice(response?.dispatch, response?.readbackError)].filter(Boolean).join(' '));
       setRetryNodeId(''); setRetryReason(''); refresh();
     } catch (err) { setRetryFeedback({ kind: 'error', message: err instanceof Error ? err.message : String(err) }); }
     finally { setBusy(false); }
@@ -456,7 +456,7 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
     try {
       const response = await action({ issueId: run.input.paperclipIssueId, operation: 'dispatch', runId: run.id,
         reason: 'Requested dispatch of eligible Graph work from the run page', idempotencyKey: crypto.randomUUID() });
-      onNotice(dispatchReceiptNotice(response?.dispatch) || 'Dispatch request recorded. See current work for its status.');
+      onNotice(dispatchReceiptNotice(response?.dispatch, response?.readbackError) || 'Dispatch request recorded. See current work for its status.');
       refresh();
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
     finally { setBusy(false); }

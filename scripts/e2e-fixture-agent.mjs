@@ -470,6 +470,14 @@ if (phase === 'supervisor') {
       ...(blindedEvaluation ? { blindedEvaluation } : {}), ...(defectEvidence ? { defectEvidence } : {}) }, artifacts, decisionIds,
     evidence: [{ kind: 'fixture_result', subjectRefs }]
   };
+  if (['principal-engineer', 'security-engineer'].includes(node.role)) {
+    const evidenceRef = `fixture://${graphRunId}/${nodeId}/guardrails`;
+    const observation = { status: 'unaffected', finding: 'The fixture emits synthetic Graph artifacts only.', evidenceRef };
+    submission.evidence.push({ kind: 'engineering-guardrails', subjectRefs, principles: [],
+      noneReason: 'This orchestration fixture has no application implementation.', cleanArchitecture: observation, ddd: observation,
+      ...(node.role === 'security-engineer' && { securityAudit: { mode: 'reference', evidenceRef,
+        referenceRevision: 'c1c8a8c1471069fb0e188eeaff69b8e8db6564a8' } }) });
+  }
   await command('submit', submission);
   if (['minor-design', 'assess-request'].includes(nodeId)) await command('submit', submission); // retry of the same signed callback
   if (reviewed) {

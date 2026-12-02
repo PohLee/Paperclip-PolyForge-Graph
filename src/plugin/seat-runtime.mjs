@@ -42,7 +42,7 @@ export async function reconcileSeatRuntime({ event, host, engine, runs, decision
       runId: run.id, nodeId, actor, reason: 'Infrastructure failure: ' + failure,
       infrastructureDecisionId: record.id, idempotencyKey: 'seat-fallback:' + agentRunId,
     });
-    if (result.nextAttempt !== null) await dispatch.dispatchReady(companyId, engine, run.id, config);
+    if (result.nextAttempt !== null) await dispatch.dispatchAfterCommit(companyId, engine, run.id, config);
     return;
   }
 }

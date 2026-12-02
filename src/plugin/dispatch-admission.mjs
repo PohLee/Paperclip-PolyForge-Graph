@@ -17,7 +17,7 @@ export function createDispatchAdmission(persistence, currentDispatches) {
     const runs = run.deliveryKey
       ? Object.values(state?.runs ?? { [run.id]: run }).filter((other) => other.deliveryKey === run.deliveryKey)
       : [run];
-    const live = runs.filter((other) => other.status === 'running');
+    const live = runs.filter((other) => ['running', 'paused'].includes(other.status));
     const liveKeys = live.flatMap((other) => other.graph.nodes.map((node) => activeAttempt(other, node)).filter(Boolean));
     const reserved = run.deliveryKey && persistence.reconcileSlots
       ? new Set(await persistence.reconcileSlots(companyId, run.deliveryKey, liveKeys, state?.revision)) : new Set();

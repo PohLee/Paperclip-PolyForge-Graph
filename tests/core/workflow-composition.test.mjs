@@ -287,3 +287,40 @@ test('pausing a parent suspends child time and replacing a child releases its de
   assert.equal(delivery.status, 'active');
   assert.equal(delivery.noProgressRuns, 0);
 });
+
+test('opening a legacy child after a completed ancestor hold credits only active minutes', async () => {
+  let time = Date.parse('2026-11-18T08:00:00Z');
+  const store = new MemoryStore(), engine = new GraphEngine({ store, now: () => new Date(time).toISOString() });
+  await engine.registerPack(pack());
+  const root = await start(engine);
+  const child = await engine.startChildWorkflow({ runId: root.id, nodeId: 'call', actor: system });
+  time += 60_000;
+  await engine.pauseRun({ runId: root.id, actor: owner, reason: 'Review' });
+  time += 31 * 60_000;
+  await engine.resumeRun({ runId: root.id, actor: owner, reason: 'Continue' });
+  const state = await store.read();
+  Object.assign(state.runs[child.id].deliveryClock, { activeSince: child.startedAt, activeMs: 0 });
+  delete state.runs[child.id].deliveryClock.ancestorHoldsAccounted;
+  await store.write({ ...state, revision: state.revision + 1 }, state.revision);
+  time += 60_000;
+  const recovered = await engine.getRun(child.id);
+  assert.equal(recovered.status, 'running');
+  assert.equal(await engine.isDispatchEligible(child.id), true);
+  assert.equal(recovered.deliveryClock.activeMs, 60_000);
+  assert.equal(Date.parse(recovered.deliveryClock.activeSince), time - 60_000);
+  await engine.submitNode({ runId: child.id, nodeId: 'work', actor: worker,
+    expectedRunDigest: runValidationDigest(recovered), output: { message: 'ok' } });
+});
+
+test('a start receipt retains its committed ID when dispatch or status readback fails', async t => {
+  const engine = new GraphEngine();
+  await engine.registerPack(pack());
+  const { createWorkflowRuntime } = await import('../../src/core/workflow-runtime.mjs');
+  const runtime = createWorkflowRuntime({ engine, dispatch: async () => { throw new Error('host unavailable'); } });
+  t.mock.method(engine, 'getRun', async () => { throw new Error('read failed'); }, { times: 1 });
+  const receipt = await runtime.start({ packId: 'p', packVersion: '1', graphId: 'parent', actor: owner,
+    input: { workflowInput: { message: 'hello' } } });
+  assert.equal(receipt.dispatchError, 'host unavailable');
+  assert.equal(receipt.readbackError, 'read failed');
+  assert.equal((await engine.getRun(receipt.handle.runId)).id, receipt.run.id);
+});

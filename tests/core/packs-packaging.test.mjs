@@ -89,7 +89,7 @@ test('selected Pack root supplies manifest, snapshot, digests and executable ada
     define: { ...snapshotDefine, __BUILT_PACK_CATALOG__: JSON.stringify(source.snapshot.packs.map(row => row.pack)) } });
   await build({ entryPoints: ['src/plugin/catalog.mjs'], outfile: join(out, 'dist/catalog.js'), bundle: true, packages: 'bundle', platform: 'node', format: 'esm', logLevel: 'silent', define: snapshotDefine });
   await build({ entryPoints: ['src/plugin/catalog-loader-worker.mjs'], outfile: join(out, 'dist/catalog-loader-worker.mjs'), bundle: true, packages: 'external', platform: 'node', format: 'esm', logLevel: 'silent' });
-  await build({ entryPoints: ['src/plugin/trusted-pack-adapters.mjs'], outfile: join(out, 'dist/trusted-pack-adapters.mjs'), bundle: true, packages: 'external', platform: 'node', format: 'esm', logLevel: 'silent', plugins: [trustedPackImportPlugin(b)],
+  await build({ entryPoints: ['src/plugin/trusted-pack-adapters.mjs'], outfile: join(out, 'dist/trusted-pack-adapters.mjs'), bundle: true, packages: 'bundle', platform: 'node', format: 'esm', logLevel: 'silent', plugins: [trustedPackImportPlugin(b)],
     define: { __TRUSTED_ADLC_PACK__: JSON.stringify(JSON.stringify(source.adlc)), __TRUSTED_CREATIVE_PACK__: JSON.stringify(JSON.stringify(source.creative)) } });
   await build({ entryPoints: ['src/plugin/worker.mjs'], outfile: join(out, 'dist/worker.js'), bundle: true, packages: 'bundle', platform: 'node', format: 'esm', logLevel: 'silent',
     plugins: [compiledTrustedPackImportPlugin('./trusted-pack-adapters.mjs')], define: snapshotDefine });
@@ -110,6 +110,14 @@ test('selected Pack root supplies manifest, snapshot, digests and executable ada
   const ready = await workerHealth(join(out, 'dist/worker.js'));
   assert.equal(ready.status, 'ok');
   assert.deepEqual(ready.details.catalog, ['adlc@1.0.0', 'creative-team@1.0.0', 'marketing@1.0.0']);
+  const probe = join(dir, 'probe.mjs');
+  async function importFromSelectedPack(name) {
+    await write(probe, `import '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/${name}.mjs';`);
+    return build({ entryPoints: [probe], write: false, bundle: true, logLevel: 'silent', plugins: [trustedPackImportPlugin(b, probe)] });
+  }
+  await assert.rejects(importFromSelectedPack('unlisted-module'), /Unrecognized|Unapproved|Unmapped|Unexpected|Unknown/i);
+  await rm(join(b, 'packs/adlc/product-method-contracts.mjs'));
+  await assert.rejects(importFromSelectedPack('product-method-contracts'), /product-method-contracts/);
   const truncated = structuredClone(source.snapshot); truncated.packs.pop();
   await write(join(out, 'dist/packs-catalog.json'), JSON.stringify(truncated));
   await assert.rejects(catalog.loadCatalog({ force: true }), /build digest/);

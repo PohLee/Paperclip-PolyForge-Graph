@@ -45,7 +45,7 @@ export function deliveryKey(input, runId) {
 }
 
 // A detached attempt can never resume. A paused ancestor keeps its reservation.
-export function workflowAvailability(state, run, onPaused) {
+export function workflowAvailability(state, run, visitAncestor) {
   let held = false;
   const seen = new Set();
   while (run?.parentWorkflow) {
@@ -55,25 +55,62 @@ export function workflowAvailability(state, run, onPaused) {
     const parent = state.runs[runId], node = parent?.nodeStates?.[nodeId];
     if (!parent || !['running', 'paused'].includes(parent.status) || node?.status !== 'waiting_child' ||
         node.childRunId !== run.id || node.attempts?.[attempt - 1]?.childRunId !== run.id) return 'detached';
-    if (parent.status === 'paused') {
-      held = true;
-      onPaused?.(parent);
-    }
+    visitAncestor?.(parent);
+    if (parent.status === 'paused') held = true;
     run = parent;
   }
   return held ? 'held' : 'active';
 }
 
-// Older snapshots can have an open child clock spanning a persisted parent pause.
+// An older worker could leave a child's open clock running across ancestor holds.
+// Replay only that open interval. Its closed intervals have already been settled.
+function legacyAncestorHolds(state, parent) {
+  const intervals = [];
+  let since, waitingNode;
+  for (const event of state.audit) {
+    if (event.runId !== parent.id) continue;
+    const at = Date.parse(event.at);
+    if (['run.paused', 'decision.waiting_human', 'rework.waiting_human', 'product.proposal_waiting_human', 'conflict.waiting_human'].includes(event.kind)) {
+      since ??= at;
+      waitingNode = event.kind === 'decision.waiting_human' ? event.nodeId : undefined;
+    } else if (since !== undefined && (['run.resumed', 'conflict.resolved', 'rework.started', 'product.proposal_node_restarted'].includes(event.kind) ||
+        (event.kind === 'node.completed' && event.nodeId === waitingNode))) {
+      intervals.push([since, at]);
+      since = waitingNode = undefined;
+    }
+  }
+  let takeover;
+  for (const event of state.control?.audit ?? []) {
+    if (event.newRef?.runId !== parent.id) continue;
+    if (event.kind === 'run.taken-over') takeover = Date.parse(event.at);
+    if (event.kind === 'run.takeover-resolved' && takeover !== undefined) {
+      intervals.push([takeover, Date.parse(event.at)]);
+      takeover = undefined;
+    }
+  }
+  if (takeover !== undefined) intervals.push([takeover, Infinity]);
+  if (parent.status === 'paused') intervals.push([since ?? Date.parse(parent.takeover?.at ?? parent.updatedAt), Infinity]);
+  return intervals;
+}
+
 export function restoreHeldClock(state, run) {
-  if (!run?.parentWorkflow || !run.deliveryClock?.activeSince) return;
-  let firstHold = Infinity;
-  workflowAvailability(state, run, parent => {
-    const transition = state.audit.findLast(event => event.runId === parent.id && ['run.paused', 'run.resumed'].includes(event.kind));
-    const at = Date.parse(transition?.kind === 'run.paused' ? transition.at : parent.updatedAt);
-    if (Number.isFinite(at)) firstHold = Math.min(firstHold, at);
-  });
-  if (Number.isFinite(firstHold)) syncDeliveryClock(run, false, new Date(firstHold).toISOString());
+  const clock = run?.deliveryClock;
+  if (!run?.parentWorkflow || !clock || clock.ancestorHoldsAccounted) return;
+  clock.ancestorHoldsAccounted = true;
+  if (!clock.activeSince) return;
+  const intervals = [];
+  workflowAvailability(state, run, parent => intervals.push(...legacyAncestorHolds(state, parent)));
+  let cursor = Date.parse(clock.activeSince);
+  const progressAt = Date.parse(clock.progress.at(-1)?.at);
+  for (const [start, end] of intervals.sort((a, b) => a[0] - b[0])) {
+    if (end <= cursor) continue;
+    clock.activeMs += Math.max(0, start - cursor);
+    if (progressAt > cursor) {
+      clock.lastProgressActiveMs -= Math.max(0, Math.min(end, progressAt) - Math.max(cursor, start));
+    }
+    cursor = end;
+  }
+  clock.activeSince = Number.isFinite(cursor) ? new Date(cursor).toISOString() : null;
 }
 
 export function initDelivery(state, run, at, configuredLimits = {}) {
@@ -122,7 +159,7 @@ export function initDelivery(state, run, at, configuredLimits = {}) {
   delivery.runIds.push(run.id);
   run.deliveryKey = key;
   run.deliveryLimits = { ...pinnedLimits };
-  run.deliveryClock = { activeMs: 0, activeSince: at,
+  run.deliveryClock = { activeMs: 0, activeSince: at, ...(run.parentWorkflow && { ancestorHoldsAccounted: true }),
     lastProgressActiveMs: -(delivery.unproductiveActiveMs ?? 0), progress: [] };
   return delivery;
 }

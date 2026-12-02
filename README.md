@@ -83,7 +83,7 @@ Place the Pack collection as the sibling directory named `Paperclip-PolyForge-Gr
 ```sh
 node scripts/prepare-e2e-env.mjs
 docker compose -f compose.e2e.yml up -d
-docker compose -f compose.e2e.yml exec -T paperclip node /opt/polyforge/plugin/scripts/write-e2e-paperclip-config.mjs
+docker compose -f compose.e2e.yml exec -T --user 1000:1000 paperclip node /opt/polyforge/plugin/scripts/write-e2e-paperclip-config.mjs
 docker compose -f compose.e2e.yml exec -T paperclip npx --yes paperclipai@2026.1117.0 auth bootstrap-ceo --data-dir /paperclip --base-url http://localhost:3310
 ```
 
@@ -113,7 +113,7 @@ node scripts/export-pack.mjs ../Paperclip-PolyForge-Graph-Packs/index.mjs adlc .
 
 Publish the resulting JSON in your own GitHub repository before importing it. Imports are immutable by id/version within a company, persist in the plugin database, and are available only to the importing company; that company explicitly enables a version under Company operations → Packs. Imported IDs cannot shadow built-in Packs. Existing runs keep their snapshots. Map new roles to existing agents through the UI; automatic provisioning of agents and skills requires their declarations in the installed plugin manifest. Private GitHub repositories and release-asset downloads are not supported by this importer. The importer limits JSON to 5 MB and bounds network requests to 15 seconds.
 
-Core upgrades use Paperclip's native instance-admin upgrade endpoint. The optional `runtime-artifact.json` check in Company settings is a metadata compatibility check for the selected company and its unfinished runs; it does not verify candidate bytes or other companies. For byte verification and instance-wide preflight, run `scripts/runtime-preflight.mjs --candidate <root>`: v3 manifests cover the Pack snapshot, built runtime entry points and complete migration inventory/content, and the CLI checks every company returned by the instance-admin API. The v3 verifier rejects older v1/v2 candidates; older v2 verifiers reject v3 candidates. Use the matching v3 verifier and rebuild legacy candidates before preflight. Local-path installations must have their new package deployed and built on the host first; Request Core upgrade does not perform a Git pull. Registry installations may specify a target package version.
+Core upgrades use Paperclip's native instance-admin upgrade endpoint. The optional `runtime-artifact.json` check in Company settings is a metadata compatibility check for the selected company and its unfinished runs; it does not verify candidate bytes or other companies. Run `scripts/runtime-preflight.mjs --candidate <root>` to verify the candidate bytes and check every company returned by the instance-admin API. The v5 manifest covers the built entry points, including both contract Host bundles, the Pack snapshot and the full migration inventory. Use the v5 verifier and rebuild candidates created with an older format. Local-path installations must have their new package deployed and built on the host first; Request Core upgrade does not perform a Git pull. Registry installations may specify a target package version.
 
 Company operations separates Packs, organization/readiness and routine company work. CEO delegation, temporary-agent policies, channels and evidence providers retain their existing UI editors; native model, budget, tool and workspace settings link to Paperclip's own editors. Core safety ceilings, protocol versions and infrastructure job schedules remain deployment constraints rather than company-editable values.
 

@@ -755,13 +755,15 @@ export class GraphEngine {
         }
         if (request?.expectedDispatch) {
           const { runId, nodeId, attempt, phase } = request.expectedDispatch;
-          const node = state.runs[runId]?.nodeStates?.[nodeId];
+          const run = state.runs[runId], node = run?.nodeStates?.[nodeId];
           const currentAttempt = node && node.attempts.length + (node.status === 'pending' ? 1 : 0);
-          const currentPhase = node?.status === 'awaiting_supervisor_review' ? 'supervisor' : 'work';
-          if (runId !== request.runId || nodeId !== request.nodeId || attempt !== currentAttempt || phase !== currentPhase) {
+          const currentPhase = node?.status === 'awaiting_supervisor_review' ? 'supervisor'
+            : ['pending', 'awaiting_self_review'].includes(node?.status) ? 'work' : null;
+          if (run?.status !== 'running' || !currentPhase || runId !== request.runId || nodeId !== request.nodeId || attempt !== currentAttempt || phase !== currentPhase) {
             throw new Error('Stale Graph attempt or wrong dispatch phase');
           }
         }
+        for (const run of Object.values(state.runs)) restoreHeldClock(state, run);
         if (request?.expectedRunDigest !== undefined) {
           if (typeof request.expectedRunDigest !== 'string' || !request.expectedRunDigest) throw new Error('Invalid expectedRunDigest');
           const run = request.runId ? state.runs[request.runId] : null;
@@ -769,7 +771,6 @@ export class GraphEngine {
             throw new Error('Run changed since validation; revalidate before applying');
           }
         }
-        for (const run of Object.values(state.runs)) restoreHeldClock(state, run);
         const statuses = Object.fromEntries(Object.entries(state.runs).map(([id, run]) => [id, run.status]));
         const auditStart = state.audit.length;
         let result;
@@ -832,6 +833,7 @@ export class GraphEngine {
     audit(state, 'run.stopped', { runId: run.id, decisionId: decision.id, deliveryKey: run.deliveryKey, limit }, this.now);
   }
   #deliveryLimit(state, run) {
+    restoreHeldClock(state, run);
     return deliveryAdmission(state, run, this.now(), run.status === 'running' ? readyNodes(run) : []);
   }
 
@@ -992,7 +994,6 @@ export class GraphEngine {
   async getRun(runId) {
     const state = await this.#read(), run = state.runs[runId];
     if (!run) return null;
-    restoreHeldClock(state, run);
     if (this.#deliveryLimit(state, run)) return this.reconcileDeliveryLimit(runId);
     return copy(run);
   }
@@ -1194,7 +1195,7 @@ export class GraphEngine {
         const predecessor = projectContractHistory(state, projectId).predecessor({ ...receipt, commit: receipt.mergeCommitSha });
         if (predecessor) holdContractRuns(state, projectId, receipt.contractId,
           pin => pinKey(pin) === pinKey(predecessor) && pin.commit === predecessor.commit,
-          'Superseded contract: ' + receipt.contractId, this.now);
+          'Superseded contract: ' + predecessor.contractId, this.now);
       }
       return receipt;
     }, receipt, { expectedRevision });

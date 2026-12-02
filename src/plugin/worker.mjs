@@ -463,13 +463,13 @@ async function command({ companyId, issueId, body, hostActor }) {
     const runtime = createWorkflowRuntime({ engine, dispatch: async (run) => {
       actions = await dispatch.dispatchAfterCommit(companyId, engine, run.id, config);
     } });
-    const { run, handle } = await runtime.start({
+    const { run, handle, ...errors } = await runtime.start({
       packId: pack.id, packVersion: pack.version, graphId, graphVersion, mode,
       input: { ...input, deliveryId, paperclipIssueId: issueId, paperclipCompanyId: companyId,
         projectId },
       actor: packActor, deliveryLimits: config.deliveryLimits, idempotencyKey: string(payload.idempotencyKey),
     });
-    return workflowTool ? { handle, dispatch: actions } : { run, dispatch: actions };
+    return { ...(workflowTool ? { handle } : { run }), dispatch: actions, ...errors };
   }
   const runId = string(payload.runId);
   if (!runId) throw new Error('runId is required');

@@ -225,6 +225,12 @@ export async function listNotificationDeliveries(db, companyId) {
     updatedAt: field(row, 'updated_at', 'updatedAt') }));
 }
 
+export async function dispatchExecutionFinished(db, companyId, agentId, executionId) {
+  const rows = await db.query('SELECT finished_at FROM public.heartbeat_runs WHERE company_id=$1 AND agent_id=$2 AND id=$3 AND finished_at IS NOT NULL',
+    [companyId, agentId, executionId]);
+  return rows.length > 0;
+}
+
 export async function getDispatch(db, companyId, runId, nodeId, attempt, phase) {
   const rows = await db.query(
     `SELECT issue_id, agent_id, agent_run_id, state, checkout_verified_at, updated_at FROM ${table(db.namespace, 'graph_dispatch')}
