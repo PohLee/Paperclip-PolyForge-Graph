@@ -11,8 +11,8 @@ export async function runShadowSessionCase({ state, command, read, data, record 
   const { companyId, projectId, issueId } = state.development;
   const before = await read(companyId);
   const bindings = before.config?.roleBindings ?? {};
-  const reviewerId = bindings['adlc:product-manager'];
-  assert.ok(reviewerId && reviewerId !== bindings.ceo, 'Distinct bound review fixture Agent required');
+  const reviewerId = bindings['adlc:qa-engineer'];
+  assert.ok(reviewerId && reviewerId !== bindings.ceo, 'Bound QA fixture Agent required');
   const reviewer = await data('GET', `/api/agents/${reviewerId}`);
   assert.equal(reviewer.adapterType, 'process');
   assert.equal(reviewer.adapterConfig?.command, 'node');

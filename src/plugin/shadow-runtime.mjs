@@ -3,7 +3,7 @@ import { shadowReviewPacket } from './shadow-context.mjs';
 import { shadowActorForRun } from './fixture-shadow.mjs';
 import { createShadowLaunchStore, shadowRequestFingerprint } from './shadow-launch-store.mjs';
 import { createShadowLaunchLifecycle } from './shadow-launch-lifecycle.mjs';
-import { getDispatchForIssue } from './store.mjs';
+import { createDispatch } from './dispatch.mjs';
 import { issueBackedShadow, nativeCandidateMaterial, nativeShadowHeadroom, shadowAgentEligible, shadowTaskKey } from './shadow-native.mjs';
 
 const REASON = 'Independent bounded native Shadow review';
@@ -60,12 +60,12 @@ export function createShadowRuntime({ host, engineFor, getConfig,
     if (actor.kind === 'agent') {
       if (!policy.allowAgentTrigger) throw new Error('Agent Shadow trigger disabled');
       shadowActorForRun(actor, run, node);
-      const dispatch = await getDispatchForIssue(host.db, companyId, payload.parentIssueId,
-        run.id, node.id);
-      if (!dispatch || dispatch.agent_id !== actor.id || dispatch.agent_run_id !== actor.executionId ||
-          dispatch.phase !== 'work') throw new Error('Current parent dispatch does not match Agent run');
-      await host.issues.assertCheckoutOwner({ issueId: payload.parentIssueId, companyId,
-        actorAgentId: actor.id, actorRunId: actor.executionId });
+      // Share the normal callback's current-attempt and native-checkout proof.
+      // The first callback can arrive before the host wakeup response binds its run.
+      await createDispatch(host, engineFor, getConfig).assertAgentCallback({
+        companyId, issueId: payload.parentIssueId, run, actor: { ...actor, roles: [...actor.roles] },
+        nodeId: node.id, operation: 'open-shadow', idempotencyKey: common.idempotencyKey,
+      });
     } else if (!graphActor && (actor.kind !== 'human' || !actor.roles?.includes('human-owner'))) {
       throw new Error('Human owner or owning Graph Agent required');
     }

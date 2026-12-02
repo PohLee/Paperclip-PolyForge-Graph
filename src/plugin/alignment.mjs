@@ -54,6 +54,7 @@ export async function alignCompanyOrganization({ companyId, organization, pack, 
     const result = await command('organization-reporting-confirm', {
       planDecisionId: plan.planDecisionId, reason: 'Verify the applied Paperclip reporting links' });
     if (!result?.aligned) throw new Error('Paperclip could not confirm the reporting links.');
+    return { plan, confirmation: result };
   } catch (error) {
     if (!pack) throw error;
     if (error instanceof ReportingConflictError) {

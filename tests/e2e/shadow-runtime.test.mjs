@@ -91,7 +91,7 @@ test('authorized dispatch finishes a closing native Shadow without resending its
 });
 
 for (const [adapterType, interruption] of [
-  ['codex_local'], ['process'], ['paperclip_runner'], ['paperclip_runner', 'create'],
+  ['codex_local'], ['process'], ['process', 'agent first callback'], ['paperclip_runner'], ['paperclip_runner', 'create'],
   ['paperclip_runner', 'assignment'], ['paperclip_runner', 'wake'], ['paperclip_runner', 'revocation'],
   ['paperclip_runner', 'late reconciliation'], ['paperclip_runner', 'late finish'], ['paperclip_runner', 'owner replay'],
   ['paperclip_runner', 'disabled owner replay'], ['paperclip_runner', 'lost assignment'],
@@ -107,7 +107,7 @@ test(`${adapterType} launch ${interruption ? `handles ${interruption} interrupti
     runtimeConfig: { heartbeat: { maxConcurrentRuns: 2 } },
     budgetMonthlyCents: 1000, spentMonthlyCents: 0 };
   const policy = { enabled: true, allowSameAgent: true, allowGraphTrigger: true,
-    maxDurationSeconds: 180, allowedAdapterTypes: [adapterType] };
+    allowAgentTrigger: true, maxDurationSeconds: 180, allowedAdapterTypes: [adapterType] };
   const issueBacked = adapterType === 'paperclip_runner';
   const disabledRecovery = interruption === 'disabled owner replay';
   const ownerReplay = disabledRecovery || interruption === 'owner replay';
@@ -131,8 +131,11 @@ test(`${adapterType} launch ${interruption ? `handles ${interruption} interrupti
       shadow.reviewResult = reviewResult;
     },
   };
+  const dispatchRow = { agent_id: 'review-agent', agent_run_id: null, state: 'issued', attempt: 1, phase: 'work' };
   const host = { manifest: { id: 'plugin' }, db: { namespace: 'plugin_test',
+    execute: async () => { dispatchRow.agent_run_id = 'parent-heartbeat'; dispatchRow.state = 'woken'; return { rowCount: 1 }; },
     query: async (sql, params) => {
+      if (sql.includes('graph_dispatch')) return [dispatchRow];
       if (sql.includes('count(*)')) return [{ total: 0 }];
       if (issueBacked) {
         assert.match(sql, /issue_id=/);
@@ -147,6 +150,7 @@ test(`${adapterType} launch ${interruption ? `handles ${interruption} interrupti
       status: 'queued', result_json: null, finished_at: null }; return { runId: 'heartbeat' }; },
     close: async () => { assert.equal(issueBacked, false); events.push('session-close'); },
   } }, issues: {
+    assertCheckoutOwner: async () => ({ checkoutRunId: 'parent-heartbeat', assigneeAgentId: 'review-agent' }),
     list: async () => issue ? [issue] : [],
     create: async (request) => {
       assert.equal(request.projectId, 'project');
@@ -192,9 +196,9 @@ test(`${adapterType} launch ${interruption ? `handles ${interruption} interrupti
     ({ engine: { getRun: async () => run }, control }),
   getConfig: async () => ({ roleBindings: { 'pack:reviewer': 'review-agent' } }) };
   const runtime = createShadowRuntime(deps);
-  const actor = ownerReplay ? { id: 'owner', kind: 'human', roles: ['human-owner'] }
+  const actor = interruption === 'agent first callback' ? { id: 'review-agent', kind: 'agent', roles: ['pack:reviewer'], executionId: 'parent-heartbeat' } : ownerReplay ? { id: 'owner', kind: 'human', roles: ['human-owner'] }
     : { id: 'plugin', kind: 'system', roles: ['shadow-orchestrator'] };
-  const payload = { parentRunId: 'graph-run', parentTaskId: 'review', agentId: 'review-agent' };
+  const payload = { parentRunId: 'graph-run', parentTaskId: 'review', parentIssueId: 'child', agentId: 'review-agent' };
   const common = { idempotencyKey: 'request', reason: 'Independent review' };
   const request = { companyId: 'company', actor, payload, common };
   let opened;
@@ -421,3 +425,33 @@ test('expired uncertain create and send enter repair without repeating either ho
   assert.equal(starting.status, 'needs-repair');
   assert.equal(starting.data.repairReason, 'session_send_outcome_unknown');
 });
+
+for (const failure of ['wrong agent', 'wrong run', 'missing run', 'no checkout', 'mismatched checkout agent', 'mismatched checkout run', 'stale attempt', 'superseded dispatch', 'paused run', 'wrong phase']) {
+  test(`agent Shadow rejects ${failure} before launching`, async () => {
+    const current = structuredClone(run);
+    const actor = { id: 'review-agent', kind: 'agent', roles: ['pack:reviewer'], executionId: 'parent-heartbeat' };
+    const row = { agent_id: actor.id, agent_run_id: null, state: 'issued', attempt: 1, phase: 'work' };
+    if (failure === 'wrong agent') row.agent_id = 'other';
+    if (failure === 'wrong run') { row.agent_run_id = 'other'; row.state = 'woken'; }
+    if (failure === 'missing run') delete actor.executionId;
+    if (failure === 'stale attempt') current.nodeStates.review.attempts.push({ status: 'abandoned_before_submission' });
+    if (failure === 'superseded dispatch') row.state = 'superseded';
+    if (failure === 'paused run') current.status = 'paused';
+    if (failure === 'wrong phase') row.phase = 'supervisor';
+    const host = { db: { namespace: 'plugin_test', query: async () => [row],
+      execute: async () => assert.fail('Rejected callback must not bind') },
+      issues: { assertCheckoutOwner: async () => {
+        if (failure === 'mismatched checkout agent') return { checkoutRunId: actor.executionId, assigneeAgentId: 'other' };
+        if (failure === 'mismatched checkout run') return { checkoutRunId: 'other', assigneeAgentId: actor.id };
+        throw new Error('Native checkout required');
+      } },
+      agents: { get: async () => assert.fail('Rejected callback must not launch') } };
+    const runtime = createShadowRuntime({ host, launchStore: memoryLaunches(),
+      engineFor: async () => ({ engine: { getRun: async () => current },
+        control: { getShadowPolicy: async () => ({ allowAgentTrigger: true }) } }) });
+    await assert.rejects(runtime.open({ companyId: 'company', actor,
+      payload: { parentRunId: run.id, parentTaskId: 'review', parentIssueId: 'child', agentId: actor.id },
+      common: { idempotencyKey: 'rejected' } }),
+      /not bound|run does not match|Owning Graph Agent run required|Native checkout required|Stale Graph attempt|checkout does not identify/);
+  });
+}
