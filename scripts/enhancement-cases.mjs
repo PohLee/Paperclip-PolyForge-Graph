@@ -41,7 +41,7 @@ export async function runEnhancementCases({state,save,record,command,read,data,c
   assert.ok(foreign.status>=400);
   await record('Authenticated chat provenance replay and project isolation',{intakeId:intake.intake.id,issueId:intake.issueId,foreignStatus:foreign.status});
 
-  const goals=[{id:'enhancement-users',title:'Reach ten synthetic trial users',keyResults:[{id:'users',baseline:0,target:10,unit:'users',source:'local-fixture',window:'synthetic-launch+10d'}]}];
+  const goals=[{id:'enhancement-users',kind:'long-term',title:'Reach ten synthetic trial users',keyResults:[{id:'users',baseline:0,target:10,unit:'users',source:'local-fixture',window:'synthetic-launch+10d'}]}];
   const original=await command(a.companyId,'set-goals',{scope:'company',subjectId:a.companyId,goals},'enhancement:goals:original');
   state.goalRevisionId=original.revision.id;await save();
   const nativeGoals=await data('GET',`/api/companies/${a.companyId}/goals`);

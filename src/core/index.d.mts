@@ -1,3 +1,8 @@
+export type StrategicKeyResult = { id: string; target: number; unit: string; source: string; window: string; baseline?: number; windowEnd?: string };
+export type StrategicGoal = { id: string; title: string; parentGoalId?: string } & (
+  | { kind: 'long-term'; quarter?: never; keyResults?: StrategicKeyResult[] }
+  | { kind: 'quarterly-okr'; quarter: string; keyResults: StrategicKeyResult[] }
+);
 export type ContractPin = { contractId: string; section: 'product' | 'design' | 'technical'; commit: string };
 export type ContractFreeze = { project: { id: string; ownerId: string }; contractId: string; actor: Actor; reason: string; idempotencyKey: string };
 export type Actor = { id: string; kind: 'human' | 'agent' | 'system'; roles: string[]; executionId?: string | null };
@@ -63,7 +68,7 @@ export class CompanyControlPlane {
   reconcileWorkPlan(args: { planId: string; actor: Actor; reason: string; idempotencyKey?: string }): Promise<{ planId: string; version: number; changes: { itemId: string; runId: string; oldStatus: string; status: string }[] }>;
   readReconciledWorkPlans(args: { planId?: string; actor: Actor; reason: string }): Promise<State>;
   getWorkPlanItemContext(args: { planId: string; itemId: string; actor: Actor; reason: string }): Promise<{ plan: any; item: any; run: any | null }>;
-  setGoals(args: { scope: 'company' | 'agent'; subjectId: string; goals: { id: string; title: string; parentGoalId?: string; keyResults: { id: string; baseline?: number; target: number; unit: string; source: string; window: string; windowEnd?: string }[] }[]; actor: Actor; reason: string; idempotencyKey?: string }): Promise<any>;
+  setGoals(args: { scope: 'company' | 'agent'; subjectId: string; goals: StrategicGoal[]; expectedRevisionId?: string | null; actor: Actor; reason: string; idempotencyKey?: string }): Promise<any>;
   getGoalContext(args?: { agentId?: string; projectId?: string }): Promise<any>;
   recordKnowledge(args: { projectId: string; kind: 'product' | 'decision'; title: string; body?: string; sourceRefs: any[]; actor: Actor; reason: string; idempotencyKey?: string }): Promise<any>;
   recordRunLesson(args: { projectId: string; runId: string; nodeId: string; attemptNumber: number; candidate: { id: string; version: string }; title: string; observation: string; suggestedChange: string; actor: Actor; reason: string; idempotencyKey: string }): Promise<any>;
@@ -80,7 +85,7 @@ export class CompanyControlPlane {
   requestShadowStop(args: { shadowId: string; actor: Actor; reason: string; idempotencyKey?: string }): Promise<any>;
   closeShadow(args: { shadowId: string; outcome: string; reviewResult?: ShadowReviewResult; actor: Actor; reason: string; idempotencyKey?: string }): Promise<any>;
   reviewOutcome(args: { projectId: string; goalId: string; goalRevisionId?: string; sourceRunId?: string; observations?: { keyResultId: string; evidenceReceiptId?: string; window?: string }[]; actor: Actor; reason: string; idempotencyKey?: string }): Promise<any>;
-  adjustStrategy(args: { reviewId: string; changes: { subjectId: string; goals: any[] }[]; actor: Actor; reason: string; idempotencyKey?: string }): Promise<any>;
+  adjustStrategy(args: { reviewId: string; changes: { subjectId: string; goals: StrategicGoal[] }[]; actor: Actor; reason: string; idempotencyKey?: string }): Promise<any>;
   setNotificationPreferences(args: { subjectId: string; channels: string[]; events: string[]; actor: Actor; reason: string; idempotencyKey?: string }): Promise<any>;
   queueOutcomeReviewReminders(args: { actor: Actor; reason: string; idempotencyKey?: string }): Promise<{ queued: number; skipped: number }>;
   queueRunNotifications(args: { actor: Actor; reason: string; idempotencyKey?: string }): Promise<{ queued: number }>;

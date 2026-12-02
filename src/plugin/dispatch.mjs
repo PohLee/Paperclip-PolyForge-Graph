@@ -86,6 +86,7 @@ export function pinnedGoalMarkdown(run) {
       `Revision: ${revision.id} (version ${revision.version})`, '');
     for (const goal of revision.goals ?? []) {
       lines.push(`### ${goal.title}`, '', `Goal ID: ${goal.id}`,
+        ...(goal.kind && revision.goalSchemaVersion === 2 ? [goal.kind === 'quarterly-okr' ? `Quarterly OKR: ${goal.quarter}` : 'Long-term goal'] : []),
         ...(goal.parentGoalId ? [`Parent goal: ${goal.parentGoalId}`] : []), '');
       for (const kr of goal.keyResults ?? []) lines.push(
         `- ${kr.id}: target ${kr.target} ${kr.unit}; baseline ${kr.baseline ?? 'unknown'}; source ${kr.source}; window ${kr.window}`);

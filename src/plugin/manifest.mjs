@@ -1,4 +1,5 @@
 import { githubAppSchema, githubPublicationProjectProperties } from './github-app-config.mjs';
+import { strategicGoalsSchema } from '../core/goal-revisions.mjs';
 import { loadCatalog, resourceKey, latestPackReleases } from './catalog.mjs';
 
 export const PLUGIN_ID = 'pohlee.polyforge-graph';
@@ -264,10 +265,11 @@ const manifest = {
       assigneeId: { type: 'string' }, planId: { type: 'string' }, itemId: { type: 'string' },
       packId: { type: 'string' }, version: { type: 'string' }, graphId: { type: 'string' },
       title: { type: 'string' }, body: { type: 'string' }, items: { type: 'array' },
-      goals: { type: 'array' }, scope: { type: 'string' }, subjectId: { type: 'string' },
+      goals: strategicGoalsSchema, expectedRevisionId: { type: ['string', 'null'] }, scope: { type: 'string' }, subjectId: { type: 'string' },
       sourceIssueId: { type: 'string' }, sourceCommentId: { type: 'string' },
       sourceRefs: { type: 'array' }, contextRefs: { type: 'array' }, attachments: { type: 'array' },
-      observations: { type: 'array' }, changes: { type: 'array' }, channels: { type: 'array' },
+      observations: { type: 'array' }, changes: { type: 'array', items: { type: 'object', required: ['subjectId', 'goals'],
+        properties: { subjectId: { type: 'string' }, goals: strategicGoalsSchema } } }, channels: { type: 'array' },
       events: { type: 'array' }, reviewId: { type: 'string' }, shadowId: { type: 'string' },
       parentRunId: { type: 'string' }, parentTaskId: { type: 'string' }, role: { type: 'string' },
       parentIssueId: { type: 'string' }, agentId: { type: 'string' }, policy: { type: 'object' },

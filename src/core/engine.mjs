@@ -1,3 +1,4 @@
+import { strategicGoalRevisions } from './goal-revisions.mjs';
 import { automationMetrics } from './automation-metrics.mjs';
 import { canonical } from './canonical.mjs';
 import { artifactBody, latestAttemptArtifacts } from './artifact-output.mjs';
@@ -905,11 +906,8 @@ export class GraphEngine {
       if (parentRun?.deliveryKey && input.deliveryId && input.deliveryId !== (parentRun.input.deliveryId ?? parentRun.input.paperclipIssueId ?? parentRun.id)) {
         throw new Error('Child run must keep parent deliveryId');
       }
-      const currentGoalRevisions = state.control?.goalHistory
-        ? [...new Map(state.control.goalHistory.map(item => [`${item.scope}:${item.subjectId}`, item])).values()]
-        : [];
       const goalContext = parentRun ? parentRun.goalContext : state.control
-        ? { companyId: state.control.companyId, capturedAt: this.now(), revisions: copy(currentGoalRevisions) }
+        ? { companyId: state.control.companyId, capturedAt: this.now(), revisions: copy(strategicGoalRevisions(state.control.goalHistory)) }
         : null;
       const runInput = copy(input);
       if (parentRun?.deliveryKey && !runInput.deliveryId) runInput.deliveryId = parentRun.input.deliveryId ?? parentRun.input.paperclipIssueId ?? parentRun.id;
