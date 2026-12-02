@@ -4,7 +4,8 @@ import { createServer } from 'node:http';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { GraphEngine, MemoryStore, runValidationDigest } from '../../src/core/index.mjs';
+import { createCompanyWorkflowEngine } from '../../src/plugin/workflow-tools.mjs';
+import { GraphEngine, MemoryStore, runValidationDigest, createWorkflowRuntime } from '../../src/core/index.mjs';
 import { createCompanyApi } from '../../src/plugin/company-api.mjs';
 import { createPackHostAdapterRegistry, governedPackGraph } from '../../src/plugin/pack-host-support.mjs';
 import { trustedPackAdapters, adapterBundleDigest, adapterBuildMode } from '../../src/plugin/trusted-pack-adapters.mjs';
@@ -400,4 +401,31 @@ test('pilot graph status and new starts are scoped by company while pinned runs 
   const activeStatus = await adapters.runStatus(raw, 'ordinary-company', active);
   assert.equal(activeStatus.available, true, 'removing pilot admission does not strand an existing pinned run');
   assert.equal(activeStatus.recoverable, true);
+});
+
+test('a company workflow returns its committed run ID when adapter binding is unconfirmed', async t => {
+  const bindings = runtimeStore(), adapters = registry(trustedPackAdapters, bindings);
+  const core = new GraphEngine();
+  await core.registerPack(installedAdlc);
+  const companyId = 'company-1', catalog = [installedAdlc];
+  const engine = createCompanyWorkflowEngine({ engine: adapters.withEngine(core, companyId, catalog),
+    companyId, catalog, packHostAdapters: adapters });
+  const dispatch = t.mock.fn();
+  const runtime = createWorkflowRuntime({ engine, dispatch });
+  const actor = { id: 'owner', kind: 'human', roles: ['human-owner', 'cpo', 'product-owner'], executionId: null };
+  const args = { packId: installedAdlc.id, packVersion: installedAdlc.version, graphId: 'request-triage', mode: 'manual',
+    actor, input: { paperclipCompanyId: companyId, source_request: { artifactId: 'request-1', version: '1' } }, idempotencyKey: 'start-once' };
+  t.mock.method(bindings, 'record', async () => { throw new Error('Binding read unavailable'); }, { times: 1 });
+  const committed = await runtime.start(args);
+  assert.equal(committed.handle.status, 'blocked');
+  assert.match(committed.bindingError, /Binding read unavailable/);
+  assert.equal((await core.getRun(committed.handle.runId)).id, committed.run.id);
+  assert.equal(await engine.isHostRunSupported(committed.run), false);
+  assert.equal(dispatch.mock.callCount(), 0);
+  assert.equal((await runtime.inspect(committed.run.id)).handle.status, 'blocked');
+  const recovered = await runtime.start(args);
+  assert.equal(recovered.run.id, committed.run.id);
+  assert.equal(recovered.bindingError, undefined);
+  assert.equal(await engine.isHostRunSupported(recovered.run), true);
+  assert.equal(dispatch.mock.callCount(), 1);
 });

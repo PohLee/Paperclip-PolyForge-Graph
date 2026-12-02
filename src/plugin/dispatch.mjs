@@ -9,6 +9,7 @@ import { assessDispatchLifecycle } from './dispatch-lifecycle.mjs';
 import { checkPinnedWorkspacePolicy } from './workspace-admission.mjs';
 import { getAssignment, beginAssignment, confirmAssignment, retireAssignment, cancelAssignmentRetirements, listAssignmentRetirements } from './assignment-ledger.mjs';
 import { affectedNodes } from '../core/engine.mjs';
+import { restoreHeldClock } from '../core/delivery-limits.mjs';
 import { runValidationDigest } from '../core/index.mjs';
 import { canonical } from '../core/canonical.mjs';
 
@@ -843,7 +844,13 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
   async function assertRetrySafe(companyId, engine, runId, nodeId, idempotencyKey) {
     const snapshot = persistence.readState ? await persistence.readState(companyId) : null;
     if (idempotencyKey && Object.hasOwn(snapshot?.idempotency ?? {}, `retry:${runId}:${nodeId}:${idempotencyKey}`)) return undefined;
-    const run = snapshot ? snapshot.runs?.[runId] : await engine.getRun(runId);
+    function snapshotRun(id) {
+      if (!snapshot) return engine.getRun(id);
+      const run = snapshot.runs?.[id];
+      restoreHeldClock(snapshot, run);
+      return run;
+    }
+    const run = await snapshotRun(runId);
     const state = run?.nodeStates?.[nodeId];
     const node = run?.graph?.nodes?.find((item) => item.id === nodeId);
     if (!run || run.status !== 'running' || run.pendingHuman || run.conflicts.some((item) => item.status === 'waiting_human')) throw new Error('Node retry requires a running run without unresolved human decisions');
@@ -867,7 +874,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
             const targetState = target.run.nodeStates[targetNodeId];
             const targetNode = target.run.graph.nodes.find(item => item.id === targetNodeId);
             if (targetState?.childRunId) {
-              const child = snapshot?.runs?.[targetState.childRunId] ?? await engine.getRun(targetState.childRunId);
+              const child = await snapshotRun(targetState.childRunId);
               if (child?.parentWorkflow?.runId === target.run.id && child.parentWorkflow.nodeId === targetNodeId) {
                 pending.push({ run: child, nodeIds: new Set(child.graph.nodes.map(item => item.id)) });
               }

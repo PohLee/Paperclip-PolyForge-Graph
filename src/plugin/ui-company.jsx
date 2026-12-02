@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { usePluginAction, useHostContext, useHostNavigation, useHostLocation } from '@paperclipai/plugin-sdk/ui';
+import { dispatchReceiptNotice } from './ui-dispatch-notice.mjs';
 import { GraphDiagram } from './ui-graph.jsx';
 import {useGraphData} from './ui-data.mjs';
 import {ChannelSettings} from './ui-channels.jsx';
@@ -82,7 +83,16 @@ function CompanyOperations({ context, requestedView }) {
   }, [companyId, revision]);
   async function command(operation, fields) {
     setBusy(true); setError(''); setNotice('');
-    try { const result = await action({ companyId, operation, ...fields, idempotencyKey: crypto.randomUUID() }); if(operation!=='query-knowledge'){setNotice('Saved. The decision and its reason are recorded.');refresh();}return result; }
+    try {
+      const result = await action({ companyId, operation, ...fields, idempotencyKey: crypto.randomUUID() });
+      if (operation !== 'query-knowledge') {
+        const notice = operation === 'start-plan-item'
+          ? [result?.bindingError, dispatchReceiptNotice(result?.dispatch, result?.readbackError)].filter(Boolean).join(' ') : '';
+        setNotice(notice || 'Saved. The decision and its reason are recorded.');
+        refresh();
+      }
+      return result;
+    }
     catch (err) { setError(err.message ?? String(err)); throw err; } finally { setBusy(false); }
   }
   async function setupOrganization(pack) {

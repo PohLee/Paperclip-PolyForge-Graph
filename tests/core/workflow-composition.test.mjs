@@ -299,6 +299,13 @@ test('opening a legacy child after a completed ancestor hold credits only active
   time += 31 * 60_000;
   await engine.resumeRun({ runId: root.id, actor: owner, reason: 'Continue' });
   const state = await store.read();
+  // A legacy human gate may have been paused again by a contract freeze.
+  const paused = state.audit.find(event => event.kind === 'run.paused' && event.runId === root.id);
+  const resumed = state.audit.find(event => event.kind === 'run.resumed' && event.runId === root.id);
+  Object.assign(paused, { kind: 'decision.waiting_human', nodeId: 'approval' });
+  state.audit.splice(state.audit.indexOf(paused) + 1, 0, { kind: 'run.paused', runId: root.id, reason: 'Contract frozen',
+    at: new Date(Date.parse(paused.at) + 60_000).toISOString() });
+  Object.assign(resumed, { kind: 'node.completed', nodeId: 'approval' });
   Object.assign(state.runs[child.id].deliveryClock, { activeSince: child.startedAt, activeMs: 0 });
   delete state.runs[child.id].deliveryClock.ancestorHoldsAccounted;
   await store.write({ ...state, revision: state.revision + 1 }, state.revision);

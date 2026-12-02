@@ -199,7 +199,7 @@ export async function mergeImplementation({
     throw new Error('Trusted ADLC Pack lacks contract layout v2 helpers');
   }
   if (!modelSeatRules.isContractsRoot(contractsRoot)) throw new Error('Invalid contracts root');
-  // Use the Pack?s Unicode normalization and full case folding for every path component.
+  // Normalize and case-fold each path component using the Pack rules.
   const fold = modelSeatRules.foldContractPath;
   const root = fold(contractsRoot);
   const isContract = path => {

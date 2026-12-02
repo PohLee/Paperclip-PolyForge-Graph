@@ -1,3 +1,4 @@
+import { WorkflowBindingError } from '../core/workflow-runtime.mjs';
 import { canonical } from '../core/canonical.mjs';
 import { createHash } from 'node:crypto';
 import { workflowChildInput } from '../core/workflow-child-input.mjs';
@@ -299,7 +300,8 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
         if (typeof api.startRun !== 'function') throw unsupportedError(pack, args.graphId,
           'trusted adapter does not implement startRun');
         const run = await api.startRun(args);
-        await runtimeStore.record(companyId, run.id, resolution.identity);
+        try { await runtimeStore.record(companyId, run.id, resolution.identity); }
+        catch (error) { throw new WorkflowBindingError(run, error); }
         return run;
       };
       if (property === 'getReadyNodes' || property === 'getWorkItems') return async runId => {

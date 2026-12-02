@@ -1,3 +1,4 @@
+import { startRunReceipt } from '../core/workflow-runtime.mjs';
 import { automationMetrics } from '../core/automation-metrics.mjs';
 import { modelSeatRules } from './trusted-pack-adapters.mjs';
 import { AuthorizationError } from './auth-error.mjs';
@@ -718,11 +719,14 @@ export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, g
         status: 'todo', originKind, originId });
       const { goalContext: _goalContext, paperclipCompanyId: _company, paperclipIssueId: _issue,
         projectId: _project, planId: _plan, planItemId: _item, ...itemInput } = object(item.input);
-      const run = priorRun ?? await engine.startRun({ packId: pack.id, packVersion: pack.version,
+      const { run, bindingError } = priorRun ? { run: priorRun } : await startRunReceipt(engine, { packId: pack.id, packVersion: pack.version,
         graphId: item.graphId, mode: config.defaultMode, deliveryLimits: config.deliveryLimits,
         input: { ...itemInput, projectId: plan.projectId, planId: plan.id, planItemId: item.id,
           paperclipIssueId: issue.id, paperclipCompanyId: companyId },
         actor: startActor, idempotencyKey: `plan-item:${plan.id}:${item.id}` });
+      const blocked = bindingError || (priorRun && engine.isHostRunSupported && !await engine.isHostRunSupported(run)
+        ? 'Recover the pinned host adapter for Graph run ' + run.id + ' before dispatching.' : null);
+      if (blocked) return { planId: plan.id, itemId: item.id, issueId: issue.id, run, bindingError: blocked, dispatch: [] };
       return { planId: plan.id, itemId: item.id, issueId: issue.id, run,
         dispatch: await dispatchReady(companyId, engine, run.id, config) };
     }

@@ -72,7 +72,7 @@ function legacyAncestorHolds(state, parent) {
     const at = Date.parse(event.at);
     if (['run.paused', 'decision.waiting_human', 'rework.waiting_human', 'product.proposal_waiting_human', 'conflict.waiting_human'].includes(event.kind)) {
       since ??= at;
-      waitingNode = event.kind === 'decision.waiting_human' ? event.nodeId : undefined;
+      if (event.kind === 'decision.waiting_human') waitingNode = event.nodeId;
     } else if (since !== undefined && (['run.resumed', 'conflict.resolved', 'rework.started', 'product.proposal_node_restarted'].includes(event.kind) ||
         (event.kind === 'node.completed' && event.nodeId === waitingNode))) {
       intervals.push([since, at]);

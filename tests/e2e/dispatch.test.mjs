@@ -2320,3 +2320,18 @@ test('completion closes the agent phase while exact submission replay still succ
     reason: 'Propose a decision', outcome: 'Review billing policy', idempotencyKey: 'late' }), /Stale Graph attempt/);
   assert.deepEqual(await f.engine.submitNode(submit), result);
 });
+
+test('host retries use the same legacy child clock snapshot as Core', async t => {
+  for (const target of ['child', 'parent']) await t.test(target, async () => {
+    const { f, child } = await linkedAssignmentFixture();
+    const draft = await f.engine.store.read();
+    delete draft.runs[child.id].deliveryClock.ancestorHoldsAccounted;
+    await f.engine.store.write({ ...draft, revision: draft.revision + 1 }, draft.revision);
+    const direct = target === 'child';
+    const result = await f.dispatch.retryNode('company', f.engine, {
+      runId: direct ? child.id : f.run.id, nodeId: direct ? 'child-work' : 'make',
+      actor: { id: 'owner', kind: 'human', roles: ['human-owner'] }, reason: 'Replace legacy assignment' });
+    assert.equal(result.nextAttempt, 2);
+    assert.equal((await f.engine.store.read()).runs[child.id].deliveryClock.ancestorHoldsAccounted, true);
+  });
+});

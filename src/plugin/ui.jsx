@@ -672,7 +672,10 @@ function GraphSurface({ companyId, issueId = undefined, title: pageTitle, initia
       if (!input || Array.isArray(input) || typeof input !== 'object') throw new Error('Run input must be a JSON object');
       const response = await action({ issueId, operation: 'start', packId: selectedPack.id, packVersion: selectedPack.version, graphId, ...(mode ? { mode } : {}), input,
         idempotencyKey: crypto.randomUUID() });
-      setSelected(response.run.id); setCreating(false); setNotice('Graph run started.', response.run.id); refresh(); detail.refresh();
+      const notice = dispatchReceiptNotice(response.dispatch, response.readbackError);
+      setSelected(response.run.id); setCreating(false);
+      setNotice(['Graph run started.', response.bindingError, notice].filter(Boolean).join(' '), response.run.id);
+      refresh(); detail.refresh();
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
     finally { setBusy(false); }
   }

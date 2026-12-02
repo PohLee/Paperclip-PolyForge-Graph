@@ -1,5 +1,22 @@
 import { projectWorkflowOutput } from './workflow-contracts.mjs';
 
+// A Host can fail to confirm an adapter binding after Core has committed a run.
+export class WorkflowBindingError extends Error {
+  constructor(run, cause) {
+    super('Graph run ' + run.id + ' was created. Host adapter binding could not be verified. ' +
+      (cause instanceof Error ? cause.message : String(cause)), { cause });
+    this.run = run;
+  }
+}
+
+export async function startRunReceipt(engine, args) {
+  try { return { run: await engine.startRun(args) }; }
+  catch (error) {
+    if (!(error instanceof WorkflowBindingError)) throw error;
+    return { run: error.run, bindingError: error.message };
+  }
+}
+
 /** A trusted embedding facade. Authentication and issue access remain Host responsibilities. */
 export function createWorkflowRuntime({ engine, dispatch } = {}) {
   if (!engine || typeof engine.startRun !== 'function' || typeof engine.getRun !== 'function') {
@@ -29,6 +46,7 @@ export function createWorkflowRuntime({ engine, dispatch } = {}) {
     if (run.status === 'completed') return 'completed';
     if (run.status === 'stopped' || run.status === 'failed') return run.status;
     if (run.status === 'rework_required') return 'rework_required';
+    if (engine.isHostRunSupported && !await engine.isHostRunSupported(run)) return 'blocked';
     if (run.status === 'paused') {
       const work = await engine.getWorkItems(run.id);
       return work.some(item => item.kind === 'human') || run.graph.nodes.some(node => node.type === 'end' &&
@@ -70,7 +88,8 @@ export function createWorkflowRuntime({ engine, dispatch } = {}) {
 
   return {
     async start(args) {
-      const run = await engine.startRun(args);
+      const { run, bindingError } = await startRunReceipt(engine, args);
+      if (bindingError) return { run, handle: workflowHandle(run, 'blocked'), bindingError };
       const errors = {};
       try { if (dispatch) await dispatch(run); }
       catch (error) { errors.dispatchError = error instanceof Error ? error.message : String(error); }

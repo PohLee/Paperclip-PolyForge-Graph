@@ -1,5 +1,3 @@
-import { createWorkflowRuntime } from '../core/workflow-runtime.mjs';
-
 const exact = (value, name) => {
   if (typeof value !== 'string' || !value.trim() || value !== value.trim()) {
     throw new Error(`${name} must be an exact, nonempty identity`);
@@ -107,9 +105,7 @@ export function createCompanyWorkflowEngine({ engine, companyId, catalog, packHo
   }
   return new Proxy(engine, { get(target, property) {
     if (property === 'isHostRunSupported') return supportedRun;
-    // Company plan starts retain the legacy run shape through the runtime.
-    if (property === 'startRun') return async args =>
-      (await createWorkflowRuntime({ engine: target }).start(args)).run;
+    if (property === 'startRun') return target.startRun.bind(target);
     if (property === 'startChildWorkflow') return async args => {
       const parent = await parentRun(args.runId);
       const ref = parent.graph?.nodes?.find((item) => item.id === args.nodeId)?.workflow;

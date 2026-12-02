@@ -160,7 +160,7 @@ export class GraphEngine {
   assertProductChangeAllowed(args: { feature: string; referencedDecisionIds?: string[]; approvedDecisionId?: string; changesBehavior?: boolean; changeScope?: string }): Promise<any>;
 }
 export type WorkflowHandle = { runId: string; status: 'running' | 'waiting_for_human' | 'blocked' | 'paused' | 'rework_required' | 'failed' | 'stopped' | 'completed'; workflow: WorkflowReference; output?: Record<string, unknown> };
-export type WorkflowRuntimeResult = { run: any; handle: WorkflowHandle; readbackError?: string; dispatchError?: string };
+export type WorkflowRuntimeResult = { run: any; handle: WorkflowHandle; bindingError?: string; readbackError?: string; dispatchError?: string };
 export function createWorkflowRuntime(options: { engine: GraphEngine; dispatch?: (run: any) => void | Promise<void> }): {
   start(args: Parameters<GraphEngine['startRun']>[0]): Promise<WorkflowRuntimeResult>;
   inspect(runId: string): Promise<WorkflowRuntimeResult>;
