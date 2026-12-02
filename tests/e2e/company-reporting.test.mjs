@@ -230,7 +230,7 @@ test('provisioning bounds host writes, persists partial bindings, and resumes af
   f.host.skills = {managed:{reconcile: async key => {calls++; if(key==='adlc:s25' && fail) throw Error('host failure'); return {skillKey:key};}}};
   const command=async(op,fields)=>{const before=calls;const result=await f.command(op,fields);assert.ok(calls-before<=1);return result;};
   await assert.rejects(provisionPack(command,f.catalog[0]),/host failure/);
-  const prior=(await f.engine.listDecisions()).filter(d=>d.type==='pack_provisioning');
+  const prior=(await f.engine.listDecisions()).filter(d=>d.type==='pack_provisioning' && d.status==='applied');
   assert.equal(prior.length,26); // CEO and the first 25 skills are durable.
   fail=false;
   const result=await provisionPack(command,f.catalog[0]);
@@ -257,4 +257,56 @@ test('a created role remains bound when the next role fails and retry preserves 
  await assert.rejects(provisionPack(f.command,f.catalog[0]),/interrupted role/);
  assert.equal(f.config().roleBindings['adlc:cpo'],'adlc:cpo');assert.equal(f.config().roleBindings['adlc:second'],undefined);
  fail=false;const result=await provisionPack(f.command,f.catalog[0]);assert.equal(result.roleBindings['adlc:cpo'],'adlc:cpo');assert.equal(result.roleBindings['adlc:second'],'adlc:second');
+});
+
+for (const changed of ['cursor', 'actor', 'pack', 'version', 'company']) {
+  test(`provisioning rejects reused key with changed ${changed} before host effects`, async () => {
+    const f = fixture();
+    const fields = { packId: 'adlc', version: '1.0.0', cursor: 0, idempotencyKey: 'reserved' };
+    await f.command('provision-pack', fields);
+    const before = f.config(), decisions = await f.engine.listDecisions();
+    const request = { ...fields }, options = {};
+    if (changed === 'cursor') request.cursor = 1;
+    if (changed === 'actor') options.hostActor = { actor: { id: 'other-owner' } };
+    if (changed === 'pack') request.packId = 'creative';
+    if (changed === 'version') { f.catalog[0].version = '2.0.0'; request.version = '2.0.0'; }
+    if (changed === 'company') options.companyId = 'company-b';
+    let effects = 0;
+    f.host.agents.managed.reconcile = async () => { effects++; return { agentId: 'unexpected' }; };
+    await assert.rejects(f.command('provision-pack', request, options), /Idempotency key reused/);
+    assert.equal(effects, 0);
+    assert.deepEqual(f.config(), before);
+    assert.deepEqual(await f.engine.listDecisions(), decisions);
+  });
+}
+
+test('completed provisioning replays its saved page without host effects', async () => {
+  const f = fixture();
+  const fields = { packId: 'adlc', version: '1.0.0', cursor: 0, idempotencyKey: 'replay' };
+  const first = await f.command('provision-pack', fields);
+  f.host.agents.managed.reconcile = () => assert.fail('Replay must not reconcile');
+  assert.deepEqual(await f.command('provision-pack', fields), first);
+});
+
+test('interrupted provisioning resumes a reserved key after the binding was persisted', async () => {
+  const f = fixture();
+  const fields = { packId: 'adlc', version: '1.0.0', cursor: 1, idempotencyKey: 'resume' };
+  const record = f.engine.recordDecision.bind(f.engine);
+  let fail = true;
+  f.engine.recordDecision = async request => {
+    if (request.type === 'pack_provisioning' && request.status === 'applied' && fail) throw Error('interrupted audit');
+    return record(request);
+  };
+  await assert.rejects(f.command('provision-pack', fields), /interrupted audit/);
+  assert.equal(f.config().roleBindings['adlc:cpo'], 'adlc:cpo');
+  const intents = (await f.engine.listDecisions()).filter(d => d.type === 'pack_provisioning');
+  assert.deepEqual(intents.map(d => d.status), ['approved']);
+  fail = false;
+  const result = await f.command('provision-pack', fields);
+  assert.equal(result.roleBindings['adlc:cpo'], 'adlc:cpo');
+  const decisions = (await f.engine.listDecisions()).filter(d => d.type === 'pack_provisioning');
+  assert.deepEqual(decisions.map(d => d.status), ['approved', 'applied']);
+  assert.equal(decisions[1].supersedes, intents[0].id);
+  f.host.agents.managed.reconcile = () => assert.fail('Completed resume must replay');
+  assert.deepEqual(await f.command('provision-pack', fields), result);
 });

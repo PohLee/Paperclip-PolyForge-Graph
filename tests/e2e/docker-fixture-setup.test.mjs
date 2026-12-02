@@ -60,7 +60,7 @@ test('Docker MVP fixture enables its company Pack and checks exact managed roles
           if (variant === 'provision-unavailable' || variant === 'exact' && provisionAttempts < 3) {
             return new Response('{"error":"temporary RPC timeout"}', { status: provisionAttempts === 1 ? 502 : 503 });
           }
-          data = { roleBindings: bindings, ceo: { agentId: 'company-ceo' }, skills: Object.keys(pack.skills) };
+          data = { packId: body.packId, version: pack.version, agents: [], nextCursor: null, roleBindings: bindings, ceo: { agentId: 'company-ceo' }, skills: Object.keys(pack.skills) };
         }
         else if (body?.operation === 'configure') data = { configured: true };
         else if (body?.operation === 'configure-organization') data = { configured: true };

@@ -554,6 +554,22 @@ export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, g
         if (cursor > 0 && !payload.version) throw new Error('Provisioning continuation requires the selected Pack version');
         if (!Number.isInteger(cursor) || cursor < 0 || cursor >= resources.length) throw new Error('Invalid provisioning cursor');
         const selected = resources[cursor];
+        const requestKey = common.idempotencyKey;
+        const requestFingerprint = canonicalEvidence({ companyId, actor, reason: common.reason,
+          packId: pack.id, version: pack.version, cursor });
+        const history = await engine.listDecisions();
+        const intent = history.find(entry => entry.type === 'pack_provisioning' &&
+          entry.status === 'approved' && entry.evidence?.[0]?.requestKey === requestKey);
+        if (intent && intent.evidence[0].requestFingerprint !== requestFingerprint) {
+          throw new Error('Idempotency key reused with different provisioning request or actor');
+        }
+        const applied = intent && history.find(entry => entry.type === 'pack_provisioning' &&
+          entry.status === 'applied' && entry.supersedes === intent.id);
+        if (applied) return structuredClone(applied.evidence[0].result);
+        // Reserve before any host effect; an unapplied intent can safely reconcile again.
+        const approved = intent ?? await engine.recordDecision({ type: 'pack_provisioning',
+          status: 'approved', outcome: selected, ...common,
+          evidence: [{ kind: 'managed_resource_request', requestKey, requestFingerprint }] });
         const agents = [], skills = [], assignments = {};
         let roleBindings = { ...config.roleBindings };
         const ceo = selected === 'ceo' ? await host.agents.managed.reconcile('company:ceo', companyId) : {};
@@ -596,9 +612,11 @@ export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, g
         }
         const recoveryAgent = selected === 'recovery' ? await provisionRecovery(host, companyId) : null;
         const nextCursor = cursor + 1 < resources.length ? cursor + 1 : null;
+        const result = { packId: pack.id, version: pack.version, ceo, agents, skills, roleBindings, recoveryAgent, nextCursor };
         await engine.recordDecision({ type: 'pack_provisioning', status: 'applied', outcome: selected,
-          ...common, evidence: [{ kind: 'managed_resource', packId: pack.id, version: pack.version, cursor, nextCursor }] });
-        return { packId: pack.id, version: pack.version, ceo, agents, skills, roleBindings, recoveryAgent, nextCursor };
+          ...common, supersedes: approved.id, idempotencyKey: `${requestKey}:provision-result`,
+          evidence: [{ kind: 'managed_resource', packId: pack.id, version: pack.version, cursor, nextCursor, result }] });
+        return result;
       } finally { provisioning.delete(companyId); }
     }
     if (operation === 'configure-organization') {

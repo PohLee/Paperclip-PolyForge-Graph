@@ -71,14 +71,18 @@ export async function provisionPack(command, pack) {
   do {
     const page = await command('provision-pack', { packId: pack.id, version, cursor,
       reason: 'Provision selected Pack roles and skills' });
-    // Older hosts complete in one request.
-    if (!page) return result;
+    if (!page || typeof page !== 'object' || Array.isArray(page) ||
+        page.packId !== pack.id || typeof page.version !== 'string' || !page.version ||
+        (version != null && page.version !== version) ||
+        !Array.isArray(page.agents) || !Array.isArray(page.skills) ||
+        (page.nextCursor !== null && (!Number.isInteger(page.nextCursor) || page.nextCursor <= cursor))) {
+      throw new Error('Invalid provisioning progress from host');
+    }
     version = page.version ?? version;
     result.agents.push(...(page.agents ?? []));
     result.skills.push(...(page.skills ?? []));
     for (const key of ['packId', 'version', 'roleBindings', 'recoveryAgent']) if (page[key] != null) result[key] = page[key];
     if (page.ceo?.agentId) result.ceo = page.ceo;
-    if (page.nextCursor != null && (!Number.isInteger(page.nextCursor) || page.nextCursor <= cursor)) throw new Error('Invalid provisioning progress from host');
     cursor = page.nextCursor;
   } while (cursor != null);
   return result;
