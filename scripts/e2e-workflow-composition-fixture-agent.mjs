@@ -75,7 +75,7 @@ export function creativePayload(node, run, envelopes, decisions = [], reviewerEx
       strategyRef: artifactRef('develop-brand-strategy', 'brand_strategy'),
       identityRef: artifactRef('develop-brand-identity', 'brand_identity_system'),
       voiceRef: artifactRef('develop-brand-voice', 'brand_voice_system'),
-      disposition: 'ready', findings: [{ id: 'SYNTHETIC-EVIDENCE-GAP', summary: 'Fixture contains no independent audience research.',
+      disposition: 'accepted', findings: [{ id: 'SYNTHETIC-EVIDENCE-GAP', summary: 'Fixture contains no independent audience research.',
         status: 'accepted-exception' }], reviewerExecutionId,
       subjectAuthorExecutionIds: [] };
     else if (kind === 'brand_foundation_package') {

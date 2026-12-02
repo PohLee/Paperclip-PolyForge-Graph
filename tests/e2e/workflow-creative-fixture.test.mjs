@@ -59,5 +59,11 @@ test('Creative fixture completes through the trusted adapter and independent rev
   assert.equal(handle.status, 'completed');
   assert.ok(handle.output.foundation.acceptanceDecisionRef.id);
   const accepted = (await engine.listDecisions({ runId: run.id })).find(d => d.nodeId === 'accept-brand-foundation');
+  const reviewEvidence = accepted.evidence.find(item => item.kind === 'review_findings');
+  assert.equal(accepted.outcome, 'ready');
+  assert.equal(reviewEvidence.payload.disposition, 'accepted');
+  assert.deepEqual(handle.output.foundation.reviewRef, {
+    id: reviewEvidence.sourceRef.id, version: reviewEvidence.sourceRef.version,
+  });
   assert.equal(handle.output.foundation.acceptanceDecisionRef.version, accepted.at);
 });

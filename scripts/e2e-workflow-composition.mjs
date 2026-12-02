@@ -13,15 +13,15 @@ assert.ok(selectedPack === null || ['adlc', 'marketing', 'creative-team'].includ
 const expected = [
   { id: 'adlc', graphs: [
     { id: 'system-architecture-workflow', version: '1.0.1', input: { system_id: 'synthetic-orders', architecture_brief: 'Synthetic example: isolate order writes behind one service and document its invariants.' }, manualGate: true },
-    { id: 'architecture-review-composed', version: '1.0.2', input: { system_id: 'synthetic-billing', architecture_brief: 'Synthetic composed example: separate invoice writes from payment capture.' }, manualGate: true, child: true },
+    { id: 'architecture-review-composed', input: { system_id: 'synthetic-billing', architecture_brief: 'Synthetic composed example: separate invoice writes from payment capture.' }, manualGate: true, child: true },
     { id: 'code-delivery-workflow', version: '1.0.0', input: { implementation_candidate: { artifacts: [{ artifactId: 'fixture-candidate', version: 'v1' }] },
       delivery_target: { repository: 'fixture/local', prUrl: 'https://example.invalid/fixture/1', headSha: 'a'.repeat(40) },
       required_checks: ['fixture-check'], required_approvals: 1 } },
   ] },
-  { id: 'marketing', graphs: [{ id: 'acquisition-readiness-review', version: '1.0.0', input: {
+  { id: 'marketing', graphs: [{ id: 'acquisition-readiness-review', input: {
     product: 'Synthetic inventory forecasting for independent grocers', audience: 'Synthetic operations leads',
     objective: 'Test qualified demo interest', constraints: ['No spend or public claims without owner approval'] }, child: true }] },
-  { id: 'creative-team', graphs: [{ id: 'brand-foundation-composed', version: '1.0.1', input: {
+  { id: 'creative-team', graphs: [{ id: 'brand-foundation-composed', input: {
     brandName: 'Northstar Fixture', category: 'Team scheduling software', targetAudience: 'Operations leads at distributed service teams',
     brandPromise: 'Make shift changes clear and dependable', proofPoints: ['Synthetic point: review coverage before publishing', 'Synthetic point: retain a change history'] }, child: true }] },
 ];
@@ -227,9 +227,23 @@ async function main() {
   for (const fixture of expected) {
     const matches = snapshot.packs.filter(({ pack }) => pack.id === fixture.id);
     assert.equal(matches.length, 1, `Candidate must pin one ${fixture.id} release`);
-    fixture.version = matches[0].pack.version;
-    for (const graph of fixture.graphs) assert.ok(matches[0].pack.graphs.some(item =>
-      item.id === graph.id && item.version === graph.version), `Candidate does not contain ${fixture.id}/${graph.id}@${graph.version}`);
+    const { pack } = matches[0];
+    fixture.version = pack.version;
+    for (const graph of fixture.graphs) {
+      const candidates = pack.graphs.filter(item => item.id === graph.id);
+      if (graph.child) {
+        // The snapshot installs one release of each Pack. Use the composed
+        // revision that pins its child to this release.
+        const compatible = candidates.filter(item => item.nodes.some(node => node.type === 'workflow' &&
+          node.workflow.packId === pack.id && node.workflow.packVersion === pack.version &&
+          pack.graphs.some(child => child.id === node.workflow.graphId && child.version === node.workflow.graphVersion)));
+        assert.equal(compatible.length, 1, `Candidate must contain one ${pack.id}@${pack.version}/${graph.id} with a child pinned to this release`);
+        graph.version = compatible[0].version;
+      } else {
+        assert.ok(candidates.some(item => item.version === graph.version),
+          `Candidate does not contain ${pack.id}/${graph.id}@${graph.version}`);
+      }
+    }
   }
   await writeFile('/paperclip/creative-gateway-token', gatewayToken, { mode: 0o600, flag: 'wx' });
   const gateway = await createCreativeGateway();
