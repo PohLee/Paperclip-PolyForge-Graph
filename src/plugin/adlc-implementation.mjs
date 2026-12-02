@@ -1,8 +1,9 @@
+import { verificationPolicy } from '../host/verification-policy.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { assertImplementationChecks, mergeImplementation } from '../host/implementation-merge.mjs';
 import { createImplementationGitHubAdapter } from '../host/implementation-github.mjs';
-import { normalizedPins, resolveCurrentMergeAdmission } from './adlc-merge-discovery.mjs';
+import { errorSummary, normalizedPins, resolveCurrentMergeAdmission } from './adlc-merge-discovery.mjs';
 import { createInstallationTokenProvider, githubInspectionPermissions, githubMergePermissions } from './github-installation-token.mjs';
 import { validGitHubId } from './github-app-config.mjs';
 import { createHostGitHubTransport, readGitHubBlob } from './github-http-transport.mjs';
@@ -169,7 +170,7 @@ export function implementationServices(host, { companyId, run }, engineFor) {
       const pr = await snapshot();
       if (pr.headSha !== headSha) throw new Error('PR head changed');
       const { engine } = await engineFor(companyId);
-      if (['0.1.10', '0.1.11'].includes(run.graph.version)) {
+      if (verificationPolicy(run.graph).independentReview) {
         const manifest = run.nodeStates['verify-head']?.attempts.at(-1)?.output?.adlcProductMethods?.verification_manifest;
         if (!project.regressionCheck || manifest?.regressionCheck !== project.regressionCheck) throw new Error('Regression check identity changed');
         const check = await completedCheck(headSha, project.regressionCheck);
@@ -257,9 +258,11 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
         await mergeImplementation({ engine, github, project, runId, pullNumber, decisionId, manifest,
           resolveAuthor: login => Object.hasOwn(project.githubAuthors ?? {}, login.toLowerCase()) ? project.githubAuthors[login.toLowerCase()] : null });
       }
-      await host.db.execute('UPDATE ' + queue + ' SET execution_state=$7, execution_reason=NULL, updated_at=now()' + filter,
+      await host.db.execute('UPDATE ' + queue + ' SET execution_state=$7, execution_reason=NULL, updated_at=now()' + filter +
+        " AND execution_state IS DISTINCT FROM 'recorded'",
         [...subject, approved ? 'recorded' : null]);
-    } catch {
+    } catch (error) {
+      host.logger?.warn?.('ADLC implementation verification deferred', { companyId, runId, error: errorSummary(error) });
       await host.db.execute('UPDATE ' + queue + " SET execution_state='verification-failed', execution_reason='implementation-verification-pending', updated_at=now()" + filter +
         " AND execution_state IS DISTINCT FROM 'recorded'", subject);
     }

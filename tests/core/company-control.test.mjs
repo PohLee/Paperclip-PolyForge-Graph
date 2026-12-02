@@ -550,11 +550,13 @@ test('due outcome reminders queue once without changing goals or creating review
   const { control } = await setup();
   await control.setGoals({ scope: 'company', subjectId: 'a', goals: [{ id: 'renewal', kind: 'long-term', title: 'Renew', keyResults: [
     { id: 'rate', target: 80, unit: 'percent', source: 'billing', window: 'month', windowEnd: new Date(Date.now() - 3600000).toISOString() },
+  ] }, { id: 'adoption', kind: 'long-term', title: 'Adoption', keyResults: [
+    { id: 'rate', target: 75, unit: 'percent', source: 'analytics', window: 'month', windowEnd: new Date(Date.now() - 3600000).toISOString() },
   ] }], actor: owner, reason: 'Board target' });
   const system = { id: 'scheduler', kind: 'system', roles: [] };
-  assert.equal((await control.queueOutcomeReviewReminders({ actor: system, reason: 'Due scan', idempotencyKey: 'scan-1' })).queued, 1);
+  assert.equal((await control.queueOutcomeReviewReminders({ actor: system, reason: 'Due scan', idempotencyKey: 'scan-1' })).queued, 2);
   assert.equal((await control.queueOutcomeReviewReminders({ actor: system, reason: 'Due scan', idempotencyKey: 'scan-2' })).queued, 0);
-  assert.equal((await control.listNotifications()).filter(item => item.eventKind === 'outcome-review.due').length, 1);
+  assert.equal((await control.listNotifications()).filter(item => item.eventKind === 'outcome-review.due').length, 2);
   assert.equal((await control.getReviews()).length, 0);
 });
 

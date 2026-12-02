@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { canonical } from './canonical.mjs';
 export const DELIVERY_LIMITS = Object.freeze({
   sliceMs: 120 * 60_000,
@@ -43,6 +44,38 @@ export function deliveryKey(input, runId) {
   return `${input.paperclipCompanyId ?? 'local'}:${input.projectId ?? 'local'}:${id}`;
 }
 
+// A detached attempt can never resume. A paused ancestor keeps its reservation.
+export function workflowAvailability(state, run, onPaused) {
+  let held = false;
+  const seen = new Set();
+  while (run?.parentWorkflow) {
+    if (seen.has(run.id)) return 'detached';
+    seen.add(run.id);
+    const { runId, nodeId, attempt } = run.parentWorkflow;
+    const parent = state.runs[runId], node = parent?.nodeStates?.[nodeId];
+    if (!parent || !['running', 'paused'].includes(parent.status) || node?.status !== 'waiting_child' ||
+        node.childRunId !== run.id || node.attempts?.[attempt - 1]?.childRunId !== run.id) return 'detached';
+    if (parent.status === 'paused') {
+      held = true;
+      onPaused?.(parent);
+    }
+    run = parent;
+  }
+  return held ? 'held' : 'active';
+}
+
+// Older snapshots can have an open child clock spanning a persisted parent pause.
+export function restoreHeldClock(state, run) {
+  if (!run?.parentWorkflow || !run.deliveryClock?.activeSince) return;
+  let firstHold = Infinity;
+  workflowAvailability(state, run, parent => {
+    const transition = state.audit.findLast(event => event.runId === parent.id && ['run.paused', 'run.resumed'].includes(event.kind));
+    const at = Date.parse(transition?.kind === 'run.paused' ? transition.at : parent.updatedAt);
+    if (Number.isFinite(at)) firstHold = Math.min(firstHold, at);
+  });
+  if (Number.isFinite(firstHold)) syncDeliveryClock(run, false, new Date(firstHold).toISOString());
+}
+
 export function initDelivery(state, run, at, configuredLimits = {}) {
   state.deliveries ??= {};
   const key = deliveryKey(run.input, run.id);
@@ -59,7 +92,8 @@ export function initDelivery(state, run, at, configuredLimits = {}) {
   const pinnedLimits = normalizeDeliveryLimits(delivery.limits);
   if (delivery.status !== 'active') throw new Error('Delivery limit reached; scope a new delivery goal');
   if (delivery.noProgressRuns >= pinnedLimits.noProgressRuns) throw new Error('No-progress run limit reached for delivery');
-  if (delivery.runIds.filter((id) => ['running', 'paused'].includes(state.runs[id]?.status)).length >= pinnedLimits.concurrentRuns) {
+  if (delivery.runIds.filter((id) => ['running', 'paused'].includes(state.runs[id]?.status) &&
+      workflowAvailability(state, state.runs[id]) !== 'detached').length >= pinnedLimits.concurrentRuns) {
     throw new Error('Concurrent Graph run limit reached for delivery');
   }
   if (delivery.fullRegressions >= pinnedLimits.fullRegressions &&
@@ -106,6 +140,13 @@ export function syncDeliveryClock(run, ticking, at) {
 
 export function settleDeliveryTransitions(state, previousStatuses, at, stopRun, isClockTicking) {
   for (const run of Object.values(state.runs)) {
+    if (['running', 'paused'].includes(run.status) && workflowAvailability(state, run) === 'detached') {
+      run.status = 'stopped';
+      run.workflowRetiredAt = run.updatedAt = at;
+      // Invalidated work is historical; it is not a failed delivery outcome.
+      if (run.deliveryClock) run.deliveryClock.outcomeCounted = true;
+      state.audit.push({ id: randomUUID(), kind: 'workflow.child_retired', runId: run.id, parentWorkflow: { ...run.parentWorkflow }, at });
+    }
     if (run.deliveryClock) syncDeliveryClock(run, isClockTicking(state, run), at);
   }
   for (const [id, run] of Object.entries(state.runs)) {
@@ -167,6 +208,7 @@ export function deliveryCheckLimit(delivery, { kind, rootCauseId, candidateId })
 }
 
 export function deliveryAdmission(state, run, at, readyNodes) {
+  if (workflowAvailability(state, run) !== 'active') return null;
   const expiry = deliveryExpiry(state, run, at);
   if (expiry || run.status !== 'running') return expiry;
   const delivery = state.deliveries?.[run.deliveryKey];

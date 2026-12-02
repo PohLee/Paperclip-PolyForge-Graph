@@ -604,6 +604,7 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
         <div className="pfg-quiet">Issue: <span className="pfg-code">{item.issueId ?? (item.receiptStatus === 'effect_unknown' ? 'Awaiting confirmation' : 'No linked issue')}</span></div>
         {item.receiptStatus === 'assignment_pending' ? <p className="pfg-quiet">Assignment awaiting confirmation.</p> : null}
         {item.agentRunId ? <div className="pfg-quiet">Host run: <span className="pfg-code">{item.agentRunId}</span></div> : null}
+        {item.normalizedState === 'stalled' ? <p className="pfg-quiet">The bound host run ended while this attempt still needs work. An owner can retry this node to create a fresh assignment.</p> : null}
         {item.state === 'waking' ? <p className="pfg-quiet">Paperclip wakeup is awaiting confirmation. Inspect the agent's activity before retrying this node.</p> : null}
       </div>)}
     </div></details> : null}

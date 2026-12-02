@@ -310,11 +310,13 @@ export async function patchGraphRoleBindings(db, companyId, assignments) {
   throw new Error('Graph role bindings changed during provisioning; retry the request');
 }
 
-export async function reconcileDispatchSlots(db, companyId, deliveryKey, liveAttemptKeys) {
+export async function reconcileDispatchSlots(db, companyId, deliveryKey, liveAttemptKeys, revision) {
+  if (!Number.isSafeInteger(revision)) throw new Error('Graph revision required to reconcile dispatch slots');
   await db.execute(`DELETE FROM ${table(db.namespace, 'graph_dispatch_slot')}
     WHERE company_id=$1 AND delivery_key=$2
+      AND EXISTS (SELECT 1 FROM ${table(db.namespace, 'graph_state')} WHERE company_id=$1 AND revision=$4)
       AND NOT (attempt_key IN (SELECT value FROM jsonb_array_elements_text($3::jsonb)))`,
-  [companyId, deliveryKey, JSON.stringify(liveAttemptKeys)]);
+  [companyId, deliveryKey, JSON.stringify(liveAttemptKeys), revision]);
   const rows = await db.query(`SELECT attempt_key FROM ${table(db.namespace, 'graph_dispatch_slot')}
     WHERE company_id=$1 AND delivery_key=$2`, [companyId, deliveryKey]);
   return rows.map((row) => field(row, 'attempt_key', 'attemptKey'));

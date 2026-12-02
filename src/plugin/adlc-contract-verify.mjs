@@ -1,3 +1,4 @@
+import { contractHistory } from '../core/contract-history.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { authorizedDecision } from '../host/contract-publication-authorization.mjs';
 import { resolveAutomationMode } from '../host/automation-mode.mjs';
@@ -157,10 +158,9 @@ function sectionReceipts(project, { run, decision, snapshot, manifest }, section
       (sectionReceipt && snapshot.audit.indexOf(sectionReceipt) > approvedAt) ||
       (run.contract_pins !== undefined &&
         !isDeepStrictEqual(normalizedPins(run.contract_pins), normalizedPins(run.input.contract_pins)))) throw stale();
+  const lineage = contractHistory(receipts);
   for (const { section, contractId, commit } of run.input.contract_pins) {
-    const current = receipts.findLast(event => event.contractId === contractId && event.section === section);
-    if (current?.mergeCommitSha !== commit ||
-        receipts.some(event => event.contractId === contractId && event.section === section && event.supersedes === commit)) {
+    if (!lineage.current({ contractId, section, commit })) {
       throw stale();
     }
   }
@@ -191,7 +191,7 @@ function currentReceipt(project, approved, section) {
   const active = history.findLast(event => event.section === 'product');
   const approvedAt = snapshot.audit.findIndex(event => event.kind === 'decision.recorded' && event.decisionId === decision.id);
   if (active?.mergeCommitSha !== supersedes || approvedAt < 0 || snapshot.audit.indexOf(active) >= approvedAt ||
-      publications.some(event => event.section === 'product' && event.supersedes === supersedes)) throw stale();
+      !contractHistory(publications).current(pin)) throw stale();
   return { currentReceipt: active, latestReceipt: history.at(-1) };
 }
 

@@ -7,7 +7,7 @@ import { shadowAdapterTypes, validateShadowReviewResult } from './shadow-contrac
 import { normalizeTemporaryAgentPolicy } from './temporary-agent-contract.mjs';
 import { plansNeedingReconciliation, workPlanItemContext, updateWorkItem as applyWorkItemUpdate,
   reconcileWorkPlan as reconcilePlanState } from './work-plan.mjs';
-import { settleDeliveryTransitions } from './delivery-limits.mjs';
+import { restoreHeldClock, settleDeliveryTransitions } from './delivery-limits.mjs';
 import { deliveryClockTicking } from './engine.mjs';
 
 const copy = structuredClone;
@@ -112,6 +112,7 @@ export class CompanyControlPlane {
     const task = this.queue.then(async () => {
       for (let attempt = 0; attempt < 8; attempt++) {
         const state = await this.#read();
+        for (const run of Object.values(state.runs ?? {})) restoreHeldClock(state, run);
         const previousStatuses = Object.fromEntries(Object.entries(state.runs ?? {}).map(([id, run]) => [id, run.status]));
         state.idempotency ??= {};
         const signature = stable(request);
@@ -686,7 +687,7 @@ export class CompanyControlPlane {
       const dueAt = kr.windowEnd ?? kr.window;
       if (!Number.isFinite(Date.parse(dueAt)) || Date.parse(dueAt) > Date.parse(at)) { skipped++; continue; }
       const ref = { goalRevisionId: revision.id, goalId: goal.id, keyResultId: kr.id, window: kr.window };
-      if (c.outbox.some(item => item.eventKind === 'outcome-review.due' && item.ref.goalRevisionId === ref.goalRevisionId && item.ref.keyResultId === ref.keyResultId)) { skipped++; continue; }
+      if (c.outbox.some(item => item.eventKind === 'outcome-review.due' && item.ref.goalRevisionId === ref.goalRevisionId && item.ref.goalId === ref.goalId && item.ref.keyResultId === ref.keyResultId)) { skipped++; continue; }
       const before = c.outbox.length;
       notify(c, c.organization?.ceo?.id ?? c.organization?.board?.id, 'outcome-review.due', ref, at);
       if (c.outbox.length > before) queued++; else skipped++;

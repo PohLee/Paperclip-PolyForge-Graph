@@ -96,6 +96,29 @@ export function pinnedGoalMarkdown(run) {
   return lines.join('\n');
 }
 
+// Product memory and human resolutions can change while an earlier issue creation
+// is still outstanding. Compare the remaining instructions and routing fields exactly.
+function samePendingIssueContext(stored, request) {
+  const marker = '## Pinned node contract and work context\n\n';
+  function stable(item) {
+    if (typeof item?.description !== 'string') return null;
+    const start = item.description.indexOf(marker);
+    if (start < 0) return null;
+    const offset = start + marker.length;
+    const end = item.description.indexOf('\n\n', offset);
+    if (end < 0) return null;
+    try {
+      const context = JSON.parse(item.description.slice(offset, end));
+      if (!Object.hasOwn(context, 'productMemory') || !Object.hasOwn(context, 'humanResolutions')) return null;
+      delete context.productMemory;
+      delete context.humanResolutions;
+      return canonical({ ...item, description: item.description.slice(0, offset) + canonical(context) + item.description.slice(end) });
+    } catch { return null; }
+  }
+  const original = stable(stored);
+  return original !== null && original === stable(request);
+}
+
 export function createDispatch(host, engineFor, getGraphConfig, persistence = {
   get: (...args) => getDispatch(host.db, ...args),
   claim: (...args) => claimDispatch(host.db, ...args),
@@ -108,6 +131,11 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
   readState: (companyId) => new PaperclipStore(host.db, companyId).read(),
   reconcileSlots: (...args) => reconcileDispatchSlots(host.db, ...args),
   reserveSlot: (input) => reserveDispatchSlot(host.db, input),
+  executionFinished: async (companyId, agentId, executionId) => {
+    const rows = await host.db.query('SELECT finished_at FROM public.heartbeat_runs WHERE company_id=$1 AND agent_id=$2 AND id=$3 AND finished_at IS NOT NULL',
+      [companyId, agentId, executionId]);
+    return Boolean(rows[0]?.finished_at);
+  },
   getEffect: (...args) => getEffect(host.db, ...args),
   retireEffect: (...args) => retireUnsentEffect(host.db, ...args),
   cancelRetirements: (...args) => cancelUnsentEffects(host.db, ...args),
@@ -240,6 +268,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
       if (checkout?.checkoutRunId !== actor.executionId || checkout?.assigneeAgentId !== actor.id) throw new Error('Paperclip checkout does not identify this Graph agent run');
       if (persistence.markCheckout && !await persistence.markCheckout(companyId, run.id, nodeId, dispatch.attempt, dispatch.phase, issueId, actor.id, actor.executionId)) throw new Error('Dispatch changed before checkout proof was recorded');
     }
+    return { runId: run.id, nodeId, attempt: dispatch.attempt, phase: dispatch.phase };
   }
   function rolePrompt(pack, roleId, sections = ['soul', 'role', 'goal', 'instruction', 'decision_model']) {
     const role = pack.roles?.[roleId];
@@ -277,7 +306,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
     const humanResolutions = resolutionIds.size ? (await engine.listDecisions({ runId: run.id }))
       .filter((item) => resolutionIds.has(item.id)) : [];
     const productRework = run.packId === 'adlc' && run.graph.id === 'requirements-baseline' &&
-      run.graph.version === '0.1.4' && node.id === 'draft-requirements' && run.nodeStates[node.id].invalidatedAt
+      run.graph.nodes.some(item => item.produces?.includes('product_council_opinion')) && node.id === 'draft-requirements' && run.nodeStates[node.id].invalidatedAt
       ? run.graph.nodes.filter(item => item.produces?.includes('product_council_opinion') || item.id === 'challenge-requirements')
         .flatMap(item => {
           const output = run.nodeStates[item.id]?.attempts.at(-1)?.output?.adlcProductMethods;
@@ -579,7 +608,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
         }
         const effect = persistence.beginEffect ? await persistence.beginEffect(companyId, operationId,
           { ...request, intendedAssigneeAgentId: agentId },
-          previousRequests.map(item => ({ ...item, intendedAssigneeAgentId: agentId }))) : { owner: true };
+          previousRequests.map(item => ({ ...item, intendedAssigneeAgentId: agentId })), samePendingIssueContext) : { owner: true };
         if (!effect.owner) {
           if (effect.outcome === 'confirmed_success' && effect.result?.issueId) {
             const issue = await assertIssue(companyId, effect.result.issueId);
@@ -650,8 +679,14 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
     return { nodeId: node.id, phase, status: dispatch.state, issueId, agentId, agentRunId: dispatch.agent_run_id, lifecycle };
   }
 
-  async function dispatchReady(companyId, engine, runId, config) {
+  async function dispatchReady(companyId, engine, runId, config, reportErrors = false) {
     const actions = [];
+    function failed(error, currentId, nodeId = null, phase = null) {
+      if (!reportErrors) throw error;
+      const failure = { status: 'dispatch_error', runId: currentId, nodeId, phase, reason: errorMessage(error) };
+      host.logger?.warn?.('Graph dispatch deferred', failure);
+      actions.push(failure);
+    }
     const systemActor = () => {
       if (!host.manifest?.id) throw new Error('Trusted plugin identity required for system dispatch');
       return { id: host.manifest.id, kind: 'system', roles: [], executionId: null };
@@ -709,80 +744,94 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
       let changed = false;
       const workflowNodeIds = new Set([...workflowItems.map((item) => item.nodeId), ...linked.map((node) => node.id)]);
       for (const nodeId of workflowNodeIds) {
-        const before = await engine.getRun(currentId);
-        if (!before || before.status !== 'running' || !await eligibleLineage(before)) break;
-        const state = before.nodeStates?.[nodeId];
-        if (!['pending', 'waiting_child'].includes(state?.status)) continue;
-        const node = before.graph.nodes.find((entry) => entry.id === nodeId);
-        const lifecycle = await assessDispatchLifecycle({ host, companyId, run: before, node,
-          attempt: state.status === 'pending' ? state.attempts.length + 1 : state.attempts.length, phase: 'work' });
-        if (lifecycle.admission === 'blocked') { actions.push({ nodeId, phase: 'work', status: 'blocked', reason: lifecycle.reason, lifecycle }); continue; }
-        const { admitted, ...refusal } = await admission.workspace(nodeId, state.status === 'pending' ? state.attempts.length + 1 : state.attempts.length, 'work');
-        if (!admitted) { actions.push({ nodeId, phase: 'work', ...refusal }); continue; }
-        const child = await engine.startChildWorkflow({ runId: currentId, nodeId, actor: systemActor() });
-        if (!child || child.parentWorkflow?.runId !== currentId ||
-            child.parentWorkflow?.nodeId !== nodeId ||
-            child.parentWorkflow?.attempt !== (state.status === 'pending' ? state.attempts.length + 1 : state.attempts.length)) {
-          throw new Error('Linked workflow child does not match current parent attempt');
-        }
-        actions.push({ runId: currentId, nodeId, childRunId: child.id, status: 'workflow_child' });
-        await dispatchRun(child.id);
-        const latest = await engine.getRun(currentId);
-        if (!latest || latest.status !== 'running' || latest.nodeStates?.[nodeId]?.childRunId !== child.id ||
-            !await eligibleLineage(latest)) continue;
-        const reconciled = await engine.reconcileChildWorkflow({ runId: currentId, nodeId, actor: systemActor() });
-        if (reconciled?.nodeStates?.[nodeId]?.status !== 'waiting_child' &&
-            (reconciled?.nodeStates?.[nodeId]?.status !== state.status || reconciled?.status !== before.status)) changed = true;
+        try {
+          const before = await engine.getRun(currentId);
+          if (!before || before.status !== 'running' || !await eligibleLineage(before)) break;
+          const state = before.nodeStates?.[nodeId];
+          if (!['pending', 'waiting_child'].includes(state?.status)) continue;
+          const node = before.graph.nodes.find((entry) => entry.id === nodeId);
+          const lifecycle = await assessDispatchLifecycle({ host, companyId, run: before, node,
+            attempt: state.status === 'pending' ? state.attempts.length + 1 : state.attempts.length, phase: 'work' });
+          if (lifecycle.admission === 'blocked') { actions.push({ nodeId, phase: 'work', status: 'blocked', reason: lifecycle.reason, lifecycle }); continue; }
+          const { admitted, ...refusal } = await admission.workspace(nodeId, state.status === 'pending' ? state.attempts.length + 1 : state.attempts.length, 'work');
+          if (!admitted) { actions.push({ nodeId, phase: 'work', ...refusal }); continue; }
+          const child = await engine.startChildWorkflow({ runId: currentId, nodeId, actor: systemActor() });
+          if (!child || child.parentWorkflow?.runId !== currentId ||
+              child.parentWorkflow?.nodeId !== nodeId ||
+              child.parentWorkflow?.attempt !== (state.status === 'pending' ? state.attempts.length + 1 : state.attempts.length)) {
+            throw new Error('Linked workflow child does not match current parent attempt');
+          }
+          actions.push({ runId: currentId, nodeId, childRunId: child.id, status: 'workflow_child' });
+          await dispatchRun(child.id);
+          const latest = await engine.getRun(currentId);
+          if (!latest || latest.status !== 'running' || latest.nodeStates?.[nodeId]?.childRunId !== child.id ||
+              !await eligibleLineage(latest)) continue;
+          const reconciled = await engine.reconcileChildWorkflow({ runId: currentId, nodeId, actor: systemActor() });
+          if (reconciled?.nodeStates?.[nodeId]?.status !== 'waiting_child' &&
+              (reconciled?.nodeStates?.[nodeId]?.status !== state.status || reconciled?.status !== before.status)) changed = true;
+        } catch (error) { failed(error, currentId, nodeId, 'work'); }
       }
       if (changed) continue;
       const automatic = work.filter((item) => item.kind === 'automatic' && !workflowNodeIds.has(item.nodeId));
       if (automatic.length) {
         let submitted = false;
         for (const item of automatic) {
-          const node = run.graph.nodes.find((entry) => entry.id === item.nodeId);
-          const attempt = run.nodeStates[item.nodeId].attempts.length + 1;
-          const lifecycle = await assessDispatchLifecycle({ host, companyId, run, node, attempt, phase: 'work' });
-          if (lifecycle.admission === 'blocked') { actions.push({ nodeId: item.nodeId, phase: 'work', status: 'blocked', reason: lifecycle.reason, lifecycle }); continue; }
-          await engine.submitNode({ runId: currentId, nodeId: item.nodeId, actor: systemActor(),
-            output: { automatedTransition: true }, idempotencyKey: `automatic:${currentId}:${item.nodeId}:${attempt}` });
-          submitted = true;
+          try {
+            const node = run.graph.nodes.find((entry) => entry.id === item.nodeId);
+            const attempt = run.nodeStates[item.nodeId].attempts.length + 1;
+            const lifecycle = await assessDispatchLifecycle({ host, companyId, run, node, attempt, phase: 'work' });
+            if (lifecycle.admission === 'blocked') { actions.push({ nodeId: item.nodeId, phase: 'work', status: 'blocked', reason: lifecycle.reason, lifecycle }); continue; }
+            await engine.submitNode({ runId: currentId, nodeId: item.nodeId, actor: systemActor(),
+              output: { automatedTransition: true }, idempotencyKey: `automatic:${currentId}:${item.nodeId}:${attempt}` });
+            submitted = true;
+          } catch (error) { failed(error, currentId, item.nodeId, item.phase); }
         }
         if (submitted) continue;
       }
       for (const item of work) {
-        if (workflowNodeIds.has(item.nodeId) || item.kind === 'automatic') continue;
-        if (item.kind === 'human') {
-          const node = run.graph.nodes.find(entry => entry.id === item.nodeId);
-          const confirmation = await confirmGate?.({ companyId, engine, run, node, config });
-          actions.push({ nodeId: item.nodeId, phase: item.phase, status: 'waiting_human', ...confirmation });
-          if (confirmation?.consumed) { changed = true; break; }
-        }
-        else if (item.kind === 'blocked') actions.push({ nodeId: item.nodeId, phase: item.phase, status: 'blocked', reason: item.reason });
-        else if (item.role) {
-          const node = run.graph.nodes.find((entry) => entry.id === item.nodeId);
-          const dispatched = await dispatchNode(companyId, engine, run, node, config, item.phase, admission,
-            currentAttemptEligible);
-          actions.push(dispatched);
-        } else actions.push({ nodeId: item.nodeId, phase: item.phase, status: 'unbound' });
+        try {
+          if (workflowNodeIds.has(item.nodeId) || item.kind === 'automatic') continue;
+          if (item.kind === 'human') {
+            const node = run.graph.nodes.find(entry => entry.id === item.nodeId);
+            const confirmation = await confirmGate?.({ companyId, engine, run, node, config });
+            actions.push({ nodeId: item.nodeId, phase: item.phase, status: 'waiting_human', ...confirmation });
+            if (confirmation?.consumed) { changed = true; break; }
+          }
+          else if (item.kind === 'blocked') actions.push({ nodeId: item.nodeId, phase: item.phase, status: 'blocked', reason: item.reason });
+          else if (item.role) {
+            const node = run.graph.nodes.find((entry) => entry.id === item.nodeId);
+            const dispatched = await dispatchNode(companyId, engine, run, node, config, item.phase, admission,
+              currentAttemptEligible);
+            actions.push(dispatched);
+          } else actions.push({ nodeId: item.nodeId, phase: item.phase, status: 'unbound' });
+        } catch (error) { failed(error, currentId, item.nodeId, item.phase); }
       }
       if (!changed) break;
     }
-      } finally { active.delete(currentId); }
+      } catch (error) { failed(error, currentId); }
+      finally { active.delete(currentId); }
     }
-    await dispatchRun(runId);
-    let child = await engine.getRun(runId);
-    const ancestors = new Set([runId]);
-    while (child?.parentWorkflow && !ancestors.has(child.parentWorkflow.runId)) {
-      const { runId: parentId, nodeId } = child.parentWorkflow;
-      ancestors.add(parentId);
-      const parent = await engine.getRun(parentId);
-      if (!parent || parent.status !== 'running' || parent.nodeStates?.[nodeId]?.childRunId !== child.id ||
-          !await eligibleLineage(child)) break;
-      await engine.reconcileChildWorkflow({ runId: parentId, nodeId, actor: systemActor() });
-      await dispatchRun(parentId);
-      child = await engine.getRun(parentId);
-    }
+    try {
+      await dispatchRun(runId);
+      let child = await engine.getRun(runId);
+      const ancestors = new Set([runId]);
+      while (child?.parentWorkflow && !ancestors.has(child.parentWorkflow.runId)) {
+        const { runId: parentId, nodeId } = child.parentWorkflow;
+        ancestors.add(parentId);
+        const parent = await engine.getRun(parentId);
+        if (!parent || parent.status !== 'running' || parent.nodeStates?.[nodeId]?.childRunId !== child.id ||
+            !await eligibleLineage(child)) break;
+        await engine.reconcileChildWorkflow({ runId: parentId, nodeId, actor: systemActor() });
+        await dispatchRun(parentId);
+        child = await engine.getRun(parentId);
+      }
+    } catch (error) { failed(error, runId); }
     return actions;
+  }
+
+  // A follow-up failure must not obscure an operation which Core already committed.
+  async function dispatchAfterCommit(companyId, engine, runId, config) {
+    return dispatchReady(companyId, engine, runId, config, true);
   }
 
   // The caller must compensate its retirements if Core does not advance.
@@ -988,11 +1037,12 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
       const attempt = (nodeState.attempts?.length ?? 0) + (nodeState.status === 'pending' ? 1 : 0);
       return [Promise.resolve(persistence.get(companyId, run.id, node.id, attempt, phase)).then(async (row) => {
         if (!row) return null;
-        let assignment, receiptStatus;
+        let assignment, receiptStatus, executionFinished;
         if (includeReceipts) {
           const { operationId, assignmentOperationId } = assignedIssueAttempt(companyId, run, node.id, attempt, phase);
           if (row.issue_id) {
             assignment = await persistence.getAssignment?.(companyId, assignmentOperationId);
+            if (row.agent_run_id) executionFinished = await persistence.executionFinished?.(companyId, row.agent_id, row.agent_run_id);
             if (assignment?.outcome === 'unknown') receiptStatus = 'assignment_pending';
           } else if ((await persistence.getEffect?.(companyId, operationId))?.outcome === 'unknown') {
             receiptStatus = 'effect_unknown';
@@ -1000,7 +1050,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
         }
         return { runId: run.id, nodeId: node.id, phase, attempt, issueId: row.issue_id,
           agentId: row.agent_id, agentRunId: row.agent_run_id, state: row.state,
-          normalizedState: normalizeDispatchState(row, { assignment }),
+          normalizedState: normalizeDispatchState(row, { assignment, executionFinished }),
           ...(receiptStatus && { receiptStatus }),
           workspaceAdmission: node.workspace?.writeAccess === 'exclusive' || run.pack?.workspace?.writeAccess === 'exclusive'
             ? 'exclusive_required' : 'legacy_unmanaged' };
@@ -1009,7 +1059,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
   }
   const dispatchAdmission = createDispatchAdmission(persistence, currentDispatches);
 
-  return { dispatchReady, assertAgentCallback, currentDispatches, assertRetrySafe, rollbackRetryEffects, retryNode };
+  return { dispatchReady, dispatchAfterCommit, assertAgentCallback, currentDispatches, assertRetrySafe, rollbackRetryEffects, retryNode };
 }
 
 export function bounded(value, depth = 0) {

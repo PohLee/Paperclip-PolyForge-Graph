@@ -25,6 +25,7 @@ export function createWorkflowRuntime({ engine, dispatch } = {}) {
         descendant = parent;
       }
     }
+    if (run.workflowRetiredAt) return 'blocked';
     if (run.status === 'completed') return 'completed';
     if (run.status === 'stopped' || run.status === 'failed') return run.status;
     if (run.status === 'rework_required') return 'rework_required';

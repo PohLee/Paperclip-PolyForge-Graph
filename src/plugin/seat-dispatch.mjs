@@ -11,7 +11,7 @@ export function createSeatDispatch(host, rules) {
     if (!node.seat && !standalone) return null;
     const configuredGroup = project?.seatGroups?.[run.graph.id]?.find(item => Object.hasOwn(item, node.id));
     const councilMembers = run.packId === 'adlc' && run.graph.id === 'requirements-baseline' &&
-      run.graph.version === '0.1.4' && node.produces?.includes('product_council_opinion')
+      node.produces?.includes('product_council_opinion')
       ? Object.fromEntries(run.graph.nodes.filter(member => member.produces?.includes('product_council_opinion')).map(member => [member.id, true]))
       : undefined;
     const group = standalone ? { [node.id]: true } : councilMembers ?? configuredGroup;

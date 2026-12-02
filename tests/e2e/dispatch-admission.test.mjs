@@ -67,17 +67,17 @@ test('simultaneous sibling Graph Runs cannot admit more assignments than the pin
 test('PostgreSQL dispatch slots enforce simultaneous claims and release completed attempts',
   { skip: !postgresShadowAvailable && 'Set POLYFORGE_RUN_POSTGRES_TESTS=1 to run against PostgreSQL' },
   async (t) => {
-    const { db, sql, namespace, companyId } = await createPostgresShadowDatabase(t);
-    const migration = await import('node:fs/promises').then(({ readFile }) => readFile(new URL('../../migrations/011_dispatch_slots.sql', import.meta.url), 'utf8'));
-    await sql.unsafe(migration.replaceAll('plugin_polyforge_graph_ff7d84e8bb', namespace)
-      .replaceAll('REFERENCES public.companies(id)', `REFERENCES ${namespace}.companies(id)`));
+    const { db, sql, namespace, companyId } = await createPostgresShadowDatabase(t, { full: true });
+    await sql.unsafe(`INSERT INTO ${namespace}.graph_state (company_id, revision, document) VALUES ($1,2,'{}')`, [companyId]);
     const deliveryKey = `${companyId}:project:delivery`;
     const attempts = Array.from({ length: 8 }, (_, index) => JSON.stringify([randomUUID(), `node-${index}`, 1, 'work']));
     const results = await Promise.all(attempts.map((attemptKey) => reserveDispatchSlot(db,
       { companyId, deliveryKey, attemptKey, limit: 3 })));
     assert.equal(results.filter(Boolean).length, 3);
-    const held = await reconcileDispatchSlots(db, companyId, deliveryKey, attempts.filter((_, index) => results[index]));
+    // A worker that read revision 1 cannot retire reservations for revision 2.
+    assert.equal((await reconcileDispatchSlots(db, companyId, deliveryKey, [], 1)).length, 3);
+    const held = await reconcileDispatchSlots(db, companyId, deliveryKey, attempts.filter((_, index) => results[index]), 2);
     assert.equal(held.length, 3);
-    await reconcileDispatchSlots(db, companyId, deliveryKey, held.slice(1));
+    await reconcileDispatchSlots(db, companyId, deliveryKey, held.slice(1), 2);
     assert.equal(await reserveDispatchSlot(db, { companyId, deliveryKey, attemptKey: attempts[7], limit: 3 }), true);
   });

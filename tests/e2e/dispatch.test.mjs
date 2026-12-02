@@ -191,6 +191,7 @@ function workerDatabase(f, { effects, persistence }, { onEffectDelete } = {}) {
       return [];
     },
     async execute(sql, args = []) {
+      if (sql.startsWith('DELETE FROM plugin_test.graph_dispatch_slot')) return { rowCount: 0 };
       if (sql.includes('graph_state')) {
         try { await f.engine.store.write(JSON.parse(args[2]), args[3] ?? 0); return { rowCount: 1 }; }
         catch (error) { if (error instanceof RevisionConflict) return { rowCount: 0 }; throw error; }
@@ -915,6 +916,24 @@ test('the creation ledger rejects a reused operation ID with a different intende
   assert.equal(recorded.request.intendedAssigneeAgentId, 'agent');
 });
 
+test('changed product memory preserves an unknown issue-create receipt without another send', async t => {
+  let stored;
+  const db = { namespace: 'plugin_test', execute: async (_sql, params) => {
+    if (stored) return { rowCount: 0 };
+    stored = { outcome: 'unknown', request: JSON.parse(params[2]) };
+    return { rowCount: 1 };
+  }, query: async () => [stored] };
+  const f = await fixture({ reclaim: true, input: { feature: 'billing' },
+    create: async () => { throw new Error('Lost response'); }, persistence: { beginEffect: (...args) => beginEffect(db, ...args) } });
+  const sender = t.mock.method(f.host.issues, 'create');
+  const dispatch = () => f.dispatch.dispatchReady('company', f.engine, f.run.id, { roleBindings: { 'pack:maker': 'agent' } });
+  assert.equal((await dispatch())[0].status, 'effect_unknown');
+  await f.engine.recordProductDecision({ feature: 'billing', outcome: 'Keep billing monthly', reason: 'Owner decision',
+    actor: { id: 'owner', kind: 'human', roles: ['human-owner'] } });
+  assert.equal((await dispatch())[0].status, 'effect_unknown');
+  assert.equal(sender.mock.callCount(), 1);
+});
+
 test('historical unresolved issue creates remain fenced across instruction upgrades', async (t) => {
   // Captured from the pre-upgrade and initial Runner dispatchers. Only the generated run ID varies.
   const receipts = JSON.parse(await readFile(new URL('./fixtures/issue-create-receipts.json', import.meta.url), 'utf8'));
@@ -1408,6 +1427,7 @@ test('a malformed or contradictory create receipt cannot confirm the send or tri
 
 test('dispatch status requires confirmed assignment for dispatched and checkout proof for started', () => {
   assert.equal(normalizeDispatchState(null), 'requested');
+  assert.equal(normalizeDispatchState({ agent_run_id: 'r', checkout_verified_at: 'now' }, { executionFinished: true }), 'stalled');
   assert.equal(normalizeDispatchState({ state: 'claimed' }), 'admitted');
   const issued = { state: 'issued', issue_id: 'i' };
   assert.equal(normalizeDispatchState(issued), 'admitted');
@@ -2042,7 +2062,7 @@ test('an upstream retry fences descendant assignments and releases surviving pen
   finally { release(); await pending; }
   assert.equal((await f.dispatch.retryNode('company', f.engine, input)).nextAttempt, 2);
   assert.deepEqual(assignment.assignments.get(`issue-assign:${f.run.id}:next:1:work`).retirement_owners, []);
-  // A fresh pending descendant without a dispatch record also survives the retry.
+  // The new downstream attempt can be assigned after its upstream input is ready.
   await f.engine.submitNode({ runId: f.run.id, nodeId: 'make', actor, output: {} });
   assert.equal((await f.dispatch.dispatchReady('company', f.engine, f.run.id, config))[0].status, 'issued');
 });
@@ -2063,7 +2083,7 @@ test('only documented pre-execution host denials settle a failed assignment for 
 });
 
 
-test('a surviving descendant rechecks readiness after its assignment claim and can reopen a provably unsent generation', async (t) => {
+test('an invalidated descendant drops its stale assignment and obtains a new attempt', async (t) => {
   const assignment = assignmentPersistence();
   const f = await fixture({ noCallback: true, persistence: assignment.persistence, graph: {
     nodes: [{ id: 'make', type: 'task', role: 'maker' }, { id: 'next', type: 'task', role: 'maker' }],
@@ -2091,7 +2111,8 @@ test('a surviving descendant rechecks readiness after its assignment claim and c
   await f.engine.submitNode({ runId: f.run.id, nodeId: 'make', actor, output: {} });
   assert.equal((await f.dispatch.dispatchReady('company', f.engine, f.run.id, config))[0].status, 'issued');
   assert.equal(sender.mock.callCount(), 1);
-  assert.equal(assignment.assignments.get(`issue-assign:${f.run.id}:next:1:work`).generation, 2);
+  assert.equal(assignment.assignments.get(`issue-assign:${f.run.id}:next:1:work`).outcome, 'confirmed_failure');
+  assert.equal(assignment.assignments.get(`issue-assign:${f.run.id}:next:2:work`).outcome, 'confirmed_success');
 });
 
 test('upstream retry protects an in-flight linked-child assignment and rejects abandoned lineage', async (t) => {
@@ -2252,3 +2273,30 @@ test('PostgreSQL assignment bridge blocks retry during host update and releases 
     assert.deepEqual((await assignmentLedger.getAssignment(db, companyId, id)).retirement_owners, []);
     assert.equal((await f.dispatch.retryNode('company', f.engine, input)).nextAttempt, 2);
   });
+
+test('a verified callback remains bound to its attempt through a concurrent owner retry', async () => {
+  const f = await fixture();
+  const config = { roleBindings: { 'pack:maker': 'agent' } };
+  await f.dispatch.dispatchReady('company', f.engine, f.run.id, config);
+  const expectedDispatch = await f.callbackPromise;
+  assert.equal(expectedDispatch.attempt, 1);
+  await f.engine.retryNode({ runId: f.run.id, nodeId: 'make',
+    actor: { id: 'owner', kind: 'human', roles: ['human-owner'] }, reason: 'Replace assignment' });
+  await assert.rejects(f.engine.submitNode({ runId: f.run.id, nodeId: 'make', expectedDispatch,
+    actor: { id: 'agent', kind: 'agent', roles: ['maker'], executionId: 'checked-out-run' },
+    output: { result: 1 }, idempotencyKey: 'late' }), /Stale Graph attempt/);
+  assert.equal((await f.engine.getRun(f.run.id)).nodeStates.make.status, 'pending');
+});
+
+test('a follow-up dispatch error leaves the committed result available and dispatches a ready sibling', async t => {
+  const f = await fixture({ noCallback: true, graph: {
+    nodes: ['make', 'first', 'second'].map(id => ({ id, type: 'task', role: 'maker' })),
+    edges: [{ from: 'make', to: 'first' }, { from: 'make', to: 'second' }],
+  } });
+  const actor = { id: 'maker', kind: 'agent', roles: ['maker'], executionId: 'producer' };
+  await f.engine.submitNode({ runId: f.run.id, nodeId: 'make', actor, output: { version: 'v1' } });
+  t.mock.method(f.host.agents, 'get', async () => { throw new Error('Temporary host error'); }, { times: 1 });
+  const actions = await f.dispatch.dispatchAfterCommit('company', f.engine, f.run.id, { roleBindings: { 'pack:maker': 'agent' } });
+  assert.deepEqual(actions.map(({ nodeId, status }) => [nodeId, status]), [['first', 'dispatch_error'], ['second', 'issued']]);
+  assert.equal((await f.engine.getRun(f.run.id)).nodeStates.make.output.version, 'v1');
+});

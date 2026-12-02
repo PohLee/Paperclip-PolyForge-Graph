@@ -40,3 +40,28 @@ test('publication and emergency freeze hold pinned runs until the owner unfreeze
   assert.equal((await engine.getRun('work')).status, 'running');
   await engine.assertCurrentContractPins('work');
 });
+
+test('shared commits preserve unrelated pins and ambiguous cross-ID predecessors', async () => {
+  const store = new MemoryStore(), engine = new GraphEngine({ store });
+  const graph = { start: 'task', nodes: [{ id: 'task', type: 'task' }], edges: [] };
+  const shared = 'a'.repeat(40), next = 'b'.repeat(40), other = 'c'.repeat(40);
+  const pin = (contractId, commit) => ({ contractId, commit, section: 'product' });
+  const work = id => ({ id, status: 'running', input: { projectId: 'project' }, graph, pack: {}, conflicts: [],
+    nodeStates: { task: { status: 'pending', attempts: [] } }, contract_pins: [pin(id, shared)] });
+  await store.write({ revision: 1, packs: {}, audit: [], decisions: [], idempotency: {},
+    runs: { A: work('A'), B: work('B'), publisher: { id: 'publisher', status: 'completed', input: { projectId: 'project' } } } }, 0);
+  let pullNumber = 0;
+  const publish = (contractId, mergeCommitSha, supersedes = null) => engine.recordContractMerge('publisher', {
+    repository: 'org/repo', section: 'product', contractId, mergeCommitSha, supersedes, pullNumber: ++pullNumber });
+  await publish('A', shared); await publish('B', shared);
+  await publish('C', other, shared);
+  await engine.assertCurrentContractPins('A'); await engine.assertCurrentContractPins('B');
+  await publish('B', next, shared);
+  assert.equal((await engine.getRun('A')).status, 'running');
+  await engine.assertCurrentContractPins('A');
+  assert.equal((await engine.getRun('B')).status, 'paused');
+  await assert.rejects(engine.assertCurrentContractPins('B'), /Stale/);
+  await assert.rejects(engine.updateContractPins({ runId: 'B', pins: [pin('C', other)], reason: 'Inspect replacement',
+    expectedRunDigest: runValidationDigest(await engine.getRun('B')), idempotencyKey: 'ambiguous',
+    actor: { kind: 'system', id: 'host', roles: [] } }), /identities must be preserved/);
+});

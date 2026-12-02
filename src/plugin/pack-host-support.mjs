@@ -224,7 +224,9 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
         // Adapters compute their own validation digest. Preserve the owner's displayed
         // snapshot through that boundary; Core performs the final atomic check.
         if (['decideNode', 'resolveHumanGate'].includes(methodName) && property === methodName)
-          return checked => target[property]({ ...checked, expectedRunDigest });
+          return checked => target[property]({ ...checked, expectedRunDigest, expectedDispatch: args.expectedDispatch });
+        if (args.expectedDispatch && property === methodName)
+          return checked => target[property]({ ...checked, expectedDispatch: args.expectedDispatch });
         const value = target[property];
         return typeof value === 'function' ? value.bind(target) : value;
       } });

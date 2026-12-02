@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { GraphEngine, MemoryStore } from '../../src/core/index.mjs';
 import { createImplementationGitHubAdapter } from '../../src/host/implementation-github.mjs';
 import { approvalBody, approvalTime, authoredProposal, publicationGitHub, repositoryId, root, sha256 } from '../helpers/g2-publication-fixture.mjs';
-import { mergeImplementation } from '../../src/host/implementation-merge.mjs';
+import { assertFreshImplementationEvidence, mergeImplementation } from '../../src/host/implementation-merge.mjs';
 
 function fixture() {
   const baseSha = 'a'.repeat(40), headSha = 'b'.repeat(40), mergeCommitSha = 'c'.repeat(40);
@@ -165,6 +165,23 @@ test('G5 requires pins, fresh evidence after a pin update, and the full verifica
   const manifest = JSON.parse(f.args.manifest.bytes);
   f.args.manifest.bytes = JSON.stringify({ ...manifest, expectedScenarios: [] });
   await assert.rejects(mergeImplementation(f.args), /pinned product scenario/);
+});
+
+test('later verification patches require fresh independent evidence after repinning the same head', () => {
+  const { run, decision, args } = fixture();
+  const before = '2026-11-26T00:00:00Z', after = '2026-11-26T02:00:00Z';
+  run.graph.id = 'verification'; run.graph.version = '0.1.12';
+  run.contractPinsUpdatedAt = '2026-11-26T01:00:00Z'; decision.at = after;
+  const completed = at => ({ status: 'completed', attempts: [{ at }] });
+  run.nodeStates.prepare.attempts = [{ at: after, artifacts: [{ id: 'qa', version: 'rev', kind: 'verification_manifest' }] }];
+  run.nodeStates['review-head'] = completed(after);
+  for (const stale of ['security-review', 'modernize']) {
+    run.nodeStates['security-review'] = completed(after); run.nodeStates.modernize = completed(after);
+    run.nodeStates[stale] = completed(before);
+    assert.throws(() => assertFreshImplementationEvidence(run, decision, args.manifest), /evidence predates/);
+  }
+  run.nodeStates.modernize = completed(after);
+  assert.doesNotThrow(() => assertFreshImplementationEvidence(run, decision, args.manifest));
 });
 
 test('G5 rejects superseded candidates even when cited in approval evidence', async () => {

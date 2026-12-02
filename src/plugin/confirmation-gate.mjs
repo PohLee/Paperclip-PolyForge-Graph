@@ -5,7 +5,7 @@ import { decisionOutcomes, runValidationDigest } from '../core/index.mjs';
 export async function confirmationGateConfig(host, companyId, run, node) {
   if (node?.type !== 'decision') return null;
   const type = node.decisionType ?? node.id;
-  const g2 = run.graph.id === 'requirements-baseline' && ['0.1.2', '0.1.3', '0.1.4'].includes(run.graph.version) && node.id === 'requirements-gate';
+  const g2 = run.graph.id === 'requirements-baseline' && node.candidateKinds?.includes('approval_manifest') && node.id === 'requirements-gate';
   const operator = await host.config?.get(companyId);
   const project = operator?.adlcProjects?.[run.input.projectId];
   const configured = project?.confirmationGates?.[type];

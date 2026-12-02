@@ -56,6 +56,8 @@ const fixturePack = (id, marker) => ({ id, version: '1.0.0', graphs: [],
 async function fixture(root, marker, mergeProducers = []) {
   const adlc = fixturePack('adlc', marker), creative = fixturePack('creative-team', marker);
   await write(join(root, 'packs/adlc/marker.txt'), marker);
+  await write(join(root, 'packs/adlc/runtime/technical-workflow.mjs'), `export const checkModernizeBasis = () => '${marker}', checkCompatibilityProof = () => '${marker}';`);
+  await write(join(root, 'packs/adlc/product-method-contracts.mjs'), `export const marker = '${marker}';`);
   await write(join(root, 'packs/adlc/index.mjs'), `import { readFileSync } from 'node:fs';
     const marker = readFileSync(new URL('./marker.txt', import.meta.url), 'utf8');
     export const pack = ${JSON.stringify(adlc)};
@@ -92,8 +94,11 @@ test('selected Pack root supplies manifest, snapshot, digests and executable ada
   await build({ entryPoints: ['src/plugin/worker.mjs'], outfile: join(out, 'dist/worker.js'), bundle: true, packages: 'bundle', platform: 'node', format: 'esm', logLevel: 'silent',
     plugins: [compiledTrustedPackImportPlugin('./trusted-pack-adapters.mjs')], define: snapshotDefine });
   const manifest = (await import(pathToFileURL(join(out, 'dist/manifest.js')).href)).default;
-  const { trustedPackAdapters: adapters, mergeProducers } = await import(pathToFileURL(join(out, 'dist/trusted-pack-adapters.mjs')).href);
+  const { trustedPackAdapters: adapters, mergeProducers, modelSeatRules, checkModernizeBasis, checkCompatibilityProof } = await import(pathToFileURL(join(out, 'dist/trusted-pack-adapters.mjs')).href);
   assert.deepEqual(mergeProducers, fixtureBProducers);
+  assert.equal(checkModernizeBasis(), 'from-B');
+  assert.equal(checkCompatibilityProof(), 'from-B');
+  assert.equal(modelSeatRules.marker, 'from-B');
   assert.equal(manifest.agents.find(x => x.agentKey === 'adlc:maker').displayName, 'adlc · from-B');
   assert.equal(manifest.skills.find(x => x.skillKey === 'adlc:skill').markdown, 'from-B');
   assert.equal(adapters[0].createHostApi(), 'from-B');
@@ -142,7 +147,7 @@ test('snapshot rejects corruption, digest mismatch and duplicate releases', () =
   assert.throws(() => readPackSnapshot({ schemaVersion: 2, packs: [row] }), /Invalid/);
 });
 
-test('v4 binds catalog and workflow wrapper bytes and rejects legacy metadata', async t => {
+test('v5 binds catalog, workflow and contract host bundles and rejects legacy metadata', async t => {
   const root = await temp(t);
   for (const file of ARTIFACT_FILES) await write(join(root, file), file === 'package.json' ? '{"version":"0.8.7"}' : 'fixture');
   await write(join(root, 'migrations/001.sql'), 'select 1;');
@@ -156,12 +161,19 @@ test('v4 binds catalog and workflow wrapper bytes and rejects legacy metadata', 
   const v2 = { ...artifact, format: 'polyforge-runtime-artifact-v2', files: { ...artifact.files } };
   delete v2.files['dist/packs-catalog.json'];
   delete v2.files['dist/host/workflow-tools.js'];
+  delete v2.files['dist/host/contract-publication.js'];
+  delete v2.files['dist/host/contract-merge.js'];
   await write(join(root, 'dist/runtime-artifact.json'), JSON.stringify(v2));
   await oldVerifier.verifyRuntimeArtifact(root);
   await assert.rejects(verifyRuntimeArtifact(root), /Invalid candidate runtime artifact/);
   await write(join(root, 'dist/runtime-artifact.json'), JSON.stringify({ ...artifact, format: 'polyforge-runtime-artifact-v3' }));
   await assert.rejects(verifyRuntimeArtifact(root), /Invalid candidate runtime artifact/);
   await write(join(root, 'dist/runtime-artifact.json'), JSON.stringify(artifact));
+  for (const name of ['contract-publication', 'contract-merge']) {
+    await write(join(root, 'dist/host', name + '.js'), 'different');
+    await assert.rejects(verifyRuntimeArtifact(root), /byte mismatch/);
+    await write(join(root, 'dist/host', name + '.js'), 'fixture');
+  }
   await write(join(root, 'dist/host/workflow-tools.js'), 'tampered');
   await assert.rejects(verifyRuntimeArtifact(root), /byte mismatch/);
   await write(join(root, 'dist/host/workflow-tools.js'), 'fixture');

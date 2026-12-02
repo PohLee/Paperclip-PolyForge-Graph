@@ -264,3 +264,26 @@ test('example requires the intrinsic composition capability from a compatible Co
   const oldRuntime = { ...CORE_RUNTIME, capabilities: oldCapabilities };
   assert.match(compatibilityIssues(compositionPack, null, { runtime: oldRuntime }).join(' '), /workflow-composition/);
 });
+
+test('pausing a parent suspends child time and replacing a child releases its delivery reservation', async () => {
+  let at = Date.parse('2026-11-01T12:00:00Z');
+  const engine = new GraphEngine({ now: () => new Date(at).toISOString() });
+  await engine.registerPack(pack());
+  const root = await start(engine);
+  const call = () => engine.startChildWorkflow({ runId: root.id, nodeId: 'call', actor: system });
+  let nested = await call();
+  at += 60_000;
+  await engine.pauseRun({ runId: root.id, actor: owner, reason: 'Wait for owner' });
+  at += 31 * 60_000;
+  assert.equal((await engine.getDeliveryStatus(nested.id)).activeMinutes, 1);
+  assert.equal((await engine.getRun(nested.id)).status, 'running');
+  await engine.resumeRun({ runId: root.id, actor: owner, reason: 'Continue' });
+  for (let i = 0; i < 3; i++) {
+    await engine.invalidateEvidence({ runId: root.id, nodeId: 'call', actor: owner, reason: 'Replace child input' });
+    assert.equal((await engine.getRun(nested.id)).status, 'stopped');
+    nested = await call();
+  }
+  const delivery = await engine.getDeliveryStatus(nested.id);
+  assert.equal(delivery.status, 'active');
+  assert.equal(delivery.noProgressRuns, 0);
+});

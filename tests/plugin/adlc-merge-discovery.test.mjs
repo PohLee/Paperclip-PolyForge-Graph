@@ -215,7 +215,8 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
       run.nodeStates['review-head'] = completed(namespace, { pr_reviews: { id: 'reviews', version: '1', headSha: pr.headSha,
         reviews: Object.fromEntries(['security-review', 'interrogate', 'deep-review', 'edge-cases'].map(name => [name, review])) } });
     }
-    Object.assign(input, { contract_pins: pins, pr_head: pr, verification_scope: { id: 'scope', version: '1' } });
+    Object.assign(input, { contract_pins: pins, pr_head: pr, verification_scope: { id: 'scope', version: '1',
+      expectedScenarios: candidate.expectedScenarios, dimensions: candidate.dimensions } });
     run.nodeStates['modernize-route'].outcome = 'MODERNIZE';
     run.nodeStates['review-route'].outcome = 'pass';
     run.nodeStates['acceptance-gate'].outcome = 'accept';
@@ -415,6 +416,7 @@ test('worker discovers the four governed producers through migrated PostgreSQL',
       }
       if (id === 'untrusted-pack') run.pack.release.digest = 'sha256:' + '0'.repeat(64);
       if (id === 'no-wrapper-output') delete producer.attempts.at(-1).output[f.namespace];
+      producer.output = structuredClone(producer.attempts.at(-1).output);
       snapshot.runs[id] = run;
       snapshot.decisions.push(decision);
     }
@@ -432,8 +434,10 @@ test('worker discovers the four governed producers through migrated PostgreSQL',
     }
   }
   const alterOutput = (snapshot, f, nodeId, kind, edit) => {
-    const attempt = snapshot.runs[f.run.id].nodeStates[nodeId].attempts.at(-1);
+    const state = snapshot.runs[f.run.id].nodeStates[nodeId];
+    const attempt = state.attempts.at(-1);
     edit(attempt.output[f.namespace][kind]);
+    state.output = structuredClone(attempt.output);
   };
   await editSnapshot(g2.store, snapshot => {
     alterOutput(snapshot, g2, g2.row.nodeId, g2.row.kind, value => { value.pullNumber++; });
@@ -568,6 +572,7 @@ for (const [graphVersion, pinCase, reason] of [
         const payload = attempt.output[f.namespace][row.kind];
         if (pinCase === 'missing') delete payload.contract_pins;
         else payload.contract_pins[0].commit = '3'.repeat(40);
+        snapshot.runs[f.run.id].nodeStates[row.nodeId].output = structuredClone(attempt.output);
       });
     }
     await h.discover();

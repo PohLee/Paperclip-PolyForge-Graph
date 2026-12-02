@@ -1,3 +1,4 @@
+import { verificationPolicy } from '../host/verification-policy.mjs';
 import { githubAppConfigErrors } from './github-app-config.mjs';
 import { projectGitHubAccess } from './project-github.mjs';
 import { createAdlcContractVerify } from './adlc-contract-verify.mjs';
@@ -159,7 +160,7 @@ async function engineFor(companyId) {
 }
 
 async function dispatchOwnerOnce(companyId, engine, runId, config) {
-  return ownerDispatches.run(companyId, runId, () => dispatch.dispatchReady(companyId, engine, runId, config));
+  return ownerDispatches.run(companyId, runId, () => dispatch.dispatchAfterCommit(companyId, engine, runId, config));
 }
 
 async function humanMembership(companyId, userId) {
@@ -209,11 +210,12 @@ async function assertRunIssue(engine, companyId, issueId, runId, actor, nodeId, 
   const run = await engine.getRun(runId);
   if (!run) throw new Error('Graph run not found');
   if (actor.kind === 'agent') {
-    await dispatch.assertAgentCallback({ companyId, issueId, run, actor, nodeId, operation, idempotencyKey });
+    const expectedDispatch = await dispatch.assertAgentCallback({ companyId, issueId, run, actor, nodeId, operation, idempotencyKey });
+    return { run, expectedDispatch };
   } else if (run.input.paperclipIssueId !== issueId) {
     throw new AuthorizationError('Human Graph action must use its root Paperclip issue');
   }
-  return run;
+  return { run };
 }
 
 
@@ -449,7 +451,7 @@ async function command({ companyId, issueId, body, hostActor }) {
       ? { workflowInput: payload.workflowInput } : object(payload.input);
     const parent = input.parentRunId ? await engine.getRun(input.parentRunId) : null;
     const deliveryId = parent?.input?.deliveryId ?? parent?.input?.paperclipIssueId ?? issueId;
-    const usesAutomationCeiling = (pack.id === 'adlc' && graphId === 'verification' && ['0.1.9', '0.1.10', '0.1.11'].includes(graph?.version))
+    const usesAutomationCeiling = (pack.id === 'adlc' && graphId === 'verification' && verificationPolicy(graph).automationCeiling)
       || (pack.id === 'creative-team' && graphId === 'g3-visual-contract' &&
         graph?.nodes.some(node => node.id === 'g3' && node.decisionType === 'g3-visual-auto-approval'));
     if (usesAutomationCeiling && projectId) {
@@ -459,7 +461,7 @@ async function command({ companyId, issueId, body, hostActor }) {
     }
     let actions = [];
     const runtime = createWorkflowRuntime({ engine, dispatch: async (run) => {
-      actions = await dispatch.dispatchReady(companyId, engine, run.id, config);
+      actions = await dispatch.dispatchAfterCommit(companyId, engine, run.id, config);
     } });
     const { run, handle } = await runtime.start({
       packId: pack.id, packVersion: pack.version, graphId, graphVersion, mode,
@@ -472,10 +474,12 @@ async function command({ companyId, issueId, body, hostActor }) {
   const runId = string(payload.runId);
   if (!runId) throw new Error('runId is required');
   const nodeId = string(payload.nodeId);
-  let dispatchRun;
+  let dispatchRun, expectedDispatch;
   if (operation !== 'dispatch') {
-    const run = await assertRunIssue(engine, companyId, issueId, runId, actor, nodeId,
+    const checked = await assertRunIssue(engine, companyId, issueId, runId, actor, nodeId,
       operation, string(payload.idempotencyKey));
+    const { run } = checked;
+    expectedDispatch = checked.expectedDispatch;
     if (actor.kind === 'human' && run.input?.projectId) {
       ({ actor } = await trustedActor(companyId, hostActor, config, run));
     }
@@ -494,7 +498,7 @@ async function command({ companyId, issueId, body, hostActor }) {
       throw new AuthorizationError('This gate requires the Paperclip approval manifest confirmation');
     }
   }
-  const common = { runId, nodeId, actor, idempotencyKey: string(payload.idempotencyKey) };
+  const common = { runId, nodeId, actor, expectedDispatch, idempotencyKey: string(payload.idempotencyKey) };
   let result;
   if (operation === 'submit') result = await engine.submitNode({
     ...common, output: object(payload.output), artifacts: list(payload.artifacts), evidence: list(payload.evidence),
@@ -582,7 +586,7 @@ async function command({ companyId, issueId, body, hostActor }) {
   else if (operation === 'product-decision') result = await engine.recordProductDecision({
     feature: payload.feature, actor, status: payload.status,
     outcome: payload.outcome, reason: payload.reason, evidence: list(payload.evidence),
-    supersedes: payload.supersedes, runId, nodeId, changeScope: list(payload.changeScope),
+    supersedes: payload.supersedes, runId, nodeId, expectedDispatch, changeScope: list(payload.changeScope),
     proposalId: payload.proposalId,
     idempotencyKey: common.idempotencyKey,
   });
@@ -605,15 +609,18 @@ async function command({ companyId, issueId, body, hostActor }) {
   }
   const dispatchId = operation === 'submit' ? result?.standardRoute?.targetRunId ?? runId : runId;
   const actions = operation === 'dispatch' ? await dispatchOwnerOnce(companyId, engine, runId, config)
-    : await dispatch.dispatchReady(companyId, engine, dispatchId, config);
-  const updatedRun = await engine.getRun(runId);
-  const agentDispatch = actor.kind === 'agent' ? await getDispatchForRunIssue(host.db, companyId, issueId, runId) : null;
-  const scopedRun = agentDispatch && isIndependentReview(updatedRun, nodeId, agentDispatch.phase)
-    ? projectReviewRun(updatedRun, nodeId, agentDispatch.phase, {
-      includeSupervisorRequirements: agentDispatch.attempt === updatedRun.nodeStates[nodeId]?.attempts?.length,
-    }) : updatedRun;
-  return { result, run: scopedRun, dispatch: actions,
-    productDecisions, productDecisionError };
+    : await dispatch.dispatchAfterCommit(companyId, engine, dispatchId, config);
+  const response = { result, run: null, dispatch: actions, productDecisions, productDecisionError };
+  try {
+    const updatedRun = await engine.getRun(runId);
+    const agentDispatch = actor.kind === 'agent' ? await getDispatchForRunIssue(host.db, companyId, issueId, runId) : null;
+    if (actor.kind === 'agent' && !agentDispatch) return response;
+    response.run = agentDispatch && isIndependentReview(updatedRun, nodeId, agentDispatch.phase)
+      ? projectReviewRun(updatedRun, nodeId, agentDispatch.phase, {
+        includeSupervisorRequirements: agentDispatch.attempt === updatedRun.nodeStates[nodeId]?.attempts?.length,
+      }) : updatedRun;
+  } catch (error) { response.readbackError = errorMessage(error); }
+  return response;
 }
 
 async function dashboard(companyId, issueId = null, runId = null, hostActor = null) {
@@ -645,7 +652,7 @@ async function dashboard(companyId, issueId = null, runId = null, hostActor = nu
   if (hostActor?.actorType === 'user') {
     try {
       if (run && !runHostError) nativeDecisions = await syncGraphDecision({ host, companyId, run, engine, control, config,
-        trustedActor, dispatchReady: (...args) => dispatch.dispatchReady(...args) });
+        trustedActor, dispatchReady: (...args) => dispatch.dispatchAfterCommit(...args) });
       const productIssueId = issueId ?? run?.input?.paperclipIssueId;
       if (productIssueId) nativeDecisions.push(...await syncProductDecisionCards({ host, companyId, engine, control,
         config, trustedActor, issueId: productIssueId }));
@@ -789,7 +796,7 @@ const plugin = definePlugin({
       getConfig: getGraphConfig, setConfig: async (...args) => { try { return await setGraphConfig(...args); } finally { invalidateCapabilities(args[1]); } },
       compareAndSetConfig: async (...args) => { try { return await compareAndSetGraphConfig(...args); } finally { invalidateCapabilities(args[1]); } },
       patchRoleBindings: async (...args) => { try { return await patchGraphRoleBindings(...args); } finally { invalidateCapabilities(args[1]); } }, trustedActor, invalidateCapabilities,
-      dispatchReady: (...args) => dispatch.dispatchReady(...args),
+      dispatchReady: (...args) => dispatch.dispatchAfterCommit(...args),
       capabilitiesFor: async (companyId) => (await companyCapabilities(companyId)).capabilities,
       getEvidenceProviders, setEvidenceProviders: async (...args) => { try { return await setEvidenceProviders(...args); } finally { invalidateCapabilities(args[1]); } }, shadowRuntime, temporaryAgentRuntime,
       packRegistry, githubPacks: createGithubPacks({ db: ctx.db, registry: packRegistry }) });
@@ -861,8 +868,13 @@ const plugin = definePlugin({
       resolveAdapter: packHostAdapters.resolve, runtimeBindingError: packHostAdapters.runtimeBindingError }));
     const contractVerify = createAdlcContractVerify({ host: ctx, engineFor,
       resolveAdapter: packHostAdapters.resolve, runtimeBindingError: packHostAdapters.runtimeBindingError });
-    ctx.jobs.register('adlc-implementation-merge', () => executeImplementationRequests({ host: ctx, engineFor,
-      resolveAdapter: packHostAdapters.resolve, runtimeBindingError: packHostAdapters.runtimeBindingError }));
+    let implementationTick;
+    ctx.jobs.register('adlc-implementation-merge', () => {
+      implementationTick ??= executeImplementationRequests({ host: ctx, engineFor,
+        resolveAdapter: packHostAdapters.resolve, runtimeBindingError: packHostAdapters.runtimeBindingError })
+        .finally(() => { implementationTick = null; });
+      return implementationTick;
+    });
     ctx.jobs.register('adlc-contract-verify', contractVerify.tick);
     ctx.jobs.register('product-decision-reconcile', async () => {
       for (const companyId of await listGraphCompanies(ctx.db)) {
@@ -878,7 +890,7 @@ const plugin = definePlugin({
                 const confirmation = await confirmGate({ companyId, engine, run, node, config });
                 if (!confirmation?.consumed) continue;
               } else if (run.status !== 'running') continue;
-              await dispatch.dispatchReady(companyId, engine, run.id, config);
+              await dispatch.dispatchAfterCommit(companyId, engine, run.id, config);
             }
             catch (error) {
               ctx.logger.warn('Product Decision Graph dispatch requires attention',
@@ -900,7 +912,7 @@ const plugin = definePlugin({
           const config = await getGraphConfig(ctx.db, companyId);
           for (const run of Object.values(state?.runs ?? {})) {
             if (run.status === 'running' && run.graph?.nodes?.some(node => node.shadow)) {
-              await dispatch.dispatchReady(companyId, engine, run.id, config);
+              await dispatch.dispatchAfterCommit(companyId, engine, run.id, config);
             }
           }
         } catch (error) {

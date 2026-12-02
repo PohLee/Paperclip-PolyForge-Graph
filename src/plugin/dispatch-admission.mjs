@@ -20,7 +20,7 @@ export function createDispatchAdmission(persistence, currentDispatches) {
     const live = runs.filter((other) => other.status === 'running');
     const liveKeys = live.flatMap((other) => other.graph.nodes.map((node) => activeAttempt(other, node)).filter(Boolean));
     const reserved = run.deliveryKey && persistence.reconcileSlots
-      ? new Set(await persistence.reconcileSlots(companyId, run.deliveryKey, liveKeys)) : new Set();
+      ? new Set(await persistence.reconcileSlots(companyId, run.deliveryKey, liveKeys, state?.revision)) : new Set();
     const active = (await Promise.all(live.map((other) => currentDispatches(companyId, other)))).flat()
       .map((entry) => ({ ...entry, key: attemptKey(entry.runId, entry.nodeId, entry.attempt, entry.phase) }));
     const legacyCount = active.filter((entry) => !reserved.has(entry.key)).length;
