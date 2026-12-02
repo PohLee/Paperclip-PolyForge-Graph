@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { createHash } from 'node:crypto';
 import { assertImplementationChecks, mergeImplementation } from '../host/implementation-merge.mjs';
 import { createImplementationGitHubAdapter } from '../host/implementation-github.mjs';
 import { normalizedPins, resolveCurrentMergeAdmission } from './adlc-merge-discovery.mjs';
@@ -93,6 +94,12 @@ async function connection(host, companyId, run, repository, pullNumber, write = 
     if (!name || name !== project.regressionCheck) throw new Error('Full regression check must match project configuration');
     await trustedCheck(headSha, name, 'success');
   };
+  github.assertCompatibilityCheck = async (headSha, proof) => {
+    const check = await trustedCheck(headSha, proof.checkName, 'success');
+    if (!validGitHubId(check.id) || proof.receiptRef !== 'github-check:' + check.id) {
+      throw new Error('Compatibility check receipt differs from the trusted check on this head');
+    }
+  };
   github.assertPullPins = (pr, pins) => {
     if (!isDeepStrictEqual(normalizedPins(pullPins(pr.body)), normalizedPins(pins))) throw new Error('PR contract pins changed');
   };
@@ -103,6 +110,37 @@ export function implementationServices(host, { companyId, run }, engineFor) {
   if (run?.packId !== 'adlc') return {};
   function connect(repository, pullNumber) { return connection(host, companyId, run, repository, pullNumber); }
   return {
+    async confirmProductDocuments(deliverables) {
+      for (const key of ['prd', 'acceptance.feature']) {
+        const ref = deliverables.find(row => row.key === key);
+        const doc = await host.issues.documents.get(run.input.paperclipIssueId, key, companyId);
+        if (!ref || typeof doc?.body !== 'string' || doc.latestRevisionId !== ref.revisionId ||
+            createHash('sha256').update(doc.body).digest('hex') !== ref.digest) {
+          throw new Error('Product document changed or is missing: ' + key);
+        }
+      }
+    },
+    async confirmCompatibilityCheck({ repository, pullNumber, headSha }, proof) {
+      const { github } = await connect(repository, pullNumber);
+      await github.assertCompatibilityCheck(headSha, proof);
+    },
+    async getCouncilExecution({ nodeId, actor }) {
+      const { engine } = await engineFor(companyId);
+      const state = run.nodeStates[nodeId];
+      const replay = state.status === 'completed' && state.attempts.at(-1)?.actor?.executionId === actor.executionId;
+      const attempt = state.attempts.length + (replay ? 0 : 1);
+      const decisions = await engine.listDecisions({ runId: run.id });
+      const selection = decisions.findLast(row => row.nodeId === nodeId && row.type === 'model-seat-dispatch' &&
+        row.actor?.kind === 'system' && row.evidence?.[0]?.attempt === attempt)?.evidence[0].selection;
+      if (selection?.name !== nodeId || selection.agentId !== actor.id || !selection.vendor) return null;
+      const rows = await host.db.query("SELECT h.runner_profile_json #>> '{nativeExecutionInput,provider,model}' AS model " +
+        'FROM public.heartbeat_runs h JOIN ' + table(host.db.namespace, 'graph_dispatch') + ' d ON d.agent_run_id=h.id ' +
+        "WHERE d.company_id=$1 AND h.company_id=$1 AND d.graph_run_id=$2 AND d.node_id=$3 AND d.phase='work' " +
+        "AND d.attempt=$4 AND h.id=$5 AND h.agent_id=$6 AND d.agent_id=h.agent_id",
+        [companyId, run.id, nodeId, attempt, actor.executionId, actor.id]);
+      const model = rows[0]?.model;
+      return model && model === selection.requested?.model ? { model, vendor: selection.vendor } : null;
+    },
     async confirmDeveloperExecutions({ nodeId, assignments, actor }) {
       const children = await host.db.query('SELECT h.id AS execution_id, h.agent_id, i.id AS issue_id, i.title FROM ' +
         table(host.db.namespace, 'graph_dispatch') + ' d JOIN public.issues i ON i.parent_id=d.issue_id AND i.company_id=d.company_id ' +
@@ -131,7 +169,7 @@ export function implementationServices(host, { companyId, run }, engineFor) {
       const pr = await snapshot();
       if (pr.headSha !== headSha) throw new Error('PR head changed');
       const { engine } = await engineFor(companyId);
-      if (run.graph.version === '0.1.10') {
+      if (['0.1.10', '0.1.11'].includes(run.graph.version)) {
         const manifest = run.nodeStates['verify-head']?.attempts.at(-1)?.output?.adlcProductMethods?.verification_manifest;
         if (!project.regressionCheck || manifest?.regressionCheck !== project.regressionCheck) throw new Error('Regression check identity changed');
         const check = await completedCheck(headSha, project.regressionCheck);
@@ -147,7 +185,7 @@ export function implementationServices(host, { companyId, run }, engineFor) {
       const changes = pr.changes.map(({ path, previousPath, status }) => ({ path, previousPath, status }));
       const deps = dependencyChanges ?? [{ name: 'unclassified', from: null, to: null }];
       const assessment = modelSeatRules.assessDeterministicRisk({ ...project, changes, dependencyChanges: deps });
-      return { headSha, upToDate: true, checksPassed: true, currentPins: (await engine.getRun(run.id)).contract_pins,
+      return { headSha, baseRef: pr.baseRef, baseSha: pr.baseSha, upToDate: true, checksPassed: true, currentPins: (await engine.getRun(run.id)).contract_pins,
         prPins: pullPins(pr.body), changes, dependencyChanges: deps, changedFiles: changes.flatMap(c => [c.path, c.previousPath].filter(Boolean)),
         majorDependencyBump: assessment.rules.includes('major-dependency-bump'), neverAutoMerge: assessment.neverAutoMerge,
         authorAgentId: Object.hasOwn(project.githubAuthors ?? {}, pr.author.toLowerCase()) ? project.githubAuthors[pr.author.toLowerCase()] : null };

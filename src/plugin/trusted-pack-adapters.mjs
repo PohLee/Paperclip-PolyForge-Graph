@@ -1,5 +1,6 @@
 import * as modelSeatContracts from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/product-method-contracts.mjs';
 export const modelSeatRules = modelSeatContracts;
+export { checkCompatibilityProof, checkModernizeBasis } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/runtime/technical-workflow.mjs';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';

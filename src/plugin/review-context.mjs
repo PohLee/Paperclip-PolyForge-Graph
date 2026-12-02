@@ -24,8 +24,10 @@ export function reviewPacket(run, nodeId, phase = 'work', { includeSupervisorReq
       evidence: copy(attempt?.evidence ?? state?.evidence ?? []),
     };
   });
+  const withheldPeers = new Set(phase === 'work' && node.produces?.includes('product_council_opinion')
+    ? run.graph.nodes.filter(peer => peer.produces?.includes('product_council_opinion')).map(peer => peer.id) : []);
   const sourceArtifacts = Object.entries(run.nodeStates)
-    .filter(([id, state]) => !candidateIds.includes(id) && state.status === 'completed')
+    .filter(([id, state]) => !candidateIds.includes(id) && !withheldPeers.has(id) && state.status === 'completed')
     .map(([id, state]) => ({ nodeId: id, artifacts: copy(state.artifacts ?? []) }))
     .filter(item => item.artifacts.length);
   const requirements = phase === 'supervisor' && node.review && includeSupervisorRequirements

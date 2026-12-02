@@ -177,3 +177,20 @@ test('an ordinary task inherits Paperclip unless a project selects a node model'
   project.seats = { 'attribute-b': { model: 'review-model', reasoning: 'high' } };
   assert.deepEqual((await resolve(args)).selection.adapterConfig, { model: 'review-model', modelReasoningEffort: 'high' });
 });
+
+test('the product council plans all three declared vendors together even with a partial project group', async () => {
+  const graph = pack.graphs.find(item => item.id === 'requirements-baseline' && item.version === '0.1.4');
+  const members = graph.nodes.filter(node => node.produces?.includes('product_council_opinion'));
+  const project = { modelVendors: { 'default-open': 'google' },
+    seatGroups: { [graph.id]: [{ [members[0].id]: true }] } };
+  const resolve = createSeatDispatch({ manifest: { id: 'plugin' }, agents: { list: async () => agents },
+    config: { get: async () => ({ adlcProjects: { project } }) } }, seatRules);
+  const args = { run: { id: 'run', packId: 'adlc', graph, input: { projectId: 'project' } },
+    engine: { listDecisions: async () => [], recordDecision: async () => ({ at: new Date().toISOString() }) },
+    config: { roleBindings: Object.fromEntries(members.map((node, index) => [node.role, agents[index].id])) }, attempt: 1 };
+  const vendors = [];
+  for (const node of members) vendors.push((await resolve({ ...args, node })).selection.vendor);
+  assert.deepEqual(vendors, ['anthropic', 'openai', 'google']);
+  project.modelVendors['default-open'] = 'openai';
+  assert.equal((await resolve({ ...args, node: members[0] })).status, 'waiting_seats');
+});

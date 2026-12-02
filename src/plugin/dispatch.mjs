@@ -275,10 +275,18 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
       .map((item) => item.resolutionDecisionId));
     const humanResolutions = resolutionIds.size ? (await engine.listDecisions({ runId: run.id }))
       .filter((item) => resolutionIds.has(item.id)) : [];
+    const productRework = run.packId === 'adlc' && run.graph.id === 'requirements-baseline' &&
+      run.graph.version === '0.1.4' && node.id === 'draft-requirements' && run.nodeStates[node.id].invalidatedAt
+      ? run.graph.nodes.filter(item => item.produces?.includes('product_council_opinion') || item.id === 'challenge-requirements')
+        .flatMap(item => {
+          const output = run.nodeStates[item.id]?.attempts.at(-1)?.output?.adlcProductMethods;
+          return output ? [{ nodeId: item.id, report: output.product_council_opinion ?? output.egm_report }] : [];
+        }) : undefined;
     return JSON.stringify(bounded({
       pack: { id: run.packId, version: run.packVersion }, graph: { id: run.graph.id, version: run.graph.version },
       node, mode: run.mode, startInput: Object.fromEntries(Object.entries(run.input).filter(([key]) => key !== 'goalContext')),
       goalContext: run.goalContext, priorWork, productMemory, humanResolutions,
+      ...(productRework && { productRework }),
       decisionRule: node.type === 'decision' ? run.pack.decisionRules?.find((rule) =>
         rule.type === (node.decisionType ?? node.id) && rule.mode === run.mode) : null,
     }), null, 2);

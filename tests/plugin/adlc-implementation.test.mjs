@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { test } from 'node:test';
 import { implementationServices } from '../../src/plugin/adlc-implementation.mjs';
 import { githubInspectionPermissions } from '../../src/plugin/github-installation-token.mjs';
@@ -13,6 +13,35 @@ const project = { repository: pr.repository, githubRepositoryId: 42, evidenceApp
   defectCheck: 'defect', correctionReplayCheck: 'replay' };
 const app = { appId: 11, installationId: 12,
   privateKeyRef: { type: 'secret_ref', secretId: '12345678-1234-1234-1234-123456789abc' } };
+
+test('product council authenticates the dispatched execution and the two current document bodies', async () => {
+  const nodeId = 'product-council-value';
+  const actor = { id: 'po', executionId: 'heartbeat' };
+  const scoped = { ...run, input: { ...run.input, paperclipIssueId: 'root' },
+    nodeStates: { [nodeId]: { status: 'pending', attempts: [] } } };
+  let model = 'configured';
+  const host = { db: { namespace: 'plugin_test', query(sql, params) {
+    assert.match(sql, /d\.attempt=\$4/);
+    assert.deepEqual(params, [companyId, run.id, nodeId, 1, 'heartbeat', 'po']);
+    return [{ model }];
+  } }, issues: { documents: { get(issueId, key, company) {
+    assert.deepEqual([issueId, company], ['root', companyId]);
+    return { body: key, latestRevisionId: key + '-revision' };
+  } } } };
+  const dispatch = { type: 'model-seat-dispatch', nodeId, actor: { kind: 'system' }, evidence: [{ attempt: 1,
+    selection: { agentId: actor.id, name: nodeId, requested: { model }, vendor: 'vendor' } }] };
+  const services = implementationServices(host, { companyId, run: scoped }, async () => ({ engine: { listDecisions: () => [dispatch] } }));
+  assert.deepEqual(await services.getCouncilExecution({ nodeId, actor }), { model, vendor: 'vendor' });
+  scoped.nodeStates[nodeId] = { status: 'completed', attempts: [{ actor }] };
+  assert.deepEqual(await services.getCouncilExecution({ nodeId, actor }), { model, vendor: 'vendor' });
+  model = 'different-runtime-model';
+  assert.equal(await services.getCouncilExecution({ nodeId, actor }), null);
+  const documents = ['prd', 'acceptance.feature'].map(key => ({ key, revisionId: key + '-revision',
+    digest: createHash('sha256').update(key).digest('hex') }));
+  await services.confirmProductDocuments(documents);
+  documents[1].digest = '0'.repeat(64);
+  await assert.rejects(services.confirmProductDocuments(documents), /document changed/);
+});
 
 test('choosing Paperclip for a project never falls back to a company verifier credential', async () => {
   const host = { config: { get: async () => ({ githubApp: app, adlcProjects: { p: { ...project, githubAccess: 'paperclip' } } }) },
@@ -49,7 +78,7 @@ function inspector() {
         const sha = path.split('/')[1];
         const common = { head_sha: sha, app: { id: observation.appId }, status: 'completed' };
         return Response.json({ total_count: 2, check_runs: [
-          { ...common, name: 'defect', conclusion: sha === red ? observation.redResult : 'success' },
+          { ...common, id: 123, name: 'defect', conclusion: sha === red ? observation.redResult : 'success' },
           { ...common, name: 'replay', conclusion: 'success', output: { summary: JSON.stringify({
             headSha: observation.replayHead, touchesGovernance: false, historicalChecks: [{ result: 'fail' }],
           }) } },
@@ -69,6 +98,16 @@ test('bug fix proof binds failed and passing trusted checks to the actual commit
   observation.redResult = 'failure';
   observation.changed.push(testPath);
   await assert.rejects(services.inspectDefectFix(input), /red-test proof/);
+});
+
+test('compatibility proof must be the named successful check on the exact head from the project CI app', async () => {
+  const { services, observation } = inspector();
+  const proof = { checkName: 'defect', receiptRef: 'github-check:123' };
+  await services.confirmCompatibilityCheck(pr, proof);
+  await assert.rejects(services.confirmCompatibilityCheck(pr, { ...proof, receiptRef: 'github-check:45' }), /receipt differs/);
+  await assert.rejects(services.confirmCompatibilityCheck({ ...pr, headSha: red }, proof), /trusted CI result/);
+  observation.appId++;
+  await assert.rejects(services.confirmCompatibilityCheck(pr, proof), /trusted CI result/);
 });
 
 test('correction replay requires the configured CI App and exact pull head', async () => {

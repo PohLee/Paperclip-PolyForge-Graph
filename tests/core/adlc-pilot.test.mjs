@@ -19,6 +19,13 @@ const automatic = { id: 'runner', kind: 'system', roles: [], executionId: null }
 const flags = { permissions: false, sensitiveData: false, migration: false, sharedContract: false,
   externalIntegration: false, productionOperation: false };
 
+function scopeEvidence(artifacts) {
+  const observation = { status: 'unaffected', finding: 'Spelling-only README edit', evidenceRef: 'DOC-1' };
+  return [{ kind: 'engineering-guardrails', subjectRefs: artifacts.map(({ id, version }) => ({ artifactId: id, version })),
+    principles: [], noneReason: 'The approved scope changes one spelling in documentation.',
+    cleanArchitecture: observation, ddd: observation }];
+}
+
 async function setup(t) {
   const repo = await mkdtemp(join(tmpdir(), 'polyforge-small-change-'));
   t.after(() => rm(repo, { recursive: true, force: true }));
@@ -82,7 +89,8 @@ async function setup(t) {
       question: 'Which approved scope applies?', options: [{ id: 'scope', label: 'Use approved scope' }],
       outcome: 'scope', reason: 'Follow the pinned requirement', ruleRef: 'node:' + nodeId, behaviorImpact: 'none',
       evidence: [{ kind: 'requirement', sourceRef: { kind: 'run_input', key: 'versioned_requirement' }, summary: 'Pinned DOC-1' }] });
-    return { runId: run.id, nodeId, actor, artifacts, decisionIds: [trace.id], idempotencyKey: 'submit-' + nodeId };
+    return { runId: run.id, nodeId, actor, artifacts, decisionIds: [trace.id], idempotencyKey: 'submit-' + nodeId,
+      ...(nodeId === 'verify-scope' && { evidence: scopeEvidence(artifacts) }) };
   };
   async function candidate({ extra = false, wrong = false, multiple = false } = {}) {
     await writeFile(join(repo, 'README.md'), wrong ? 'Read this different guide.\n' : 'Read the installation guide.\n');
@@ -235,7 +243,8 @@ test('ordinary submissions and eligible pilot submissions still require artifact
   const run = await f.engine.startRun(f.start);
   const scope = await f.step(run, 'verify-scope', planner, [{ kind: 'scope_record', id: 'scope' }]);
   await assert.rejects(f.engine.submitNode(scope), /artifact.version/);
-  await f.engine.submitNode({ ...scope, artifacts: [{ kind: 'scope_record', id: 'scope', version: '1' }] });
+  const revised = [{ kind: 'scope_record', id: 'scope', version: '1' }];
+  await f.engine.submitNode({ ...scope, artifacts: revised, evidence: scopeEvidence(revised) });
   const artifacts = await f.candidate();
   delete artifacts[0].id;
   await assert.rejects(f.engine.submitNode(await f.step(run, 'change-and-check', producer, artifacts)), /artifact.id/);

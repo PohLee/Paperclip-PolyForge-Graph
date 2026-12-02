@@ -39,7 +39,7 @@ test('release source metadata is aligned and public identity is mandatory', asyn
   const pkg = JSON.parse(await readFile('package.json', 'utf8'));
   const lock = JSON.parse(await readFile('package-lock.json', 'utf8'));
   const manifest = (await import('../../src/plugin/manifest.mjs')).default;
-  assert.equal(pkg.version, '0.8.11');
+  assert.equal(pkg.version, '0.8.12');
   assert.equal(lock.version, pkg.version); assert.equal(lock.packages[''].version, pkg.version);
   assert.equal(CORE_RUNTIME.version, pkg.version); assert.equal(manifest.version, pkg.version);
   assert.throws(() => assertCandidateIdentity({ sha256: 'bad', version: pkg.version }), /required/);

@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { createTestHarness } from '@paperclipai/plugin-sdk/testing';
 import { fileURLToPath } from 'node:url';
 import { pack as adlc } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/index.mjs';
+import { productCouncilRoles } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/target-workflow-graphs.mjs';
 import { pack as creative } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc-creative-team/index.mjs';
 import { canonical } from '../../src/core/canonical.mjs';
 import { canonicalPublicationJson, readApprovedContract } from '../../src/host/contract-publication.mjs';
@@ -33,8 +34,15 @@ const pr = { id: 'pr:example/app#10', version: 'a'.repeat(40), repository: 'exam
 const envelope = (kind, payload) => ({ kind, id: payload.id, version: payload.version });
 
 function approvalManifestBody() {
-  const deliverables = ['prd', 'acceptance.feature'].map(key => ({ key, revisionId: key + '-revision', digest: 'a'.repeat(64) }));
+  const deliverables = ['prd', 'acceptance.feature'].map(key => ({ key, revisionId: key + '-revision', digest: sha256(contents.get(key)) }));
   return { supersedes: null, deliverables, egmReportRef: 'egm', assumptions: [], unresolvedEscalations: [] };
+}
+
+const councilRefs = () => Object.keys(productCouncilRoles).map(nodeId => ({ nodeId, id: nodeId + '-opinion', version: '1' }));
+function publicationEvidence(artifacts) {
+  const observation = { status: 'unaffected', finding: 'Publication binds the existing approved contract', evidenceRef: 'decision-manifest' };
+  return [{ kind: 'engineering-guardrails', subjectRefs: artifacts.map(subject), principles: [],
+    noneReason: 'Recording publication of already approved bytes only.', cleanArchitecture: observation, ddd: observation }];
 }
 
 async function migratedHost(t) {
@@ -99,6 +107,7 @@ async function bindRuntime(db, companyId, fixture) {
 async function editSnapshot(store, transform) {
   const state = await store.read() ?? { revision: 0, runs: {}, packs: {}, decisions: [], idempotency: {}, audit: [] };
   const revision = state.revision;
+  state.deliveries ??= {};
   transform(state);
   state.revision++;
   await store.write(state, revision);
@@ -132,7 +141,7 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
     const { deliverables } = body;
     Object.assign(candidate, body, { supersedes });
     if (supersedes) input.contract_pins = pins.slice(0, 1);
-    if (graph.version === '0.1.3') {
+    if (['0.1.3', '0.1.4'].includes(graph.version)) {
       const interaction = deliverables.find(item => item.key === 'interaction-design');
       run.nodeStates['classify-scope'] = completed(namespace, {
         product_scope: { id: 'scope', version: '1', requiresInteractionDesign: !!interaction },
@@ -147,6 +156,23 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
             interactionDocument: contents.get(interaction.key).toString('utf8'),
           } }) } };
       }
+    }
+    if (graph.version === '0.1.4') {
+      const basis = { id: 'draft', version: '1', deliverables, changeType: 'new', sourceRefs: ['BACKLOG-7'],
+        behaviors: [{ commitment: 'Place an order', bddIds: ['AC-7'], rationaleStatus: 'documented',
+          rationale: 'Requested ordering feature', rationaleRefs: ['BACKLOG-7'] }] };
+      run.nodeStates['draft-requirements'] = completed(namespace, { product_spec_basis: basis });
+      run.nodeStates['draft-requirements'].attempts[0].actor = agent('product-manager');
+      candidate.councilRefs = councilRefs();
+      for (const ref of candidate.councilRefs) {
+        const reviewer = agent(productCouncilRoles[ref.nodeId]);
+        const opinion = { id: ref.id, version: ref.version, basisRef: { id: basis.id, version: basis.version }, deliverables,
+          verdict: 'pass', findings: [], evidenceRefs: ['AC-7'], rationale: 'Verified observable order placement',
+          reviewer: { agentId: reviewer.id, executionId: reviewer.executionId, vendor: 'vendor-' + ref.nodeId, model: 'model-' + ref.nodeId } };
+        run.nodeStates[ref.nodeId] = completed(namespace, { product_council_opinion: opinion });
+        run.nodeStates[ref.nodeId].attempts[0].actor = reviewer;
+      }
+      run.nodeStates['product-council-route'].outcome = 'pass';
     }
     run.nodeStates['scope-route'].outcome = 'small';
     run.nodeStates['challenge-requirements'] = completed(namespace, { egm_report: { id: 'egm', version: '1', deliverables,
@@ -175,6 +201,13 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
     run.nodeStates[row.auditNodeId] = completed(namespace, { [row.auditKind]: audit });
   } else {
     const pr = implementationPr;
+    if (graph.version === '0.1.11') {
+      const baseSha = contractPins?.find(pin => pin.section === 'technical')?.commit ?? base;
+      run.nodeStates.modernize = completed(namespace, { modernize_report: { id: 'review-base', version: '1',
+        outcome: 'MODERNIZE', headSha: pr.headSha, baseSha, mergeBaseSha: baseSha, baseBranch: 'main',
+        intent: 'Add order behavior', rationale: 'Still required on this base', evidenceRefs: ['AC-7'],
+        riskProbe: { applicable: false, reason: 'Additive application code with no migration or changed caller contract' } } });
+    }
     if (verification) {
       Object.assign(candidate, verification);
       const review = { status: 'completed', findings: [] };
@@ -202,7 +235,11 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
   const evidence = graph.nodes.find(node => node.id === row.gateNodeId);
   const subjectRefs = [subject(candidate), ...(audit ? [subject(audit)] : row.section ? [] : [subject(implementationPr)])];
   const api = descriptor.createHostApi({ engine, runValidationDigest, resolveActor: ({ claimedActor }) => claimedActor,
-    services: { getProjectConfig: async () => ({ ...project, automationMode: mode }), resolveDecisionEvidence: async () => [
+    services: { getProjectConfig: async () => ({ ...project, automationMode: mode }), confirmProductDocuments: async rows => {
+      for (const row of rows.filter(row => ['prd', 'acceptance.feature'].includes(row.key))) {
+        assert.equal(row.digest, sha256(contents.get(row.key)));
+      }
+    }, resolveDecisionEvidence: async () => [
       { kind: 'visual_manifest', payload: candidate, subjectRefs },
       { kind: 'visual_audit', payload: audit, subjectRefs },
     ] } });
@@ -241,8 +278,9 @@ async function publish(f, decision, { completeRun = true, pullNumber = pr.pullNu
         sourceRef: { kind: 'decision', id: decision.id } }] });
     decisionIds = [work.id];
   }
-  await api.submitNode({ runId: run.id, nodeId, actor, decisionIds, payloads,
-    artifacts: Object.entries(payloads).map(([kind, value]) => envelope(kind, value)) });
+  const artifacts = Object.entries(payloads).map(([kind, value]) => envelope(kind, value));
+  await api.submitNode({ runId: run.id, nodeId, actor, decisionIds, payloads, artifacts,
+    ...(node.role === 'principal-engineer' && { evidence: publicationEvidence(artifacts) }) });
   if (node.review) {
     await engine.recordSelfReview({ runId: run.id, nodeId, actor, artifactVersion: '1' });
     const current = await engine.getRun(run.id);
@@ -306,6 +344,7 @@ test('worker discovers the four governed producers through migrated PostgreSQL',
   });
   other.candidate = { ...other.candidate, version: '2', revisionId: '2' };
   await other.api.recordSelfReview({ runId: other.run.id, nodeId, actor: producer, artifactVersion: '2',
+    evidence: publicationEvidence([other.candidate]),
     revisedArtifact: envelope(other.row.candidateKind, other.candidate), revisedPayload: other.candidate });
   await other.engine.reviewWork({ runId: other.run.id, nodeId, outcome: 'accept', reason: 'Reviewed revised manifest',
     actor: { ...owner, roles: [...owner.roles, node.review.supervisorRole] },
@@ -829,9 +868,14 @@ test('G2 confirmation freezes the exact document and rejects missing or changed 
   const harness = createTestHarness({ manifest, capabilities: ['issue.documents.read', 'issue.documents.write'] });
   const issueId = randomUUID();
   harness.seed({ issues: [{ id: issueId, companyId: h.companyId }] });
-  const body = JSON.stringify(approvalManifestBody(), null, 2);
+  const productBody = { ...approvalManifestBody(), councilRefs: councilRefs() };
+  for (const row of productBody.deliverables) {
+    const doc = await harness.ctx.issues.documents.upsert({ companyId: h.companyId, issueId, key: row.key, body: contents.get(row.key).toString('utf8') });
+    row.revisionId = doc.latestRevisionId;
+  }
+  const body = JSON.stringify(productBody, null, 2);
   const document = await harness.ctx.issues.documents.upsert({ companyId: h.companyId, issueId, key: 'approval-manifest', body });
-  const f = await readyGate(h.db, h.companyId, row, { id: 'confirmation', document });
+  const f = await readyGate(h.db, h.companyId, row, { id: 'confirmation', document, productBody });
   const { run, engine, candidate } = f;
   await bindRuntime(h.db, h.companyId, f);
   const storedCandidate = snapshot => snapshot.runs[run.id].nodeStates[row.candidateNodeId].attempts[0].output[f.namespace][row.candidateKind];
@@ -2346,6 +2390,7 @@ test('G5 worker requires the project opt-in, current PR pins and trusted regress
     ruleRef: 'node:prepare-g5', reason: 'Current PR and passing QA', evidence: [{ kind: 'head', summary: 'Pinned PR',
       sourceRef: { kind: 'run_input', key: 'pr_head' } }] });
   await f.api.submitNode({ runId: f.run.id, nodeId: 'prepare-g5', actor, decisionIds: [work.id],
+    evidence: publicationEvidence([context, impl]),
     artifacts: [envelope('merge_context', context), envelope('merge_pr_head', impl)],
     payloads: { merge_context: context, merge_pr_head: impl } });
   await f.engine.recordSelfReview({ runId: f.run.id, nodeId: 'prepare-g5', actor, artifactVersion: impl.version });
