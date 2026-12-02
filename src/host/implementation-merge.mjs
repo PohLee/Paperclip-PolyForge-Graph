@@ -1,6 +1,6 @@
 import { contractPublicationError } from './contract-publication-causes.mjs';
 import { resolveAutomationMode } from './automation-mode.mjs';
-import { modelSeatRules } from '../plugin/trusted-pack-adapters.mjs';
+import { checkCompatibilityProof, checkModernizeBasis, modelSeatRules } from '../plugin/trusted-pack-adapters.mjs';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { currentCandidates } from '../core/engine.mjs';
@@ -103,7 +103,7 @@ function aggregatedReviewsPass(run, headSha) {
   const state = run.nodeStates['review-head'];
   const report = state?.status === 'completed' ? state.attempts.at(-1)?.output?.adlcProductMethods?.pr_reviews : null;
   if (!report || report.headSha !== headSha) return false;
-  if (run.graph.version === '0.1.10') {
+  if (['0.1.10', '0.1.11'].includes(run.graph.version)) {
     const security = run.nodeStates['security-review'];
     const independent = security?.attempts.at(-1)?.output?.adlcProductMethods?.head_security_review;
     if (security?.status !== 'completed' || independent?.headSha !== headSha ||
@@ -220,8 +220,19 @@ export async function mergeImplementation({
   async function authorizeCurrent() {
     const { current, decision } = await currentApproval();
     const { model, evidenceComplete } = gateEvidence(current, decision, subjects[0]);
-    if (current.graph.version === '0.1.10' && !aggregatedReviewsPass(current, headSha)) {
+    if (['0.1.10', '0.1.11'].includes(current.graph.version) && !aggregatedReviewsPass(current, headSha)) {
       throw new Error('Independent security and integrated review must pass for the current head');
+    }
+    if (current.graph.version === '0.1.11') {
+      const state = current.nodeStates.modernize;
+      const plan = state?.attempts.at(-1)?.output?.adlcProductMethods?.modernize_report;
+      if (!deterministic || state?.status !== 'completed' || !plan) throw new Error('Current compatibility assessment required');
+      checkModernizeBasis(plan, headSha, pr);
+      checkCompatibilityProof(verification, plan);
+      if (plan.riskProbe.applicable || deterministic.rules.includes('migration')) {
+        if (verification.compatibilityProof?.result !== 'pass') throw new Error('Passing compatibility proof required');
+        await github.assertCompatibilityCheck(headSha, verification.compatibilityProof);
+      }
     }
     const riskLevel = deterministic && model ? levels[Math.max(levels.indexOf(deterministic.floor), levels.indexOf(model))] : null;
     const autoMerged = !owner(decision, project);
@@ -245,7 +256,7 @@ export async function mergeImplementation({
     if (JSON.stringify(current) !== JSON.stringify(authorization)) throw new Error('Implementation authorization changed');
     await assertVerificationScope(validator, (await currentApproval()).current, project, contractsRoot, verification, await engine.getAudit());
     await assertImplementationChecks(github, project, repository, headSha);
-    if (run.graph.version === '0.1.10') {
+    if (['0.1.10', '0.1.11'].includes(run.graph.version)) {
       await github.assertRegressionCheck({ repository, headSha, name: verification.regressionCheck });
     }
   });

@@ -30,6 +30,12 @@ test('independent review retains candidate and constraints while withholding aut
   assert.equal(JSON.stringify(projected).includes('selfReviews'), false);
   assert.equal(projected.nodeStates.author.artifacts[0].version, 'v2');
   assert.equal(reviewPacket(run, 'author'), null);
+  const council = structuredClone(run);
+  council.graph.nodes[1].produces = ['product_council_opinion'];
+  council.graph.nodes.push({ id: 'peer', produces: ['product_council_opinion'] });
+  council.nodeStates.peer = { status: 'completed', artifacts: [{ kind: 'product_council_opinion', id: 'peer-recommends-rework', version: '1' }] };
+  assert.deepEqual(reviewPacket(council, 'review').sourceArtifacts, []);
+  assert.equal(JSON.stringify(projectReviewRun(council, 'review')).includes('peer-recommends-rework'), false);
 });
 
 test('supervisor child API exposes only its active work and withholds author self-review', async () => {

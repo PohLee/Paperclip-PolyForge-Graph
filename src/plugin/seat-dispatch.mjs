@@ -9,7 +9,12 @@ export function createSeatDispatch(host, rules) {
     const runOverride = run.startedBy?.kind === 'human' && run.startedBy.roles?.includes('human-owner') && run.input.seatOverrides?.[node.id];
     const standalone = !node.seat && node.type === 'task' && (slot || runOverride);
     if (!node.seat && !standalone) return null;
-    const group = standalone ? { [node.id]: true } : project?.seatGroups?.[run.graph.id]?.find(item => Object.hasOwn(item, node.id));
+    const configuredGroup = project?.seatGroups?.[run.graph.id]?.find(item => Object.hasOwn(item, node.id));
+    const councilMembers = run.packId === 'adlc' && run.graph.id === 'requirements-baseline' &&
+      run.graph.version === '0.1.4' && node.produces?.includes('product_council_opinion')
+      ? Object.fromEntries(run.graph.nodes.filter(member => member.produces?.includes('product_council_opinion')).map(member => [member.id, true]))
+      : undefined;
+    const group = standalone ? { [node.id]: true } : councilMembers ?? configuredGroup;
     if (!group) return { status: 'blocked', reason: 'Declared model seat has no project configuration' };
     if (!rules.resolveSeatOrder || !rules.checkSeatConstraints) return { status: 'blocked', reason: 'Installed Pack does not support model seats' };
     const declarations = Object.keys(group).map(nodeId =>

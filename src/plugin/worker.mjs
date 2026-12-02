@@ -399,10 +399,11 @@ async function command({ companyId, issueId, body, hostActor }) {
     }
     const pack = await requestedPack(payload, companyId);
     const graphId = string(payload.graphId);
-    const graphVersion = string(payload.graphVersion) ?? undefined;
-    if (Object.hasOwn(payload, 'graphVersion') && graphVersion === undefined) {
+    const explicitVersion = string(payload.graphVersion) ?? undefined;
+    if (Object.hasOwn(payload, 'graphVersion') && explicitVersion === undefined) {
       throw new Error('graphVersion must be a non-blank string');
     }
+    const graphVersion = explicitVersion ?? modelSeatRules.targetEntryVersion(pack, graphId, payload.input);
     const graph = pack.graphs.find((item) => item.id === graphId &&
       (graphVersion === undefined || item.version === graphVersion));
     if (graphVersion && !graph) throw new Error('Exact Graph version is not installed');
@@ -448,7 +449,7 @@ async function command({ companyId, issueId, body, hostActor }) {
       ? { workflowInput: payload.workflowInput } : object(payload.input);
     const parent = input.parentRunId ? await engine.getRun(input.parentRunId) : null;
     const deliveryId = parent?.input?.deliveryId ?? parent?.input?.paperclipIssueId ?? issueId;
-    const usesAutomationCeiling = (pack.id === 'adlc' && graphId === 'verification' && ['0.1.9', '0.1.10'].includes(graph?.version))
+    const usesAutomationCeiling = (pack.id === 'adlc' && graphId === 'verification' && ['0.1.9', '0.1.10', '0.1.11'].includes(graph?.version))
       || (pack.id === 'creative-team' && graphId === 'g3-visual-contract' &&
         graph?.nodes.some(node => node.id === 'g3' && node.decisionType === 'g3-visual-auto-approval'));
     if (usesAutomationCeiling && projectId) {
