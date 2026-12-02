@@ -1,14 +1,14 @@
 # Paperclip PolyForge Graph
 
-A versioned Graph engine and [Paperclip](https://github.com/paperclipai/paperclip) plugin. Core `0.8.12` executes Pack rules and records decisions; Paperclip supplies company scoped issues, agents, run identity, durable plugin storage, and the UI. The independent [Packs collection](https://github.com/PohLee/Paperclip-PolyForge-Graph-Packs) contains ADLC `0.3.3`, Marketing `0.0.5`, and [ADLC Creative Team](https://github.com/PohLee/Paperclip-PolyForge-Graph-Packs/tree/main/packs/adlc-creative-team) `creative-team@0.3.3`. See the [architecture follow-up and verification](docs/architecture-followup-2026-10-30.md), [enhancement operations guide](docs/enhancement-operations.md), and [Shadow runtime and recovery](docs/shadow-runtime-2026-10-30.md) before using it. Core `0.8.10` is the workflow-composition release candidate; Docker acceptance is required before publication.
+A versioned Graph engine and [Paperclip](https://github.com/paperclipai/paperclip) plugin. Core `0.8.12` executes Pack rules and records decisions; Paperclip supplies company scoped issues, agents, run identity, durable plugin storage, and the UI. The independent [Packs collection](https://github.com/PohLee/PolyForge-Graph-Packs) contains ADLC `0.3.3`, Marketing `0.0.5`, and [ADLC Creative Team](https://github.com/PohLee/PolyForge-Graph-Packs/tree/main/packs/adlc-creative-team) `creative-team@0.3.3`. See the [architecture follow-up and verification](docs/architecture-followup-2026-10-30.md), [enhancement operations guide](docs/enhancement-operations.md), and [Shadow runtime and recovery](docs/shadow-runtime-2026-10-30.md) before using it. Core `0.8.10` is the workflow-composition release candidate; Docker acceptance is required before publication.
 
 New evidence contracts enforce criterion coverage, human exceptions for unverified criteria, accepted architecture references, and final PR-head report consistency. Implementation can choose backend, frontend, fullstack or parallel and hand off one integrated candidate. Architecture and code delivery are optional graphs. The executable [host check runner](docs/host-check-runner.md) supplies setup, bounded feedback, command/agent checks and logs. Release remains process-only with pipeline unselected. See [implementation and validation notes](docs/evidence-contracts-0.4.0.md) for migration and test limits.
 
-Core 0.5.0 adds an isolated initial review view, dispatch context size inventory, durable handoff snapshots, an adapter-driven behavior comparison harness, an observable human intervention ledger, and background check handles. See the [MCode adaptation notes](../Paperclip-PolyForge-Graph-Packs/packs/adlc/docs/MCODE_STACK_ADAPTATION.md) for the exact scope and host responsibilities.
+Core 0.5.0 adds an isolated initial review view, dispatch context size inventory, durable handoff snapshots, an adapter-driven behavior comparison harness, an observable human intervention ledger, and background check handles. See the [MCode adaptation notes](https://github.com/PohLee/PolyForge-Graph-Packs/blob/main/packs/adlc/docs/MCODE_STACK_ADAPTATION.md) for the exact scope and host responsibilities.
 
-Core 0.6.0 adds validated request triage and follow-up links, acyclic ticket plans with `readyWorkTickets` and integrated completion proof, optional project-local verification profiles, and evidence requirements before a repeated-error improvement is graduated. See the [ADLC adaptation notes](../Paperclip-PolyForge-Graph-Packs/packs/adlc/docs/MATT_PSTACK_ADAPTATION.md) for payloads and host responsibilities.
+Core 0.6.0 adds validated request triage and follow-up links, acyclic ticket plans with `readyWorkTickets` and integrated completion proof, optional project-local verification profiles, and evidence requirements before a repeated-error improvement is graduated. See the [ADLC adaptation notes](https://github.com/PohLee/PolyForge-Graph-Packs/blob/main/packs/adlc/docs/MATT_PSTACK_ADAPTATION.md) for payloads and host responsibilities.
 
-Core 0.7.0 adds optional technical design, comprehension, multi-axis audit and pinned-code drift contracts. The design gate requires each finding's disposition; implementation can reference the accepted design version. The host authenticates fresh review sessions, source reads, the repository SHA and code observations. See the [ADLC evidence contracts](../Paperclip-PolyForge-Graph-Packs/packs/adlc/docs/EVIDENCE_CONTRACTS.md).
+Core 0.7.0 adds optional technical design, comprehension, multi-axis audit and pinned-code drift contracts. The design gate requires each finding's disposition; implementation can reference the accepted design version. The host authenticates fresh review sessions, source reads, the repository SHA and code observations. See the [ADLC evidence contracts](https://github.com/PohLee/PolyForge-Graph-Packs/blob/main/packs/adlc/docs/EVIDENCE_CONTRACTS.md).
 
 ## First access to the local demo
 
@@ -48,7 +48,7 @@ describes the durable Shadow lifecycle, Core-owned Work Plan reconciliation and
 Pack registry, together with their regression and Docker acceptance evidence.
 
 Core 0.8.6 concentrates human Decision Handoff and Context Receipt checks. The
-The [ADLC Creative Team Pack](https://github.com/PohLee/Paperclip-PolyForge-Graph-Packs/tree/main/packs/adlc-creative-team)
+The [ADLC Creative Team Pack](https://github.com/PohLee/PolyForge-Graph-Packs/tree/main/packs/adlc-creative-team)
 enforces exact reviewed Artifact Lineage, including rejecting older campaign
 assets and reviews with the same IDs. See the
 [follow-up record](docs/architecture-followup-2026-10-30.md) for tests and limits.
@@ -74,11 +74,11 @@ npm run build
 npm run test:core
 ```
 
-Builds use the adjacent `Paperclip-PolyForge-Graph-Packs` checkout by default; set `POLYFORGE_PACKS_SOURCE_DIR` to select one explicit Pack root for catalog data and trusted adapters. The resulting `dist/packs-catalog.json` supplies the built-in catalog without an adjacent checkout. Explicit `POLYFORGE_PACK_ENTRIES` (or `POLYFORGE_PACKS_ENTRY`), legacy `POLYFORGE_ADLC_PACK_ENTRY`, or package-root `polyforge.runtime.json` `packEntries` override that snapshot and must point to valid deployed sources. Publish a changed Pack under a new `id@version`; an existing version is immutable. Build output includes `dist/manifest.js`, `dist/worker.js`, `dist/ui/index.js`, `dist/core/index.js`, `dist/host/experiment.js`, and standalone `dist/check-runner.js`. The UI still relies on the Host's React and SDK UI bridge.
+Builds use the adjacent `PolyForge-Graph-Packs` checkout by default; set `POLYFORGE_PACKS_SOURCE_DIR` to select one explicit Pack root for catalog data and trusted adapters. The resulting `dist/packs-catalog.json` supplies the built-in catalog without an adjacent checkout. Explicit `POLYFORGE_PACK_ENTRIES` (or `POLYFORGE_PACKS_ENTRY`), legacy `POLYFORGE_ADLC_PACK_ENTRY`, or package-root `polyforge.runtime.json` `packEntries` override that snapshot and must point to valid deployed sources. Publish a changed Pack under a new `id@version`; an existing version is immutable. Build output includes `dist/manifest.js`, `dist/worker.js`, `dist/ui/index.js`, `dist/core/index.js`, `dist/host/experiment.js`, and standalone `dist/check-runner.js`. The UI still relies on the Host's React and SDK UI bridge.
 
 ## Local Docker run
 
-Place the Pack collection as the sibling directory named `Paperclip-PolyForge-Graph-Packs`. The Compose file mounts this repository and the Pack read only. It uses Paperclip release `2026.1117.0`, Git revision `c0f132898d2a2677312d8c72096187b27a3d9a38`, image digest `sha256:bdf38d10544dc6c831e16dc027f23ad586353ef3be1a1b2c6979e63b956aceb1`.
+Place the Pack collection as the sibling directory named `PolyForge-Graph-Packs`. The Compose file mounts this repository and the Pack read only. It uses Paperclip release `2026.1117.0`, Git revision `c0f132898d2a2677312d8c72096187b27a3d9a38`, image digest `sha256:bdf38d10544dc6c831e16dc027f23ad586353ef3be1a1b2c6979e63b956aceb1`.
 
 ```sh
 node scripts/prepare-e2e-env.mjs
@@ -108,7 +108,7 @@ From ADLC 0.3.10, the discovery brief cites the exact internal and external repo
 **Packs & updates** refreshes locally deployed releases and imports public GitHub Pack JSON. Provide a repository, branch/tag/commit and JSON path, preview the validated release, then import the exact resolved commit. JSON is data-only; remote JavaScript is not executed. Export a trusted local JavaScript Pack with:
 
 ```sh
-node scripts/export-pack.mjs ../Paperclip-PolyForge-Graph-Packs/index.mjs adlc ./pack.json
+node scripts/export-pack.mjs ../PolyForge-Graph-Packs/index.mjs adlc ./pack.json
 ```
 
 Publish the resulting JSON in your own GitHub repository before importing it. Imports are immutable by id/version within a company, persist in the plugin database, and are available only to the importing company; that company explicitly enables a version under Company operations → Packs. Imported IDs cannot shadow built-in Packs. Existing runs keep their snapshots. Map new roles to existing agents through the UI; automatic provisioning of agents and skills requires their declarations in the installed plugin manifest. Private GitHub repositories and release-asset downloads are not supported by this importer. The importer limits JSON to 5 MB and bounds network requests to 15 seconds.

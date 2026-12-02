@@ -112,7 +112,7 @@ test('selected Pack root supplies manifest, snapshot, digests and executable ada
   assert.deepEqual(ready.details.catalog, ['adlc@1.0.0', 'creative-team@1.0.0', 'marketing@1.0.0']);
   const probe = join(dir, 'probe.mjs');
   async function importFromSelectedPack(name) {
-    await write(probe, `import '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/${name}.mjs';`);
+    await write(probe, `import '../../../PolyForge-Graph-Packs/packs/adlc/${name}.mjs';`);
     return build({ entryPoints: [probe], write: false, bundle: true, logLevel: 'silent', plugins: [trustedPackImportPlugin(b, probe)] });
   }
   await assert.rejects(importFromSelectedPack('unlisted-module'), /Unrecognized|Unapproved|Unmapped|Unexpected|Unknown/i);

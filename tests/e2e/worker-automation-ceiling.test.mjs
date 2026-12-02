@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { pack } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/index.mjs';
+import { pack } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
 import { GraphEngine } from '../../src/core/index.mjs';
 import { PaperclipStore } from '../../src/plugin/store.mjs';
 import manifest from '../../src/plugin/manifest.mjs';
@@ -9,7 +9,7 @@ import plugin from '../../src/plugin/worker.mjs';
 
 test('the worker starts assisted verification and checks current project config on an agent decision', async t => {
   const priorEntries = process.env.POLYFORGE_PACK_ENTRIES;
-  process.env.POLYFORGE_PACK_ENTRIES = fileURLToPath(new URL('../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/index.mjs', import.meta.url));
+  process.env.POLYFORGE_PACK_ENTRIES = fileURLToPath(new URL('../../../PolyForge-Graph-Packs/packs/adlc/index.mjs', import.meta.url));
   t.after(() => {
     if (priorEntries === undefined) delete process.env.POLYFORGE_PACK_ENTRIES;
     else process.env.POLYFORGE_PACK_ENTRIES = priorEntries;

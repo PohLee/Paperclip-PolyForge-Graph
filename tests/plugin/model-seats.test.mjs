@@ -1,7 +1,7 @@
 ﻿import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { pack } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/index.mjs';
-import * as seatRules from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/product-method-contracts.mjs';
+import { pack } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
+import * as seatRules from '../../../PolyForge-Graph-Packs/packs/adlc/product-method-contracts.mjs';
 import { planModelSeats, seatUnavailable } from '../../src/plugin/model-seats.mjs';
 import { createSeatDispatch } from '../../src/plugin/seat-dispatch.mjs';
 import { reconcileSeatRuntime } from '../../src/plugin/seat-runtime.mjs';

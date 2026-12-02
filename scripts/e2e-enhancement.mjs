@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile,writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { client,root,base,pluginId } from './enhancement-client.mjs';
-import { packs } from '../../Paperclip-PolyForge-Graph-Packs/index.mjs';
+import { packs } from '../../PolyForge-Graph-Packs/index.mjs';
 import {runEnhancementCases} from './enhancement-cases.mjs';
 import {runCrossPackCases} from './enhancement-cross-pack-cases.mjs';
 import {runChannelCases} from './enhancement-channel-cases.mjs';

@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { syncGraphDecision } from '../../src/plugin/native-decisions.mjs';
 import { GraphEngine, runValidationDigest } from '../../src/core/index.mjs';
-import { pack } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc-creative-team/index.mjs';
-import { createCreativeHostApi } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc-creative-team/runtime/host-api.mjs';
-import { canonicalDigest } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/product-method-contracts.mjs';
+import { pack } from '../../../PolyForge-Graph-Packs/packs/adlc-creative-team/index.mjs';
+import { createCreativeHostApi } from '../../../PolyForge-Graph-Packs/packs/adlc-creative-team/runtime/host-api.mjs';
+import { canonicalDigest } from '../../../PolyForge-Graph-Packs/packs/adlc/product-method-contracts.mjs';
 
 const owner = { id: 'owner', kind: 'human', roles: ['human-owner'], executionId: null };
 const director = { id: 'director', kind: 'agent', roles: ['design-director'], executionId: 'execution' };

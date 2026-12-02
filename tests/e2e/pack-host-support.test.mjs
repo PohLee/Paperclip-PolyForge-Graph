@@ -12,8 +12,8 @@ import { trustedPackAdapters, adapterBundleDigest, adapterBuildMode } from '../.
 import { createCreativeHostServices } from '../../src/plugin/creative-host-services.mjs';
 import { createPackRuntimeRecovery } from '../../src/plugin/pack-runtime-recovery.mjs';
 import { packDigest } from '../../src/plugin/pack-snapshot.mjs';
-import { pack as installedAdlc } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/index.mjs';
-import { pack as installedCreative } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc-creative-team/index.mjs';
+import { pack as installedAdlc } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
+import { pack as installedCreative } from '../../../PolyForge-Graph-Packs/packs/adlc-creative-team/index.mjs';
 
 const legacy = { id: 'legacy', version: '1', graphs: [{ id: 'ordinary', nodes: [{ id: 'task', type: 'task' }] }] };
 const creative = { id: 'creative-team', version: '1', runtimeRequirements: {

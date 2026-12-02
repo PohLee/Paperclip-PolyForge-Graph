@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { triageSubmission } from '../../scripts/e2e-minimal-fixture-agent.mjs';
 import { validateRunContracts, validateOutputContract, validateDecisionContract } from '../../src/core/evidence-contracts.mjs';
-import { pack, validateRequestBrief } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/index.mjs';
+import { pack, validateRequestBrief } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
 import { signerEnvironment, assertSignerArgv, buildStartInvocation, assertNegativeResult, assertActiveDispatch, assertDispatches, observeGraph } from '../../scripts/e2e-minimal-helpers.mjs';
 
 test('synthetic needs-info fixture satisfies pinned triage and request brief contracts', () => {

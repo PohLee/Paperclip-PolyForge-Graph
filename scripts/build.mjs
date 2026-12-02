@@ -9,7 +9,7 @@ import { createRuntimeArtifact } from './runtime-artifact.mjs';
 import { readBuildPackSource } from './pack-build-source.mjs';
 import { compiledTrustedPackImportPlugin, trustedPackImportPlugin } from './trusted-pack-imports.mjs';
 
-const defaultPacksDir = fileURLToPath(new URL('../../Paperclip-PolyForge-Graph-Packs/', import.meta.url));
+const defaultPacksDir = fileURLToPath(new URL('../../PolyForge-Graph-Packs/', import.meta.url));
 const packsDir = resolve(process.env.POLYFORGE_PACKS_SOURCE_DIR ?? defaultPacksDir);
 const { snapshot, adlc: buildAdlcPack, creative: buildCreativePack } = await readBuildPackSource(packsDir);
 function gitInfo(dir) {

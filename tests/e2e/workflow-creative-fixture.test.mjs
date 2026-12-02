@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { GraphEngine, runValidationDigest, createWorkflowRuntime } from '../../src/core/index.mjs';
 import { projectReviewRun } from '../../src/plugin/review-context.mjs';
 import { creativePayload } from '../../scripts/e2e-workflow-composition-fixture-agent.mjs';
-import { pack } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc-creative-team/index.mjs';
-import { createCreativeHostApi } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc-creative-team/runtime/host-api.mjs';
+import { pack } from '../../../PolyForge-Graph-Packs/packs/adlc-creative-team/index.mjs';
+import { createCreativeHostApi } from '../../../PolyForge-Graph-Packs/packs/adlc-creative-team/runtime/host-api.mjs';
 
 test('Creative fixture completes through the trusted adapter and independent review projection', async () => {
   const engine = new GraphEngine(); await engine.registerPack(pack);

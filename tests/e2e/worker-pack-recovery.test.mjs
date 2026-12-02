@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import plugin from '../../src/plugin/worker.mjs';
-import { pack as adlcPack } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/index.mjs';
+import { pack as adlcPack } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
 import { adapterBundleDigest, trustedPackAdapters } from '../../src/plugin/trusted-pack-adapters.mjs';
 import manifest from '../../src/plugin/manifest.mjs';
 import { GraphEngine } from '../../src/core/index.mjs';

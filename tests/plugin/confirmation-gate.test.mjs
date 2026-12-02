@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { pack } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/index.mjs';
+import { pack } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
 import { GraphEngine, MemoryStore } from '../../src/core/index.mjs';
 import { confirmationGateConfig, syncConfirmationGate } from '../../src/plugin/confirmation-gate.mjs';
 

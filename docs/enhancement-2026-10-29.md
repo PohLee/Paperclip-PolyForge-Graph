@@ -4,7 +4,7 @@ Status: requirements baseline and historical 2026-10-29 checkpoint. The [2026-10
 
 ## Confirmed scope
 
-- Keep Core runtime in its own repository. Rename the official collection to `Paperclip-PolyForge-Graph-Packs`; each Pack has an independent version, artifact, compatibility declaration and release.
+- Keep Core runtime in its own repository. Rename the official collection to `PolyForge-Graph-Packs`; each Pack has an independent version, artifact, compatibility declaration and release.
 - Install multiple Packs per instance, enable selected versions per company, and coordinate multiple enabled Packs within one project and work plan. Preserve company isolation and immutable release identities.
 - Deliver enhanced ADLC and a minimal second Pack. Marketing is the implementation default for the second Pack; full SRE, SEO and Operations Packs are outside this delivery.
 - Validate Core version ranges, versioned contracts and actual required/optional capabilities before activation and execution. Check all company activations and unfinished runs before a Core upgrade.

@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { GraphEngine, MemoryStore } from '../../src/core/index.mjs';
 import { syncConfirmationGate } from '../../src/plugin/confirmation-gate.mjs';
 import { adapterBundleDigest, mergeProducers, trustedPackAdapters } from '../../src/plugin/trusted-pack-adapters.mjs';
-import { pack as adlcPack } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/index.mjs';
+import { pack as adlcPack } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
 
 test('agent cannot omit Graph run ID for a dispatched child issue', async () => {
   let state;

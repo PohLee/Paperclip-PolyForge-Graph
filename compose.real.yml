@@ -44,7 +44,7 @@ services:
     volumes:
       - polyforge_real_data:/paperclip
       - ./:/opt/polyforge/plugin:ro
-      - ../Paperclip-PolyForge-Graph-Packs:/opt/polyforge/packs:ro
+      - ../PolyForge-Graph-Packs:/opt/polyforge/packs:ro
       - ./examples/decision-register:/workspace/decision-register
       # Preserve future Codex session evidence across container restarts while
       # keeping the copied authentication file in the private parent tmpfs.
