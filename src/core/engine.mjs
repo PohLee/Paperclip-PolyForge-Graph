@@ -8,7 +8,7 @@ import { artifactBody, latestAttemptArtifacts } from './artifact-output.mjs';
 import { assertPackReleaseDigest } from './pack-release.mjs';
 import { recordReportingDecision } from './organization-reporting.mjs';
 import { createHash, randomUUID } from 'node:crypto';
-import { MemoryStore, RevisionConflict } from './store.mjs';
+import { MemoryStore, RevisionConflict, waitForRevisionRetry } from './store.mjs';
 import { validateContractConfiguration, validateRunContracts, validateOutputContract, validateDecisionContract } from './evidence-contracts.mjs';
 import { assertCompatible, capabilityAvailable } from './compatibility.mjs';
 import { authorizeWorkPlanRun, linkWorkPlanRun } from './work-plan.mjs';
@@ -821,6 +821,7 @@ export class GraphEngine {
         catch (error) {
           if (!(error instanceof RevisionConflict) && error.name !== 'RevisionConflict') throw error;
           if (attempt === 7) throw error;
+          await waitForRevisionRetry(attempt);
         }
       }
     });
@@ -997,13 +998,13 @@ export class GraphEngine {
     { packId, packVersion, graphId, graphVersion, input, actor: identity, mode, admission }, { runResult: true });
   }
   async getRun(runId) {
-    const state = await this.#read(), run = state.runs[runId];
+    const state = this.store.readRunState ? await this.store.readRunState(runId) : await this.#read(), run = state?.runs[runId];
     if (!run) return null;
     if (this.#deliveryLimit(state, run)) return this.reconcileDeliveryLimit(runId);
     return copy(run);
   }
   async isDispatchEligible(runId) {
-    const state = await this.#read(), run = state.runs[runId];
+    const state = this.store.readRunState ? await this.store.readRunState(runId) : await this.#read(), run = state?.runs[runId];
     if (!run || run.status !== 'running') return false;
     try {
       linkedParent(state, run);

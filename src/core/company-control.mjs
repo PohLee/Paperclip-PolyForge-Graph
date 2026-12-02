@@ -1,7 +1,7 @@
 import { currentGoalRevisions, strategicGoalRevisions, validateGoals } from './goal-revisions.mjs';
 import { canonical } from './canonical.mjs';
 import { randomUUID } from 'node:crypto';
-import { MemoryStore, RevisionConflict } from './store.mjs';
+import { MemoryStore, RevisionConflict, waitForRevisionRetry } from './store.mjs';
 import { preflightPackChange, capabilityAvailable } from './compatibility.mjs';
 import { shadowAdapterTypes, validateShadowReviewResult } from './shadow-contract.mjs';
 import { normalizeTemporaryAgentPolicy } from './temporary-agent-contract.mjs';
@@ -140,7 +140,10 @@ export class CompanyControlPlane {
         if (key) state.idempotency[key] = { fingerprint: signature, result: copy(result) };
         const expected = state.revision; state.revision++;
         try { await this.store.write(state, expected); return copy(result); }
-        catch (error) { if (!(error instanceof RevisionConflict) && error.name !== 'RevisionConflict') throw error; if (attempt === 7) throw error; }
+        catch (error) {
+          if (!(error instanceof RevisionConflict) && error.name !== 'RevisionConflict' || attempt === 7) throw error;
+          await waitForRevisionRetry(attempt);
+        }
       }
     });
     this.queue = task.catch(() => {});

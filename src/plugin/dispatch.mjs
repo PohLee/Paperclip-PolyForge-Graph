@@ -133,6 +133,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
   update: (...args) => updateDispatch(host.db, ...args),
   forIssue: (...args) => getDispatchForIssue(host.db, ...args),
   companies: () => listGraphCompanies(host.db),
+  readDeliveryRuns: (companyId, key) => new PaperclipStore(host.db, companyId).readDeliveryRuns(key),
   readState: (companyId) => new PaperclipStore(host.db, companyId).read(),
   reconcileSlots: (...args) => reconcileDispatchSlots(host.db, ...args),
   reserveSlot: (input) => reserveDispatchSlot(host.db, input),

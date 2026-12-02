@@ -95,7 +95,7 @@ async function waitFor(predicate, label, timeoutMs = 240_000) {
   throw new Error(`Timed out waiting for ${label}; last state: ${JSON.stringify(last)}`);
 }
 
-export async function runE2E({ restart = true } = {}) {
+export async function runE2E({ restart = true, unattended = false } = {}) {
   await waitFor(async () => {
     try {
       const health = await http('GET', '/api/health', { optional: true });
@@ -223,6 +223,14 @@ export async function runE2E({ restart = true } = {}) {
       ...(implementationHandoff ? { implementation_candidate: implementationHandoff } : {})
     };
     const payload = { graphId, mode: 'autonomous', input, actor: { kind: 'agent', id: 'forged-agent' } };
+    if (unattended) {
+      assert.ok(provision.recoveryAgent?.agentId, 'company recovery agent must be provisioned');
+      const { unattendedRestart } = await import('./e2e-unattended.mjs');
+      completed[graphId] = await unattendedRestart({ companyId: company.id, start: () => command('start', payload) });
+      const result = { companyId: company.id, completed };
+      await writeFile(resolve(stateDir, 'result.json'), JSON.stringify(result, null, 2));
+      return result;
+    }
     const started = (await command('start', payload)).data;
     const retried = (await command('start', payload)).data;
     assert.equal(retried.run.id, started.run.id, 'duplicate start callback created another run');
@@ -411,7 +419,7 @@ export async function runE2E({ restart = true } = {}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  runE2E({ restart: !process.argv.includes('--no-restart') })
+  runE2E({ restart: !process.argv.includes('--no-restart'), unattended: process.argv.includes('--unattended') })
     .then(result => console.log(`Docker E2E passed: ${Object.keys(result.completed).join(', ')}; state saved in ${resolve(stateDir, 'result.json')}`))
     .catch(error => { console.error(error); process.exitCode = 1; });
 }

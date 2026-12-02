@@ -35,6 +35,11 @@ export class RevisionConflict extends Error {
   constructor() { super('Storage revision changed; retry the operation'); this.name = 'RevisionConflict'; }
 }
 
+export async function waitForRevisionRetry(attempt) {
+  const maxDelayMs = Math.min(128, 4 * 2 ** attempt);
+  await new Promise(resolve => setTimeout(resolve, 1 + Math.floor(Math.random() * maxDelayMs)));
+}
+
 /** A store supplies read() and write(state, expectedRevision). */
 export class MemoryStore {
   #state = null;

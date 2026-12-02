@@ -24,7 +24,7 @@ function database() {
       return { rowCount: 1 };
     },
     async query(sql, values) {
-      if (sql.includes('document #>')) return [{ saved: legacy.get(`${values[0]}:${values[1]}`) ?? null }];
+      if (sql.includes('document AS saved')) return [{ saved: legacy.get(`${values[0]}:${values[1]}`) ?? null }];
       if (!sql.includes('graph_dispatch_requests')) throw new Error(sql);
       let selected = rows.filter((row) => row.company_id === values[0]);
       if (sql.includes('idempotency_key=$2')) selected = selected.filter((row) => row.idempotency_key === values[1]);

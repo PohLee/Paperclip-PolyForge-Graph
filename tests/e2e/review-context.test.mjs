@@ -1,3 +1,4 @@
+import { graphFixtureWrite } from '../helpers/graph-state-write.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GraphEngine } from '../../src/core/index.mjs';
@@ -80,8 +81,7 @@ test('supervisor child API exposes only its active work and withholds author sel
     },
     async execute(sql, args) {
       assert.match(sql, /graph_state/);
-      if (state.revision !== args[3]) return { rowCount: 0 };
-      state = JSON.parse(args[2]); return { rowCount: 1 };
+      return graphFixtureWrite(state, args, next => { state = next; });
     },
   }, issues: { assertCheckoutOwner: async ({ actorAgentId, actorRunId }) => {
     assert.equal(actorAgentId, reviewer.id);

@@ -1,3 +1,4 @@
+import { graphFixtureWrite } from '../helpers/graph-state-write.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import plugin from '../../src/plugin/worker.mjs';
@@ -27,11 +28,7 @@ test('agent cannot omit Graph run ID for a dispatched child issue', async () => 
       },
       async execute(sql, args) {
         if (!sql.includes('graph_state')) throw new Error(`Unexpected write: ${sql}`);
-        if (sql.includes('INSERT') && !state || sql.includes('UPDATE') && state?.revision === args[3]) {
-          state = JSON.parse(args[2]);
-          return { rowCount: 1 };
-        }
-        return { rowCount: 0 };
+        return graphFixtureWrite(state, args, next => { state = next; });
       },
     },
     issues: {
@@ -72,11 +69,7 @@ async function decisionWorker(state, issues, ownerId = 'project-owner') {
         return [];
       },
       async execute(sql, args) {
-        if (sql.includes('UPDATE') && state.revision === args[3]) {
-          Object.assign(state, JSON.parse(args[2]));
-          return { rowCount: 1 };
-        }
-        return { rowCount: 0 };
+        return graphFixtureWrite(state, args, next => Object.assign(state, next));
       },
     },
     issues: { get: async id => ({ id }), ...issues },

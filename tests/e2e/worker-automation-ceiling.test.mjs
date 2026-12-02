@@ -1,3 +1,4 @@
+import { graphFixtureWrite } from '../helpers/graph-state-write.mjs';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -41,9 +42,7 @@ test('the worker starts assisted verification and checks current project config 
       if (sql.includes('DELETE FROM plugin_test.graph_dispatch_slot')) return { rowCount: 0 };
       if (sql.includes('UPDATE plugin_test.graph_dispatch SET checkout_verified_at')) return { rowCount: 1 };
       assert.ok(sql.includes('graph_state'), sql);
-      if (document?.revision !== expectedRevision) return { rowCount: 0 };
-      document = JSON.parse(value);
-      return { rowCount: 1 };
+      return graphFixtureWrite(document, [company, key, value, expectedRevision], next => { document = next; });
     },
   };
   await plugin.definition.setup({ manifest, db, logger: { warn() {} },

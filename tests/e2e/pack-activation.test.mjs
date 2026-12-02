@@ -1,3 +1,4 @@
+import { graphFixtureWrite } from '../helpers/graph-state-write.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises';
@@ -49,12 +50,10 @@ test('New run projects company activation and the worker rechecks it after a ver
       return sql.includes('graph_state') && state
         ? [{ revision: state.revision, document: structuredClone(state) }] : [];
     },
-    async execute(sql, [companyId, , document, expectedRevision]) {
+    async execute(sql, [companyId, revision, document, expectedRevision]) {
       if (sql.includes('DELETE FROM plugin_test.graph_dispatch_slot')) return { rowCount: 0 };
       assert.ok(sql.includes('graph_state'), `Unexpected database mutation: ${sql}`);
-      if (states.get(companyId)?.revision !== expectedRevision) return { rowCount: 0 };
-      states.set(companyId, JSON.parse(document));
-      return { rowCount: 1 };
+      return graphFixtureWrite(states.get(companyId), [companyId, revision, document, expectedRevision], next => states.set(companyId, next));
     },
   }, issues: { get: async id => ({ id, projectId: 'project' }), list: async () => [],
     create: async () => ({ id: 'planned-issue' }) },

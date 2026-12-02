@@ -1,3 +1,4 @@
+import { graphFixtureWrite } from '../helpers/graph-state-write.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import plugin from '../../src/plugin/worker.mjs';
@@ -23,10 +24,7 @@ test('worker registers native company-scoped event, jobs, webhook, and channel r
       async execute(sql, args) {
         if (sql.includes('graph_channel_config')) { configs.set(args[0], JSON.parse(args[1])); return { rowCount: 1 }; }
         if (sql.includes('graph_state')) {
-          if (sql.includes('INSERT') && !states.has(args[0]) || sql.includes('UPDATE') && states.get(args[0])?.revision === args[3]) {
-            states.set(args[0], JSON.parse(args[2])); return { rowCount: 1 };
-          }
-          return { rowCount: 0 };
+          return graphFixtureWrite(states.get(args[0]), args, next => states.set(args[0], next));
         }
         throw new Error(`Unexpected write: ${sql}`);
       } },

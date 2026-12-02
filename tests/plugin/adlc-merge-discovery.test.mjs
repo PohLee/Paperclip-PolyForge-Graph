@@ -51,7 +51,7 @@ async function migratedHost(t) {
   let interrupt = null;
   const observedDb = { namespace,
     async query(statement, args) {
-      if (statement.includes('SELECT revision, document')) snapshotReads.push(args[0]);
+      if (statement.includes('SELECT revision, document') && args[1] === -1 && args[2] === null) snapshotReads.push(args[0]);
       return db.query(statement, args);
     },
     async execute(statement, args) {
@@ -358,7 +358,7 @@ test('worker discovers the four governed producers through migrated PostgreSQL',
   assertFrozen(approved.decision, other);
   await publish(other, approved.decision);
 
-  const [interruptedRunId, nextRunId] = Object.keys((await fixtures[0].store.read()).runs);
+  const [interruptedRunId, nextRunId] = Object.keys((await fixtures[0].store.read()).runs).sort();
   h.interrupt('INSERT INTO ' + h.namespace + '.adlc_merge_requests', h.companyId);
   await h.discover();
   assert.equal(h.warnings.filter(row => row.message.includes('discovery failed')).length, 1);

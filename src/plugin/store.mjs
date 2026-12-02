@@ -1,3 +1,4 @@
+import { assembleState, changedStateParts } from './state-parts.mjs';
 import { canonical } from '../core/canonical.mjs';
 import { RevisionConflict, normalizeDeliveryLimits } from '../core/index.mjs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -54,7 +55,7 @@ export async function appendDispatchRequest(db, request) {
     packId, packVersion, graphId, graphVersion });
   if (key) {
     const legacyRows = await db.query(
-      `SELECT document #> ARRAY['idempotency', $2::text] AS saved FROM ${table(db.namespace, 'graph_state')} WHERE company_id=$1`,
+      `SELECT document AS saved FROM ${table(db.namespace, 'graph_state')} WHERE company_id=$1 AND section='idempotency' AND entry=$2`,
       [companyId, `decision:${key}`],
     );
     const saved = legacyRows[0]?.saved;
@@ -104,42 +105,105 @@ export class PaperclipStore {
   constructor(db, companyId) { this.db = db; this.companyId = companyId; }
 
   async read() {
-    const rows = await this.db.query(
-      `SELECT revision, document FROM ${table(this.db.namespace, 'graph_state')} WHERE company_id = $1`,
-      [this.companyId],
-    );
-    const row = rows[0];
-    if (!row) return null;
-    const state = typeof row.document === 'string' ? JSON.parse(row.document) : row.document;
-    if (Number(row.revision) !== state.revision) throw new Error('Graph state revision mismatch');
+    const name = table(this.db.namespace, 'graph_state');
+    let state = this.snapshot;
+    // Page large histories over the host RPC. If a writer overtakes a page,
+    // its newer revision is included in the next pass before publishing the snapshot.
+    for (;;) {
+      const since = state?.revision ?? -1;
+      let afterSection = null, afterEntry = null, through = null;
+      const rows = [];
+      do {
+        const page = await this.db.query(`WITH candidates AS MATERIALIZED (
+          SELECT revision, document, section, entry FROM ${name} WHERE company_id=$1 AND revision>$2
+            AND ($3::text IS NULL OR (section,entry)>($3,$4)) AND ($5::bigint IS NULL OR revision<=$5)
+          ORDER BY section,entry LIMIT 33
+        ), sized AS (SELECT *, row_number() OVER w AS n, count(*) OVER () AS total,
+          sum(octet_length(document::text)) OVER (ORDER BY section,entry ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS preceding_bytes
+          FROM candidates WINDOW w AS (ORDER BY section,entry))
+        SELECT revision,document,section,entry,n<total AS more FROM sized
+        WHERE n<=32 AND COALESCE(preceding_bytes,0)<1048576 ORDER BY section,entry`,
+        [this.companyId, since, afterSection, afterEntry, through]);
+        if (!page.length) break;
+        through ??= Number(page[0].revision);
+        rows.push(...page);
+        if (!page.at(-1).more) break;
+        afterSection = page.at(-1).section;
+        afterEntry = page.at(-1).entry;
+      } while (true);
+      if (rows.length) state = assembleState(rows, state);
+      if (afterSection === null) break;
+    }
+    if (state && (!this.snapshot || this.snapshot.revision < state.revision)) this.snapshot = state;
+    return state ? structuredClone(state) : null;
+  }
+
+  async readRunState(runId) {
+    const name = table(this.db.namespace, 'graph_state');
+    // One MVCC snapshot includes the leaf, all parents and the delivery clocks.
+    // Only unmigrated child clocks need the historical ancestor pause events.
+    const rows = await this.db.query(`WITH RECURSIVE lineage(entry,document) AS (
+      SELECT entry,document FROM ${name} WHERE company_id=$1 AND section='runs' AND entry=$2
+      UNION
+      SELECT p.entry,p.document FROM ${name} p JOIN lineage c
+        ON p.entry=c.document#>>'{parentWorkflow,runId}' WHERE p.company_id=$1 AND p.section='runs'
+    ) SELECT revision,document,section,entry FROM ${name}
+      WHERE company_id=$1 AND (section='' OR (section='runs' AND entry IN (SELECT entry FROM lineage))
+        OR (section='deliveries' AND entry IN (SELECT document->>'deliveryKey' FROM lineage))
+        OR (((section='audit' AND document->>'runId' IN (SELECT entry FROM lineage))
+            OR (section='control.audit' AND document#>>'{newRef,runId}' IN (SELECT entry FROM lineage)))
+          AND EXISTS (SELECT 1 FROM lineage WHERE document#>>'{parentWorkflow,runId}' IS NOT NULL
+            AND document#>>'{deliveryClock,ancestorHoldsAccounted}' IS DISTINCT FROM 'true')))`, [this.companyId, runId]);
+    const state = assembleState(rows);
+    if (state) state.audit = Object.values(state.audit);
+    if (state?.control?.audit) state.control.audit = Object.values(state.control.audit);
     return state;
+  }
+
+  async readDeliveryRuns(deliveryKey) {
+    const rows = await this.db.query(`SELECT revision,document,section,entry FROM ${table(this.db.namespace, 'graph_state')}
+      WHERE company_id=$1 AND (section='' OR (section='runs' AND document->>'deliveryKey'=$2
+        AND document->>'status' IN ('running','paused')))`, [this.companyId, deliveryKey]);
+    return assembleState(rows);
+  }
+
+  async readControlMetadata() {
+    const rows = await this.db.query(`SELECT document->'control' AS control FROM ${table(this.db.namespace, 'graph_state')}
+      WHERE company_id=$1 AND section=''`, [this.companyId]);
+    return rows[0]?.control;
   }
 
   async write(state, expectedRevision) {
     if (state.revision !== expectedRevision + 1) throw new Error('Graph state revision must advance by one');
-    const payload = JSON.stringify(state);
+    const name = table(this.db.namespace, 'graph_state');
     if (expectedRevision === 0) {
-      const inserted = await this.db.execute(
-        `INSERT INTO ${table(this.db.namespace, 'graph_state')} (company_id, revision, document)
-         VALUES ($1, $2, $3::jsonb) ON CONFLICT (company_id) DO NOTHING`,
-        [this.companyId, state.revision, payload],
-      );
-      if (inserted.rowCount === 1) return;
-    } else {
-      const updated = await this.db.execute(
-        `UPDATE ${table(this.db.namespace, 'graph_state')}
-         SET revision = $2, document = $3::jsonb, updated_at = now()
-         WHERE company_id = $1 AND revision = $4`,
-        [this.companyId, state.revision, payload, expectedRevision],
-      );
-      if (updated.rowCount === 1) return;
+      await this.db.execute(`INSERT INTO ${name} (company_id,revision,document)
+        VALUES ($1,0,'{"revision":0}'::jsonb) ON CONFLICT DO NOTHING`, [this.companyId]);
     }
-    throw new RevisionConflict();
+    if (expectedRevision && this.snapshot?.revision !== expectedRevision) await this.read();
+    const prior = this.snapshot;
+    if (prior && prior.revision !== expectedRevision) throw new RevisionConflict();
+    const changes = changedStateParts(prior, state);
+    const result = await this.db.execute(`INSERT INTO ${name} (company_id,revision,section,entry,document)
+      SELECT $1,$2,part.section,part.entry,COALESCE(part.document,'null'::jsonb) FROM
+        (SELECT company_id FROM ${name} WHERE company_id=$1 AND section='' AND revision=$4 FOR UPDATE) locked
+        CROSS JOIN jsonb_to_recordset($3::jsonb) AS part(section text,entry text,document jsonb)
+      ON CONFLICT (company_id,section,entry) DO UPDATE SET
+        revision=EXCLUDED.revision,document=EXCLUDED.document,updated_at=now()`,
+      [this.companyId, state.revision, JSON.stringify(changes), expectedRevision]);
+    if (!result.rowCount) throw new RevisionConflict();
+    if (!this.snapshot || this.snapshot.revision < state.revision) this.snapshot = structuredClone(state);
   }
 }
 
+export async function companiesWithTemporaryWork(db) {
+  const rows = await db.query(`SELECT DISTINCT company_id FROM ${table(db.namespace, 'graph_temporary_agent_launch')}
+    WHERE status<>'closed' ORDER BY company_id`);
+  return rows.map(row => field(row, 'company_id', 'companyId'));
+}
+
 export async function listGraphCompanies(db) {
-  const rows = await db.query(`SELECT company_id FROM ${table(db.namespace, 'graph_state')}`);
+  const rows = await db.query(`SELECT company_id FROM ${table(db.namespace, 'graph_state')} WHERE section=''`);
   return rows.map((row) => field(row, 'company_id', 'companyId')).filter((id) => typeof id === 'string' && id);
 }
 
@@ -320,7 +384,7 @@ export async function reconcileDispatchSlots(db, companyId, deliveryKey, liveAtt
   if (!Number.isSafeInteger(revision)) throw new Error('Graph revision required to reconcile dispatch slots');
   await db.execute(`DELETE FROM ${table(db.namespace, 'graph_dispatch_slot')}
     WHERE company_id=$1 AND delivery_key=$2
-      AND EXISTS (SELECT 1 FROM ${table(db.namespace, 'graph_state')} WHERE company_id=$1 AND revision=$4)
+      AND EXISTS (SELECT 1 FROM ${table(db.namespace, 'graph_state')} WHERE company_id=$1 AND section='' AND revision=$4)
       AND NOT (attempt_key IN (SELECT value FROM jsonb_array_elements_text($3::jsonb)))`,
   [companyId, deliveryKey, JSON.stringify(liveAttemptKeys), revision]);
   const rows = await db.query(`SELECT attempt_key FROM ${table(db.namespace, 'graph_dispatch_slot')}
@@ -451,14 +515,14 @@ export async function pendingMergeDiscovery(db, limit) {
   const rows = await db.query(
     `SELECT s.company_id, d.last_revision FROM ${table(db.namespace, 'graph_state')} s
      LEFT JOIN ${table(db.namespace, 'adlc_merge_discovery')} d USING (company_id)
-     WHERE s.revision > COALESCE(d.last_revision, 0)
+     WHERE s.section='' AND s.revision > COALESCE(d.last_revision, 0)
      ORDER BY d.updated_at NULLS FIRST, s.updated_at, s.company_id LIMIT $1`, [limit]);
   return rows.map(row => ({ companyId: row.company_id, lastRevision: row.last_revision }));
 }
 
 function graphRevisionMatches(db, revisionParameter) {
   return `EXISTS (SELECT 1 FROM ${table(db.namespace, 'graph_state')}
-    WHERE company_id=$1 AND revision=$${revisionParameter} FOR SHARE)`;
+    WHERE company_id=$1 AND section='' AND revision=$${revisionParameter} FOR SHARE)`;
 }
 
 export async function saveMergeRequest(db, companyId, revision, row) {

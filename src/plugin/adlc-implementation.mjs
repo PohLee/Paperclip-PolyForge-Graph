@@ -19,27 +19,41 @@ export function pullPins(body) {
   return pins;
 }
 
-function journal(db, repositoryId, pullNumber) {
+class MergeOwnershipConflict extends Error {
+  constructor(reason) { super(reason); this.reason = reason; }
+}
+
+export function implementationJournal(db, companyId, repositoryId, pullNumber) {
   const name = table(db.namespace, 'adlc_implementation_receipts');
-  const key = [repositoryId, pullNumber];
+  const key = [repositoryId, pullNumber, companyId];
   let previous = null;
+  async function readOwned() {
+    const rows = await db.query(`SELECT owner_company_id IS NULL AS unresolved, owner_company_id=$3 AS owned,
+      CASE WHEN owner_company_id=$3 THEN receipt END AS receipt FROM ${name} WHERE repository_id=$1 AND pull_number=$2`, key);
+    if (rows.length && !rows[0].owned) {
+      throw new MergeOwnershipConflict(rows[0].unresolved ? 'unattributed-legacy-receipt' : 'pr-owned-by-another-company');
+    }
+    const receipt = rows[0]?.receipt ?? null;
+    return typeof receipt === 'string' ? JSON.parse(receipt) : receipt;
+  }
   return {
     async get() {
-      const rows = await db.query('SELECT receipt FROM ' + name + ' WHERE repository_id=$1 AND pull_number=$2', key);
-      previous = rows[0]?.receipt ?? null;
-      if (typeof previous === 'string') previous = JSON.parse(previous);
+      previous = await readOwned();
       return previous;
     },
     async set(_, value) {
       const result = previous === null
-        ? await db.execute('INSERT INTO ' + name + ' VALUES ($1,$2,$3::jsonb) ON CONFLICT DO NOTHING', [...key, JSON.stringify(value)])
-        : await db.execute('UPDATE ' + name + ' SET receipt=$3::jsonb WHERE repository_id=$1 AND pull_number=$2 AND receipt=$4::jsonb',
+        ? await db.execute('INSERT INTO ' + name + ' (repository_id,pull_number,owner_company_id,receipt) VALUES ($1,$2,$3,$4::jsonb) ON CONFLICT DO NOTHING', [...key, JSON.stringify(value)])
+        : await db.execute('UPDATE ' + name + ' SET receipt=$4::jsonb WHERE repository_id=$1 AND pull_number=$2 AND owner_company_id=$3 AND receipt=$5::jsonb',
           [...key, JSON.stringify(value), JSON.stringify(previous)]);
-      if (result.rowCount !== 1) throw new Error('Concurrent merge receipt update');
+      if (result.rowCount !== 1) {
+        await readOwned();
+        throw new Error('Concurrent merge receipt update');
+      }
       previous = value;
     },
     async delete() {
-      const result = await db.execute('DELETE FROM ' + name + ' WHERE repository_id=$1 AND pull_number=$2 AND receipt=$3::jsonb',
+      const result = await db.execute('DELETE FROM ' + name + ' WHERE repository_id=$1 AND pull_number=$2 AND owner_company_id=$3 AND receipt=$4::jsonb',
         [...key, JSON.stringify(previous)]);
       if (result.rowCount !== 1) throw new Error('Concurrent merge receipt update');
       previous = null;
@@ -72,7 +86,7 @@ async function connection(host, companyId, run, repository, pullNumber, write = 
         if (!folder) throw new Error('Missing contract folder');
         return JSON.parse(await readFile(folder + '/product/criteria.json'));
       } },
-    receipts: journal(host.db, project.githubRepositoryId, pullNumber), readBlobResponse: readGitHubBlob,
+    receipts: implementationJournal(host.db, companyId, project.githubRepositoryId, pullNumber), readBlobResponse: readGitHubBlob,
   });
   async function snapshot() {
     const baseSha = await github.getRef({ repository, ref: 'refs/heads/main' });
@@ -222,7 +236,7 @@ export function implementationServices(host, { companyId, run }, engineFor) {
 export async function executeImplementationRequests({ host, engineFor, resolveAdapter, runtimeBindingError }) {
   const queue = table(host.db.namespace, 'adlc_merge_requests');
   const rows = await host.db.query('SELECT * FROM ' + queue +
-    " WHERE kind='implementation_merge_request' AND disposition='admitted' AND execution_state IS DISTINCT FROM 'recorded' ORDER BY updated_at LIMIT 100");
+    " WHERE kind='implementation_merge_request' AND disposition='admitted' AND execution_state IS DISTINCT FROM 'recorded' AND execution_state IS DISTINCT FROM 'ownership-conflict' ORDER BY updated_at LIMIT 100");
   for (const row of rows) {
     const { company_id: companyId, run_id: runId } = row;
     const filter = " WHERE company_id=$1 AND run_id=$2 AND node_id=$3 AND attempt_index=$4 AND kind=$5 AND fingerprint=$6 AND disposition='admitted'";
@@ -261,12 +275,14 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
           resolveAuthor: login => Object.hasOwn(project.githubAuthors ?? {}, login.toLowerCase()) ? project.githubAuthors[login.toLowerCase()] : null });
       }
       await host.db.execute('UPDATE ' + queue + ' SET execution_state=$7, execution_reason=NULL, updated_at=now()' + filter +
-        " AND execution_state IS DISTINCT FROM 'recorded'",
+        " AND execution_state IS DISTINCT FROM 'recorded' AND execution_state IS DISTINCT FROM 'ownership-conflict'",
         [...subject, approved ? 'recorded' : null]);
     } catch (error) {
       host.logger?.warn?.('ADLC implementation verification deferred', { companyId, runId, error: errorSummary(error) });
-      await host.db.execute('UPDATE ' + queue + " SET execution_state='verification-failed', execution_reason='implementation-verification-pending', updated_at=now()" + filter +
-        " AND execution_state IS DISTINCT FROM 'recorded'", subject);
+      const conflict = error instanceof MergeOwnershipConflict;
+      await host.db.execute('UPDATE ' + queue + ' SET execution_state=$7, execution_reason=$8, updated_at=now()' + filter +
+        " AND execution_state IS DISTINCT FROM 'recorded' AND execution_state IS DISTINCT FROM 'ownership-conflict'", [...subject, conflict ? 'ownership-conflict' : 'verification-failed',
+        conflict ? error.reason : 'implementation-verification-pending']);
     }
   }
 }

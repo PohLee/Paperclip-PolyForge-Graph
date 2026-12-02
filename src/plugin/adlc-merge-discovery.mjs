@@ -205,7 +205,8 @@ export async function discoverAdlcMerges({ host, resolveAdapter, runtimeBindingE
       const config = await host.config?.get(companyId);
       const decisions = new Map(snapshot.decisions.map(decision => [decision.id, decision]));
       let failed = false;
-      for (const run of Object.values(snapshot.runs)) {
+      for (const runId of Object.keys(snapshot.runs).sort()) {
+        const run = snapshot.runs[runId];
         if (!await discoverRun({ host, companyId, revision: snapshot.revision, run, runs: snapshot.runs,
           config, decisions, resolveAdapter, runtimeBindingError })) failed = true;
       }

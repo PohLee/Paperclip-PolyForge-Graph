@@ -1,3 +1,4 @@
+import { isRecoveryHeartbeat, provisionRecovery, recoverCompany } from './company-recovery.mjs';
 import { verificationPolicy } from '../host/verification-policy.mjs';
 import { githubAppConfigErrors } from './github-app-config.mjs';
 import { projectGitHubAccess } from './project-github.mjs';
@@ -47,7 +48,7 @@ import {
   PaperclipStore, getDispatch, getGraphConfig, setGraphConfig, compareAndSetGraphConfig, patchGraphRoleBindings,
   getDispatchForRunIssue, hasDispatchForIssue,
   appendDispatchRequest, listDispatchRequests, getEvidenceProviders, setEvidenceProviders,
-  listGraphCompanies, getPackRuntime, recordPackRuntime, listMergeRequests,
+  companiesWithTemporaryWork, getPackRuntime, recordPackRuntime, listMergeRequests,
 } from './store.mjs';
 
 let host;
@@ -96,9 +97,9 @@ async function loadCompanyCapabilities(companyId) {
   const sessions = host.agents?.sessions;
   if (['create', 'sendMessage', 'close', 'list'].every((method) => typeof sessions?.[method] === 'function')) {
     const config = await getGraphConfig(host.db, companyId);
-    const state = await new PaperclipStore(host.db, companyId).read();
-    const ceoId = state?.control?.organization?.ceo?.id;
-    const policy = state?.control?.shadowPolicy;
+    const control = await new PaperclipStore(host.db, companyId).readControlMetadata();
+    const ceoId = control?.organization?.ceo?.id;
+    const policy = control?.shadowPolicy;
     if (policy?.enabled && ceoId && config.roleBindings?.ceo === ceoId) {
       const boundIds = [...new Set(Object.values(config.roleBindings ?? {}))]
         .filter((id) => typeof id === 'string' && id !== ceoId);
@@ -109,7 +110,9 @@ async function loadCompanyCapabilities(companyId) {
             capabilities['shadow-review-execution'] = '1.0.0';
             break;
           }
-        } catch { /* An unavailable native scope cannot advertise execution. */ }
+        } catch (error) {
+          if (/INVOCATION_SCOPE_DENIED|invocation scope/i.test(String(error?.code) + ' ' + errorMessage(error))) throw error;
+        }
       }
     }
   }
@@ -333,7 +336,7 @@ async function command({ companyId, issueId, body, hostActor }) {
         { kind: 'managed_skills', ids: skills.map((item) => item.skillId) },
         { kind: 'pack', id: pack.id, version: pack.version, roleBindings }],
       idempotencyKey: string(payload.idempotencyKey) && `${payload.idempotencyKey}:result` });
-    return { agents, skills, roleBindings };
+    return { agents, skills, roleBindings, recoveryAgent: await provisionRecovery(host, companyId) };
   }
   if (operation === 'reload-pack') {
     if (!isAdministrator) throw new AuthorizationError('Only a company owner or admin may reload the Pack');
@@ -854,7 +857,26 @@ const plugin = definePlugin({
     for (const type of ['agent.run.finished', 'agent.run.failed', 'agent.run.cancelled']) {
       ctx.events.on(type, async event => {
         if (!event.companyId) return;
-        await temporaryAgentRuntime.reconcile({ companyId: event.companyId });
+        const companyId = event.companyId;
+        if (await isRecoveryHeartbeat(host, event)) {
+          const { engine, control } = await engineFor(companyId);
+          const config = await getGraphConfig(host.db, companyId);
+          const dispatchReady = (...args) => dispatch.dispatchAfterCommit(...args);
+          await recoverCompany({ db: host.db, companyId,
+            async dispatchRun(id) {
+              const run = await engine.getRun(id);
+              if (run?.status === 'paused') {
+                await syncGraphDecision({ host, companyId, run, engine, control, config, trustedActor, dispatchReady });
+              } else if (run?.status === 'running') await dispatchReady(companyId, engine, run.id, config);
+            },
+            reconcileProducts: () => syncProductDecisionCards({ host, companyId, engine, control, config, trustedActor }),
+            reconcileShadows: () => shadowRuntime.reconcile({ companyId }),
+            warn: (kind, error, runId) => host.logger.warn('Company Graph recovery deferred',
+              { companyId, runId, kind, error: errorMessage(error) }),
+          });
+          return;
+        }
+        await temporaryAgentRuntime.reconcile({ companyId });
         const { engine, store } = await engineFor(event.companyId);
         const state = await store.read();
         if (!state?.decisions?.some(item => item.type === 'model-seat-dispatch')) return;
@@ -877,59 +899,13 @@ const plugin = definePlugin({
       return implementationTick;
     });
     ctx.jobs.register('adlc-contract-verify', contractVerify.tick);
-    ctx.jobs.register('product-decision-reconcile', async () => {
-      for (const companyId of await listGraphCompanies(ctx.db)) {
-        try {
-          const { engine, control, store } = await engineFor(companyId);
-          const config = await getGraphConfig(ctx.db, companyId);
-          await syncProductDecisionCards({ host, companyId, engine, control, config, trustedActor });
-          const state = await store.read();
-          for (const run of Object.values(state?.runs ?? {})) {
-            try {
-              if (run.status === 'paused' && run.pendingHuman?.kind === 'decision') {
-                const node = run.graph.nodes.find(item => item.id === run.pendingHuman.nodeId);
-                const confirmation = await confirmGate({ companyId, engine, run, node, config });
-                if (!confirmation?.consumed) continue;
-              } else if (run.status !== 'running') continue;
-              await dispatch.dispatchAfterCommit(companyId, engine, run.id, config);
-            }
-            catch (error) {
-              ctx.logger.warn('Product Decision Graph dispatch requires attention',
-                { companyId, runId: run.id, error: errorMessage(error) });
-            }
-          }
-        } catch (error) {
-          ctx.logger.warn('Product Decision reconciliation requires attention',
-            { companyId, error: errorMessage(error) });
-        }
-      }
-    });
-    ctx.jobs.register('shadow-reconcile', async () => {
-      for (const companyId of await listGraphCompanies(ctx.db)) {
-        try {
-          await shadowRuntime.reconcile({ companyId });
-          const { engine, store } = await engineFor(companyId);
-          const state = await store.read();
-          const config = await getGraphConfig(ctx.db, companyId);
-          for (const run of Object.values(state?.runs ?? {})) {
-            if (run.status === 'running' && run.graph?.nodes?.some(node => node.shadow)) {
-              await dispatch.dispatchAfterCommit(companyId, engine, run.id, config);
-            }
-          }
-        } catch (error) {
-          ctx.logger.warn('Company Shadow recovery requires attention', { companyId, error: errorMessage(error) });
-        }
-      }
-    });
     ctx.jobs.register('temporary-agent-reconcile', async () => {
-      for (const companyId of await listGraphCompanies(ctx.db)) {
+      for (const companyId of await companiesWithTemporaryWork(ctx.db)) {
         try { await temporaryAgentRuntime.reconcile({ companyId, allowNativeEffects: false }); }
         catch (error) { ctx.logger.warn('Temporary execution recovery requires attention',
           { companyId, error: errorMessage(error) }); }
       }
     });
-    // Recovery is explicit through an authorized Graph command. Setup timers
-    // inherit an expired invocation scope and can strand a wake claim.
   },
   async onWebhook(input) {
     await channelBridge.handleWebhook(input);

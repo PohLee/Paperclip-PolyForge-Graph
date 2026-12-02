@@ -67,15 +67,18 @@ export async function finalizePackRuntimeValidation(db, { companyId, runId, expe
   const issuesJson = json(validation.issues);
   const refsJson = json(validation.validatedSubjectRefs);
 
-  const claim = await db.execute(`UPDATE ${stateTable} SET
-      revision=revision+1,
-      document=jsonb_set(
-        jsonb_set(document, ARRAY['revision'], to_jsonb(revision+1), true),
-        ARRAY['runs',$2,'hostValidationId'], to_jsonb($4::text), true),
-      updated_at=now()
-    WHERE company_id=$1 AND revision=$3::bigint AND document #> ARRAY['runs',$2] IS NOT NULL`,
-    [companyId, runId, expectedStateRevision, validationToken]);
-  if (claim.rowCount !== 1) return { committed: false };
+  const claim = await db.execute(`INSERT INTO ${stateTable} (company_id,section,entry,revision,document)
+    SELECT $1,part.section,part.entry,$3::bigint+1,
+      CASE WHEN part.section='' THEN jsonb_set(part.document,'{revision}',to_jsonb($3::bigint+1))
+        ELSE jsonb_set(part.document,'{hostValidationId}',to_jsonb($4::text)) END
+    FROM (SELECT company_id FROM ${stateTable}
+      WHERE company_id=$1 AND section='' AND revision=$3 FOR UPDATE) locked
+    JOIN ${stateTable} part ON part.company_id=locked.company_id
+    WHERE (part.section='' OR (part.section='runs' AND part.entry=$2))
+      AND EXISTS (SELECT 1 FROM ${stateTable} r WHERE r.company_id=$1 AND r.section='runs' AND r.entry=$2 AND r.document->>'id'=$2)
+    ON CONFLICT (company_id,section,entry) DO UPDATE SET revision=EXCLUDED.revision,
+      document=EXCLUDED.document,updated_at=now()`, [companyId, runId, expectedStateRevision, validationToken]);
+  if (claim.rowCount !== 2) return { committed: false };
 
   const logged = await db.execute(`INSERT INTO ${auditTable}
       (company_id,graph_run_id,validation_revision,validation_token,status,source_graph_revision,source_digest,
@@ -89,8 +92,9 @@ export async function finalizePackRuntimeValidation(db, { companyId, runId, expe
         FROM ${runtimeTable} r WHERE r.company_id=$1 AND r.graph_run_id=$2),
       $8::jsonb,$9,$10::jsonb,$11::jsonb
     WHERE EXISTS (SELECT 1 FROM ${stateTable}
-      WHERE company_id=$1 AND revision=$3::bigint+1
-        AND document #>> ARRAY['runs',$2,'hostValidationId']=$5::uuid::text)`,
+      WHERE company_id=$1 AND section='' AND revision=$3::bigint+1)
+      AND EXISTS (SELECT 1 FROM ${stateTable} WHERE company_id=$1 AND section='runs'
+        AND entry=$2 AND document->>'hostValidationId'=$5::uuid::text)`,
     [companyId, runId, expectedStateRevision, sourceDigest, validationToken, validation.status, identityJson,
       actorJson, reason.trim(), issuesJson, refsJson]);
   if (logged.rowCount !== 1) return { committed: false };

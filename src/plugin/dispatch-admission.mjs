@@ -7,7 +7,8 @@ const attemptKey = (runId, nodeId, attempt, phase) => JSON.stringify([runId, nod
 export function createDispatchAdmission(persistence, currentDispatches) {
   async function prepare(companyId, run) {
     const cap = run.deliveryLimits?.parallelAgents ?? DELIVERY_LIMITS.parallelAgents;
-    const state = await persistence.readState?.(companyId);
+    const state = persistence.readDeliveryRuns ? await persistence.readDeliveryRuns(companyId, run.deliveryKey)
+      : await persistence.readState?.(companyId);
     const runs = run.deliveryKey
       ? Object.values(state?.runs ?? { [run.id]: run }).filter((other) => other.deliveryKey === run.deliveryKey)
       : [run];

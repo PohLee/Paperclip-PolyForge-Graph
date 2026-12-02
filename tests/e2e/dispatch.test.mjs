@@ -1,3 +1,4 @@
+import { graphFixtureWrite } from '../helpers/graph-state-write.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -193,8 +194,12 @@ function workerDatabase(f, { effects, persistence }, { onEffectDelete } = {}) {
     async execute(sql, args = []) {
       if (sql.startsWith('DELETE FROM plugin_test.graph_dispatch_slot')) return { rowCount: 0 };
       if (sql.includes('graph_state')) {
-        try { await f.engine.store.write(JSON.parse(args[2]), args[3] ?? 0); return { rowCount: 1 }; }
+        const state = await f.engine.store.read();
+        let next;
+        const result = graphFixtureWrite(state, args, value => { next = value; });
+        if (next) try { await f.engine.store.write(next, args[3]); }
         catch (error) { if (error instanceof RevisionConflict) return { rowCount: 0 }; throw error; }
+        return result;
       }
       if (sql.includes('graph_issue_assignment')) {
         if (sql.includes('INSERT INTO')) await assignment.persistence.retireAssignment(...args);

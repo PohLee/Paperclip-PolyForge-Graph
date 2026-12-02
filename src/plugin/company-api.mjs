@@ -1,3 +1,4 @@
+import { provisionRecovery } from './company-recovery.mjs';
 import { startRunReceipt } from '../core/workflow-runtime.mjs';
 import { automationMetrics } from '../core/automation-metrics.mjs';
 import { modelSeatRules } from './trusted-pack-adapters.mjs';
@@ -578,7 +579,8 @@ export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, g
         roleBindings = { ...latest.roleBindings, ...assignments };
         await setConfig(host.db, companyId, { ...latest, roleBindings });
       }
-      return { packId: pack.id, version: pack.version, ceo, agents, skills, roleBindings };
+      return { packId: pack.id, version: pack.version, ceo, agents, skills, roleBindings,
+        recoveryAgent: await provisionRecovery(host, companyId) };
     }
     if (operation === 'configure-organization') {
       admin();
