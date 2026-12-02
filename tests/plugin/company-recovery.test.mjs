@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { PaperclipStore } from '../../src/plugin/store.mjs';
 import { implementationJournal } from '../../src/plugin/adlc-implementation.mjs';
-import { isRecoveryHeartbeat, recoverCompany } from '../../src/plugin/company-recovery.mjs';
+import { isRecoveryHeartbeat, recoverCompany, reportMissingRecovery } from '../../src/plugin/company-recovery.mjs';
 import { createPostgresShadowDatabase, postgresShadowAvailable } from '../helpers/postgres-shadow.mjs';
 
 test('only a native timer event for the managed company recovery agent starts the sweep', async () => {
@@ -106,4 +106,42 @@ postgres('upgrade preserves legacy history and only attributes receipts with one
   assert.deepEqual(await new PaperclipStore(db, companyId).read(), source);
   assert.deepEqual(await implementationJournal(db, companyId, '1', 1).get(), {runId:'mine'});
   for (const pull of [2,3]) await assert.rejects(implementationJournal(db, companyId, '1', pull).get(), /unattributed/);
+});
+
+
+postgres('old companies without a recovery heartbeat get actionable throttled warnings', async t => {
+  const { db, sql, namespace, companyId, otherCompanyId } = await createPostgresShadowDatabase(t, {full:true});
+  for (const id of [companyId, otherCompanyId]) await new PaperclipStore(db,id).write({revision:1,control:{companyId:id,enabledPacks:[{packId:'adlc'}]}},0);
+  const warnings = [];
+  const observer = () => reportMissingRecovery(db, (message,{companyId}) => {
+    assert.match(message,/Provision the enabled Pack/); warnings.push(companyId);
+  });
+  const tick = () => recoverCompany({db, companyId, dispatchRun:async()=>{}, reconcileShadows:async()=>{},
+    reconcileProducts:async()=>{}, warn:assert.fail});
+  await tick();
+  await Promise.all([observer(),observer()]);
+  assert.deepEqual(warnings,[otherCompanyId]);
+  await sql.unsafe(`UPDATE ${namespace}.graph_state SET last_recovery_check=now()-interval '6 minutes'
+    WHERE company_id=$1 AND section=''`,[companyId]);
+  await observer();
+  assert.deepEqual(warnings,[otherCompanyId,companyId]);
+  await tick();
+  await observer();
+  assert.equal(warnings.length,2);
+});
+
+
+postgres('a backlog of older human approvals leaves room for newly runnable work on the first heartbeat', async t => {
+  const { db, companyId } = await createPostgresShadowDatabase(t, {full:true});
+  const runs = Object.fromEntries(Array.from({length:200}, (_, i) => {
+    const id = 'approval-' + i;
+    return [id, {id,status:'paused',pendingHuman:{kind:'decision'}}];
+  }));
+  runs.work = {id:'work',status:'running'};
+  await new PaperclipStore(db,companyId).write({revision:1,runs},0);
+  const seen = [];
+  await recoverCompany({db,companyId,dispatchRun:async id=>seen.push(id),reconcileShadows:async()=>{},
+    reconcileProducts:async()=>{},warn:assert.fail});
+  assert.equal(seen.length,4);
+  assert.equal(seen[0],'work');
 });

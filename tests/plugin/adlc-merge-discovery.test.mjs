@@ -2333,7 +2333,12 @@ test('G2 posts open PR success and failure despite unrelated graph activity', po
   assert.deepEqual(github.statuses.map(({ sha, state }) => [sha, state]), [[head, 'success'], [advanced, 'failure']]);
 });
 
-test('G5 worker requires the project opt-in, current PR pins and trusted regression before writing main once', postgresOnly, async t => {
+test('G5 worker requires the project opt-in, current PR pins and trusted regression before writing main once', postgresOnly,
+  t => exerciseImplementationWorker(t, false));
+test('G5 merge worker persists a foreign PR conflict and processes later companies across a failed status write', postgresOnly,
+  t => exerciseImplementationWorker(t, true));
+
+async function exerciseImplementationWorker(t, foreignReceipt) {
   const h = await migratedHost(t);
   const { first, github } = await landFirstContract(h);
   const g4 = await sectionProposal(h, first, github);
@@ -2412,6 +2417,31 @@ test('G5 worker requires the project opt-in, current PR pins and trusted regress
   observedApp = 28;
   bodyPins = pins;
   configured.implementationMergeEnabled = true;
+  if (foreignReceipt) {
+    bodyPins = contractPins;
+    observedApp = configured.evidenceAppId;
+    await h.sql.unsafe(`INSERT INTO ${h.namespace}.adlc_implementation_receipts
+      (repository_id,pull_number,owner_company_id,receipt) VALUES ($1,$2,$3,'{"runId":"private"}')`,
+      [repositoryId, impl.pullNumber, h.otherCompanyId]);
+    const queue = h.namespace + '.adlc_merge_requests';
+    await h.sql.unsafe(`INSERT INTO ${queue} (company_id,run_id,node_id,kind,attempt_index,fingerprint,request_json,
+      disposition,observed_revision,updated_at) VALUES ($1,'next-company','g5','implementation_merge_request',1,
+      'later','{}','admitted',1,now()+interval '1 second')`, [h.otherCompanyId]);
+    h.interrupt('UPDATE ' + queue + ' SET execution_state=$7, execution_reason=$8', h.companyId, 'ownership-conflict');
+    await h.merge();
+    const [next] = await listMergeRequests(h.db, h.otherCompanyId, 'next-company');
+    assert.equal(next.executionState, 'verification-failed', 'the later company was processed during the write outage');
+    assert.equal((await row()).executionState, undefined);
+    await h.merge();
+    assert.equal((await row()).executionState, 'ownership-conflict');
+    assert.equal((await row()).executionReason, 'pr-owned-by-another-company');
+    const timestamp = () => h.sql.unsafe(`SELECT updated_at::text FROM ${queue} WHERE company_id=$1 AND run_id=$2`, [h.companyId, f.run.id]);
+    const [terminal] = await timestamp();
+    await h.merge();
+    assert.equal((await timestamp())[0].updated_at, terminal.updated_at);
+    assert.equal(writes, 0);
+    return;
+  }
   await h.merge();
   assert.equal((await row()).executionState, 'verification-failed');
   bodyPins = contractPins;
@@ -2435,7 +2465,7 @@ test('G5 worker requires the project opt-in, current PR pins and trusted regress
   assert.equal(receipt.autoMerged, false);
   assert.equal((await f.engine.getAudit()).filter(event => event.kind === 'implementation.ci_result' &&
     event.executionId === 'github-check:704').length, 1);
-});
+}
 
 for (const section of ['technical', 'design']) {
   test('publication rejects a ' + section + ' manifest bound to another product', postgresOnly, async t => {

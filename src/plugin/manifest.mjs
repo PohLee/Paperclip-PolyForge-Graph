@@ -120,6 +120,7 @@ const manifest = {
     coreReadTables: ['companies', 'issues', 'agents', 'heartbeat_runs'],
   },
   jobs: [
+    { jobKey: 'graph-recovery-health', displayName: 'Check company recovery heartbeats', schedule: '*/5 * * * *' },
     { jobKey: 'channel-delivery', displayName: 'Deliver company notifications', schedule: '* * * * *' },
     { jobKey: 'outcome-reminders', displayName: 'Queue due outcome reviews', schedule: '0 * * * *' },
     { jobKey: 'strategy-review', displayName: 'Review sourced strategy outcomes', schedule: '15 * * * *' },

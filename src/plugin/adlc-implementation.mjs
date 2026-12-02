@@ -280,9 +280,13 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
     } catch (error) {
       host.logger?.warn?.('ADLC implementation verification deferred', { companyId, runId, error: errorSummary(error) });
       const conflict = error instanceof MergeOwnershipConflict;
-      await host.db.execute('UPDATE ' + queue + ' SET execution_state=$7, execution_reason=$8, updated_at=now()' + filter +
-        " AND execution_state IS DISTINCT FROM 'recorded' AND execution_state IS DISTINCT FROM 'ownership-conflict'", [...subject, conflict ? 'ownership-conflict' : 'verification-failed',
-        conflict ? error.reason : 'implementation-verification-pending']);
+      try {
+        await host.db.execute('UPDATE ' + queue + ' SET execution_state=$7, execution_reason=$8, updated_at=now()' + filter +
+          " AND execution_state IS DISTINCT FROM 'recorded' AND execution_state IS DISTINCT FROM 'ownership-conflict'", [...subject, conflict ? 'ownership-conflict' : 'verification-failed',
+          conflict ? error.reason : 'implementation-verification-pending']);
+      } catch (writeError) {
+        host.logger?.warn?.('ADLC implementation queue update deferred', { companyId, runId, error: errorSummary(writeError) });
+      }
     }
   }
 }

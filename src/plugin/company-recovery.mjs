@@ -15,18 +15,40 @@ export async function isRecoveryHeartbeat(host, event) {
   return binding?.agentId === event.payload.agentId;
 }
 
+// Global jobs may inspect plugin storage. Only a verified company invocation records a heartbeat.
+export async function reportMissingRecovery(db, warn) {
+  const state = table(db.namespace, 'graph_state');
+  const missing = `section='' AND (last_recovery_check IS NULL OR last_recovery_check < now()-interval '5 minutes')
+    AND (recovery_warned_at IS NULL OR recovery_warned_at < now()-interval '1 hour')`;
+  const rows = await db.query(`SELECT company_id FROM ${state} root WHERE ${missing}
+    AND (jsonb_array_length(COALESCE(document#>'{control,enabledPacks}','[]'::jsonb))>0
+      OR EXISTS (SELECT 1 FROM ${state} run WHERE run.company_id=root.company_id AND run.section='runs'
+        AND run.document->>'status' IN ('running','paused')))
+    ORDER BY recovery_warned_at NULLS FIRST,company_id LIMIT 16`);
+  for (const { company_id: companyId } of rows) {
+    const claim = await db.execute(`UPDATE ${state} SET recovery_warned_at=now() WHERE company_id=$1 AND ${missing}`, [companyId]);
+    if (claim.rowCount) warn('No recent Graph recovery heartbeat. Provision the enabled Pack and check its native timer.', { companyId });
+  }
+}
+
 export async function recoverCompany({ db, companyId, dispatchRun, reconcileProducts, reconcileShadows, warn,
   now = Date.now, budgetMs = 20_000 }) {
   const deadline = now() + budgetMs;
   const state = table(db.namespace, 'graph_state');
+  await db.execute(`UPDATE ${state} SET last_recovery_check=now(),recovery_warned_at=NULL
+    WHERE company_id=$1 AND section=''`, [companyId]);
   async function recoverRuns() {
-    const rows = await db.query(`SELECT entry FROM ${state} WHERE company_id=$1 AND section='runs'
-      AND document->>'status' IN ('running','paused')
-      AND (document->>'status'='running' OR document->>'pendingHuman' IS NOT NULL OR document->>'takeover' IS NOT NULL
-        OR document->'conflicts' @> '[{"status":"waiting_human"}]'::jsonb)
-      AND (last_recovery_check IS NULL OR last_recovery_check < now()-interval '20 seconds')
-      ORDER BY last_recovery_check NULLS FIRST,entry LIMIT 4`, [companyId]);
-    for (const {entry} of rows) {
+    async function candidates(status) {
+      return db.query(`SELECT entry FROM ${state} WHERE company_id=$1 AND section='runs' AND document->>'status'=$2
+        AND ($2='running' OR document->>'pendingHuman' IS NOT NULL OR document->>'takeover' IS NOT NULL
+          OR document->'conflicts' @> '[{"status":"waiting_human"}]'::jsonb)
+        AND (last_recovery_check IS NULL OR last_recovery_check < now()-interval '20 seconds')
+        ORDER BY last_recovery_check NULLS FIRST,entry LIMIT 4`, [companyId, status]);
+    }
+    const [running, paused] = await Promise.all([candidates('running'), candidates('paused')]);
+    // Reserve opportunities for each class even when many human approvals are outstanding.
+    const rows = Array.from({ length: 4 }, (_, i) => [running[i], paused[i]]).flat().filter(Boolean).slice(0, 4);
+    for (const { entry } of rows) {
       if (now() >= deadline) break;
       const claimed = await db.execute(`UPDATE ${state} SET last_recovery_check=now()
         WHERE company_id=$1 AND section='runs' AND entry=$2

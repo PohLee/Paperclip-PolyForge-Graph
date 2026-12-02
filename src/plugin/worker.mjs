@@ -1,4 +1,4 @@
-import { isRecoveryHeartbeat, provisionRecovery, recoverCompany } from './company-recovery.mjs';
+import { isRecoveryHeartbeat, provisionRecovery, recoverCompany, reportMissingRecovery } from './company-recovery.mjs';
 import { verificationPolicy } from '../host/verification-policy.mjs';
 import { githubAppConfigErrors } from './github-app-config.mjs';
 import { projectGitHubAccess } from './project-github.mjs';
@@ -884,6 +884,7 @@ const plugin = definePlugin({
           getDispatch: (...args) => getDispatch(host.db, ...args), config: await getGraphConfig(host.db, event.companyId) });
       });
     }
+    ctx.jobs.register('graph-recovery-health', () => reportMissingRecovery(ctx.db, (message, fields) => ctx.logger.warn(message, fields)));
     ctx.jobs.register('channel-delivery', async () => { await channelBridge.deliverPending(); });
     ctx.jobs.register('outcome-reminders', async () => { await channelBridge.outcomeReminders(); });
     ctx.jobs.register('strategy-review', async () => { await channelBridge.strategyReview(); });
