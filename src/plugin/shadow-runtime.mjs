@@ -1,3 +1,4 @@
+import { nodeAttemptNumber } from '../core/node-attempt.mjs';
 import { shadowReviewPacket } from './shadow-context.mjs';
 import { shadowActorForRun } from './fixture-shadow.mjs';
 import { createShadowLaunchStore, shadowRequestFingerprint } from './shadow-launch-store.mjs';
@@ -139,7 +140,7 @@ export function createShadowRuntime({ host, engineFor, getConfig,
     let packet;
     try { packet = shadowReviewPacket(run, node.id); }
     catch (error) { return { ready: false, status: 'source_unavailable', reason: String(error) }; }
-    const attempt = (nodeState.attempts?.length ?? 0) + (nodeState.status === 'pending' ? 1 : 0);
+    const attempt = nodeAttemptNumber(nodeState);
     const idempotencyKey = `before-dispatch:${run.id}:${node.id}:${attempt}:${packet.snapshotId}`;
     const requestKey = `${companyId}:${idempotencyKey}`;
     let launch = await launches.get(companyId, requestKey);

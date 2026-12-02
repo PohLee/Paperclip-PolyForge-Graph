@@ -476,8 +476,9 @@ async function command({ companyId, issueId, body, hostActor }) {
   const nodeId = string(payload.nodeId);
   let dispatchRun, expectedDispatch;
   if (operation !== 'dispatch') {
+    const callbackOperation = operation === 'decide' && payload.outcome === 'human' ? 'escalate' : operation;
     const checked = await assertRunIssue(engine, companyId, issueId, runId, actor, nodeId,
-      operation, string(payload.idempotencyKey));
+      callbackOperation, string(payload.idempotencyKey));
     const { run } = checked;
     expectedDispatch = checked.expectedDispatch;
     if (actor.kind === 'human' && run.input?.projectId) {

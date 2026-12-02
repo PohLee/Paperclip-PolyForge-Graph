@@ -1,3 +1,4 @@
+import { nodeAttemptNumber } from '../core/node-attempt.mjs';
 ﻿import { infrastructureFailure } from './model-seats.mjs';
 
 const reported = value => typeof value === 'string' && value.trim() ? value : 'unverified';
@@ -20,7 +21,7 @@ export async function reconcileSeatRuntime({ event, host, engine, runs, decision
         ?? (payload?.status === 'timed_out' ? 'timeout' : null)
       : null;
     const state = run.nodeStates[nodeId];
-    const current = run.status === 'running' && state?.status === 'pending' && state.attempts.length + 1 === attempt;
+    const current = run.status === 'running' && state?.status === 'pending' && nodeAttemptNumber(state) === attempt;
     let fallback = false;
     if (failure && current) {
       const project = (await host.config?.get(companyId))?.adlcProjects?.[run.input.projectId];

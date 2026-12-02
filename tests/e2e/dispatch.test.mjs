@@ -2318,7 +2318,62 @@ test('completion closes the agent phase while exact submission replay still succ
   const result = await f.engine.submitNode(submit);
   await assert.rejects(f.engine.recordProductDecision({ ...command, feature: 'billing', status: 'proposed',
     reason: 'Propose a decision', outcome: 'Review billing policy', idempotencyKey: 'late' }), /Stale Graph attempt/);
-  assert.deepEqual(await f.engine.submitNode(submit), result);
+  const completed = await f.engine.getRun(f.run.id);
+  const callback = { companyId: 'company', issueId: 'child-1', run: completed, nodeId: 'make',
+    operation: 'submit', actor: command.actor };
+  await assert.rejects(f.dispatch.assertAgentCallback({ ...callback, idempotencyKey: 'never-submitted' }), /Stale Graph attempt/);
+  const replay = await f.dispatch.assertAgentCallback({ ...callback, idempotencyKey: 'finish' });
+  assert.deepEqual(replay, expectedDispatch);
+  assert.deepEqual(await f.engine.submitNode({ ...submit, expectedDispatch: replay }), result);
+  await assert.rejects(f.engine.submitNode({ ...submit, expectedDispatch: replay, output: { changed: true } }), /different request/);
+});
+
+test('self-review keeps the work issue until the same attempt passes to the supervisor', async () => {
+  const f = await fixture({ node: { review: { supervisorRole: 'maker' } },
+    decisionRules: [{ type: 'review', mode: 'manual', roles: ['maker'], requiredEvidence: [] }] });
+  const config = { roleBindings: { 'pack:maker': 'agent' } };
+  const actor = { id: 'agent', kind: 'agent', roles: ['maker'], executionId: 'checked-out-run' };
+  const callback = async (operation, idempotencyKey) => f.dispatch.assertAgentCallback({ companyId: 'company',
+    issueId: 'child-1', run: await f.engine.getRun(f.run.id), nodeId: 'make', actor, operation, idempotencyKey });
+  await f.dispatch.dispatchReady('company', f.engine, f.run.id, config);
+  const expectedDispatch = await f.callbackPromise;
+  await assert.rejects(callback('self-review'), /Stale Graph attempt/);
+  const scope = { runId: f.run.id, nodeId: 'make', actor, expectedDispatch };
+  await f.engine.submitNode({ ...scope, artifacts: [{ id: 'artifact', version: '1', kind: 'document' }] });
+  assert.deepEqual(await callback('self-review'), expectedDispatch);
+  const receipts = await f.dispatch.currentDispatches('company', await f.engine.getRun(f.run.id), { includeReceipts: true });
+  assert.deepEqual(receipts.map(row => [row.attempt, row.phase, row.issueId]), [[1, 'work', 'child-1']]);
+  assert.deepEqual(await f.dispatch.dispatchReady('company', f.engine, f.run.id, config), []);
+  const review = { ...scope, artifactVersion: '1', idempotencyKey: 'reviewed' };
+  const saved = await f.engine.recordSelfReview(review);
+  await assert.rejects(callback('self-review', 'new-key'), /Stale Graph attempt/);
+  assert.deepEqual(await f.engine.recordSelfReview({ ...review, expectedDispatch: await callback('self-review', 'reviewed') }), saved);
+  assert.deepEqual(await f.dispatch.currentDispatches('company', await f.engine.getRun(f.run.id), { includeReceipts: true }), []);
+});
+
+test('a paused product proposal can replay only its committed command', async () => {
+  const f = await fixture({ input: { feature: 'billing' },
+    decisionRules: [{ type: 'product-decision-replacement', mode: 'manual', allowedKinds: ['human'] }] });
+  const config = { roleBindings: { 'pack:maker': 'agent' } };
+  await f.dispatch.dispatchReady('company', f.engine, f.run.id, config);
+  const actor = { id: 'agent', kind: 'agent', roles: ['maker'], executionId: 'checked-out-run' };
+  const proposal = { runId: f.run.id, nodeId: 'make', expectedDispatch: await f.callbackPromise, actor,
+    feature: 'billing', status: 'proposed', reason: 'Confirm billing policy', outcome: 'Use invoice dates', idempotencyKey: 'proposal' };
+  const saved = await f.engine.recordProductDecision(proposal);
+  const run = await f.engine.getRun(f.run.id);
+  assert.equal(run.status, 'paused');
+  const callback = { companyId: 'company', issueId: 'child-1', run, nodeId: 'make', actor, operation: 'product-decision' };
+  await assert.rejects(f.dispatch.assertAgentCallback({ ...callback, idempotencyKey: 'new-proposal' }), /Stale Graph attempt/);
+  const replay = await f.dispatch.assertAgentCallback({ ...callback, idempotencyKey: proposal.idempotencyKey });
+  assert.deepEqual(await f.engine.recordProductDecision({ ...proposal, expectedDispatch: replay }), saved);
+});
+
+test('a stale supervisor work item cannot create an issue for a pending producer', async t => {
+  const f = await fixture({ noCallback: true });
+  t.mock.method(f.engine, 'getWorkItems', async () => [{ nodeId: 'make', phase: 'supervisor', role: 'maker', kind: 'agent' }]);
+  const actions = await f.dispatch.dispatchReady('company', f.engine, f.run.id, { roleBindings: { 'pack:maker': 'agent' } });
+  assert.deepEqual(actions, [{ nodeId: 'make', phase: 'supervisor', status: 'stale_attempt' }]);
+  assert.equal(f.row, null);
 });
 
 test('host retries use the same legacy child clock snapshot as Core', async t => {

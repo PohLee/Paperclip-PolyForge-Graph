@@ -1,3 +1,4 @@
+import { nodeAttemptNumber } from '../core/node-attempt.mjs';
 import { verificationPolicy } from '../host/verification-policy.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
@@ -129,7 +130,8 @@ export function implementationServices(host, { companyId, run }, engineFor) {
       const { engine } = await engineFor(companyId);
       const state = run.nodeStates[nodeId];
       const replay = state.status === 'completed' && state.attempts.at(-1)?.actor?.executionId === actor.executionId;
-      const attempt = state.attempts.length + (replay ? 0 : 1);
+      if (state.status !== 'pending' && !replay) return null;
+      const attempt = nodeAttemptNumber(state);
       const decisions = await engine.listDecisions({ runId: run.id });
       const selection = decisions.findLast(row => row.nodeId === nodeId && row.type === 'model-seat-dispatch' &&
         row.actor?.kind === 'system' && row.evidence?.[0]?.attempt === attempt)?.evidence[0].selection;

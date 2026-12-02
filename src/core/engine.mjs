@@ -1,3 +1,4 @@
+import { activeDispatchAttempt, nextAttemptNumber, nodeAttemptNumber } from './node-attempt.mjs';
 import { contractHistory } from './contract-history.mjs';
 import { strategicGoalRevisions } from './goal-revisions.mjs';
 import { automationMetrics } from './automation-metrics.mjs';
@@ -663,7 +664,7 @@ function assertConflictDimension(value) {
 }
 
 function assertConflictResolutionEvidence(run, nodeId, evidence) {
-  const currentAttempt = run.nodeStates[nodeId].attempts.length + 1;
+  const currentAttempt = nextAttemptNumber(run.nodeStates[nodeId]);
   for (const conflict of run.conflicts.filter((item) => item.protocolVersion === 2 && item.nodeId === nodeId &&
       item.status === 'resolved' && item.disposition === 'continue' && item.gateAttemptNumber === currentAttempt)) {
     if (!evidence.some((item) => item.kind === 'conflict_resolution' && item.decisionId === conflict.resolutionDecisionId)) {
@@ -756,10 +757,9 @@ export class GraphEngine {
         if (request?.expectedDispatch) {
           const { runId, nodeId, attempt, phase } = request.expectedDispatch;
           const run = state.runs[runId], node = run?.nodeStates?.[nodeId];
-          const currentAttempt = node && node.attempts.length + (node.status === 'pending' ? 1 : 0);
-          const currentPhase = node?.status === 'awaiting_supervisor_review' ? 'supervisor'
-            : ['pending', 'awaiting_self_review'].includes(node?.status) ? 'work' : null;
-          if (run?.status !== 'running' || !currentPhase || runId !== request.runId || nodeId !== request.nodeId || attempt !== currentAttempt || phase !== currentPhase) {
+          const active = activeDispatchAttempt(node);
+          if (run?.status !== 'running' || !active || runId !== request.runId || nodeId !== request.nodeId ||
+              attempt !== active.attempt || phase !== active.phase) {
             throw new Error('Stale Graph attempt or wrong dispatch phase');
           }
         }
@@ -799,7 +799,7 @@ export class GraphEngine {
           const run = state.runs[runId];
           if (!run?.input.projectId || run.status !== 'running') continue;
           for (const node of readyNodes(run).filter(node => node.type === 'decision')) {
-            const attemptNumber = run.nodeStates[node.id].attempts.length + 1;
+            const attemptNumber = nextAttemptNumber(run.nodeStates[node.id]);
             if (!state.audit.some(event => event.kind === 'gate.ready' && event.runId === runId
               && event.nodeId === node.id && event.attemptNumber === attemptNumber)) {
               audit(state, 'gate.ready', { runId, nodeId: node.id, attemptNumber }, this.now);
@@ -1050,7 +1050,7 @@ export class GraphEngine {
       const inherited = workflowChildInput(parent, node);
       const workflowInput = inherited.workflowInput;
       validateWorkflowInput(childGraph, workflowInput);
-      const attempt = ns.attempts.length + 1;
+      const attempt = nextAttemptNumber(ns);
       const child = this.#createRun(state, { ...ref, input: inherited, actor: identity, mode: parent.mode,
         deliveryLimits: parent.deliveryLimits, parentWorkflow: { runId, nodeId, attempt } });
       const inputDigest = createHash('sha256').update(fingerprint(workflowInput)).digest('hex');
@@ -1392,7 +1392,7 @@ export class GraphEngine {
       if (behaviorImpact !== undefined && !['none', 'changes', 'unknown'].includes(behaviorImpact)) throw new Error('Invalid behavior impact');
       if (run.input.feature && node.decisionTraceRequired && behaviorImpact === undefined) throw new Error('Feature-scoped work decision needs behavior impact');
       if (behaviorImpact === 'changes' && (typeof changeScope !== 'string' || !changeScope.trim())) throw new Error('Behavior change needs a scope');
-      const attemptNumber = nodeState.attempts.length + 1;
+      const attemptNumber = nextAttemptNumber(nodeState);
       const record = decisionRecord(state, run, identity, { type: 'work_choice', status: 'decided', category,
         question, options, outcome, reason, evidence, ruleRef, productDecisionRefs: refs,
         nodeId, attemptNumber, affectedRefs: [{ kind: 'graph_node_attempt', nodeId, attempt: attemptNumber }] }, this.now);
@@ -1416,7 +1416,7 @@ export class GraphEngine {
       if (reviewed) required(idempotencyKey, 'Candidate diff review idempotencyKey');
       if (!Array.isArray(decisionIds) || new Set(decisionIds).size !== decisionIds.length) throw new Error('decisionIds must be a unique array');
       if (node.decisionTraceRequired && decisionIds.length === 0) throw new Error('This task requires prior work Decision Records');
-      const attemptNumber = nodeState.attempts.length + 1;
+      const attemptNumber = nextAttemptNumber(nodeState);
       for (const id of decisionIds) {
         const record = state.decisions.find((item) => item.id === id);
         if (!record || record.type !== 'work_choice' || record.runId !== runId || record.nodeId !== nodeId ||
@@ -1753,7 +1753,7 @@ export class GraphEngine {
       const { run, node, nodeState } = this.#node(state, runId, nodeId, identity);
       if (node.type !== 'task' || nodeState.status !== 'pending') throw new Error('Conflict position requires a pending task attempt');
       if (!['cpo', 'cto-caio'].includes(side) || !identity.roles.includes(side)) throw new Error('Conflict position requires the trusted CPO or CTO role');
-      const positionAttempt = nodeState.attempts.length + 1;
+      const positionAttempt = nextAttemptNumber(nodeState);
       if (!['go', 'modify', 'block'].includes(stance)) throw new Error('Invalid CPO/CTO stance');
       if (!dimensions || typeof dimensions !== 'object' || Array.isArray(dimensions) ||
           Object.keys(dimensions).length === 0 || Object.entries(dimensions).some(([key, value]) =>
@@ -1793,9 +1793,8 @@ export class GraphEngine {
         }
         if ([cpo, cto].some((position) => {
           const nodeState = run.nodeStates[position.nodeId];
-          return !nodeState || !(['completed', 'awaiting_self_review', 'awaiting_supervisor_review'].includes(nodeState.status)
-            ? nodeState.attempts.length === position.attemptNumber
-            : nodeState.status === 'pending' && nodeState.attempts.length + 1 === position.attemptNumber);
+          return !['pending', 'completed', 'awaiting_self_review', 'awaiting_supervisor_review'].includes(nodeState?.status) ||
+            nodeAttemptNumber(nodeState) !== position.attemptNumber;
         })) {
           throw new Error('Conflict position is stale for its node attempt');
         }
@@ -1832,7 +1831,7 @@ export class GraphEngine {
       const conflict = { id: randomUUID(), at: this.now(), nodeId: nodeId ?? null, openedBy: identity,
         positions: copy(sourcePositions), positionDecisionIds: copy(positionDecisionIds ?? null), negotiation: copy(negotiation),
         options: copy(options), unresolved: copy(unresolved), status: 'waiting_human', protocolVersion: strict ? 2 : 1,
-        gateAttemptNumber: strict ? run.nodeStates[nodeId].attempts.length + 1 : null };
+        gateAttemptNumber: strict ? nextAttemptNumber(run.nodeStates[nodeId]) : null };
       run.conflicts.push(conflict); run.status = 'paused';
       const record = decisionRecord(state, run, identity, { type: 'cpo_cto_conflict', status: 'escalated', reason, options, unresolved, nodeId,
         evidence: strict ? [{ kind: 'conflict_dossier', positionDecisionIds: copy(positionDecisionIds), negotiation: copy(negotiation) }] : [],
@@ -1977,7 +1976,7 @@ export class GraphEngine {
           delete run.pendingHuman;
           run.status = 'running';
           audit(state, 'product.proposal_node_restarted', { runId, nodeId: proposedNodeId,
-            nextAttempt: ns.attempts.length + 1, decisionId: record.id }, this.now);
+            nextAttempt: nextAttemptNumber(ns), decisionId: record.id }, this.now);
         } else if (status === 'rejected') {
           delete run.pendingHuman;
           run.status = 'stopped';
@@ -2077,7 +2076,7 @@ export class GraphEngine {
         const receipt = state.decisions.find(item => item.id === infrastructureDecisionId && item.runId === runId
           && item.nodeId === nodeId && item.type === 'model-seat-runtime' && item.actor.kind === 'system');
         const report = receipt?.evidence[0];
-        if (ns.status !== 'pending' || !report?.fallback || report.attempt !== ns.attempts.length + 1) {
+        if (ns.status !== 'pending' || !report?.fallback || report.attempt !== nextAttemptNumber(ns)) {
           throw new Error('No current infrastructure failure receipt for retry');
         }
       }
@@ -2094,11 +2093,12 @@ export class GraphEngine {
         invalidateNode(run, id, at, { retryRequestedBy: identity, reason: rationale });
       }
       run.updatedAt = at;
+      const nextAttempt = nodeAttemptNumber(ns);
       const record = decisionRecord(state, run, identity, { type: 'node_retry', status: 'approved', outcome: 'retry', reason: rationale,
-        nodeId, unresolved: [...ids], affectedRefs: [{ kind: 'graph_node_attempt', nodeId, nextAttempt: ns.attempts.length + 1 }] }, this.now);
-      audit(state, 'node.retry_requested', { runId, nodeId, previousStatus, nextAttempt: ns.attempts.length + 1,
+        nodeId, unresolved: [...ids], affectedRefs: [{ kind: 'graph_node_attempt', nodeId, nextAttempt }] }, this.now);
+      audit(state, 'node.retry_requested', { runId, nodeId, previousStatus, nextAttempt,
         invalidatedNodeIds: [...ids], decisionId: record.id }, this.now);
-      return { run: copy(run), decision: copy(record), nextAttempt: ns.attempts.length + 1 };
+      return { run: copy(run), decision: copy(record), nextAttempt };
     }, { runId, nodeId, actor: identity, reason, expectedRunDigest, infrastructureDecisionId });
   }
 }

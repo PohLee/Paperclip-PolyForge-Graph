@@ -1,14 +1,8 @@
+import { activeDispatchAttempt } from '../core/node-attempt.mjs';
 import { DELIVERY_LIMITS } from '../core/delivery-limits.mjs';
 import { checkPinnedWorkspacePolicy } from './workspace-admission.mjs';
 
 const attemptKey = (runId, nodeId, attempt, phase) => JSON.stringify([runId, nodeId, attempt, phase]);
-const activeAttempt = (run, node) => {
-  const state = run.nodeStates[node.id];
-  if (!['pending', 'awaiting_self_review', 'awaiting_supervisor_review'].includes(state?.status)) return null;
-  const phase = state.status === 'awaiting_supervisor_review' ? 'supervisor' : 'work';
-  const attempt = (state.attempts?.length ?? 0) + (state.status === 'pending' ? 1 : 0);
-  return attemptKey(run.id, node.id, attempt, phase);
-};
 
 export function createDispatchAdmission(persistence, currentDispatches) {
   async function prepare(companyId, run) {
@@ -18,7 +12,10 @@ export function createDispatchAdmission(persistence, currentDispatches) {
       ? Object.values(state?.runs ?? { [run.id]: run }).filter((other) => other.deliveryKey === run.deliveryKey)
       : [run];
     const live = runs.filter((other) => ['running', 'paused'].includes(other.status));
-    const liveKeys = live.flatMap((other) => other.graph.nodes.map((node) => activeAttempt(other, node)).filter(Boolean));
+    const liveKeys = live.flatMap(other => other.graph.nodes.flatMap(node => {
+      const active = activeDispatchAttempt(other.nodeStates[node.id]);
+      return active ? [attemptKey(other.id, node.id, active.attempt, active.phase)] : [];
+    }));
     const reserved = run.deliveryKey && persistence.reconcileSlots
       ? new Set(await persistence.reconcileSlots(companyId, run.deliveryKey, liveKeys, state?.revision)) : new Set();
     const active = (await Promise.all(live.map((other) => currentDispatches(companyId, other)))).flat()
