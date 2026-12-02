@@ -621,8 +621,10 @@ export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, g
         const result = { packId: pack.id, version: pack.version, ceo: withoutRecord(ceo),
           agents: agents.map(withoutRecord), skills: skills.map(withoutRecord), roleBindings,
           recoveryAgent: withoutRecord(recoveryAgent), nextCursor };
+        // Replay reads the decision that supersedes the intent, so the result takes no
+        // idempotency key of its own that another request's key could already occupy.
         await engine.recordDecision({ type: 'pack_provisioning', status: 'applied', outcome: selected,
-          ...common, supersedes: approved.id, idempotencyKey: `${requestKey}:provision-result`,
+          actor, reason: common.reason, supersedes: approved.id,
           evidence: [{ kind: 'managed_resource', packId: pack.id, version: pack.version, cursor, nextCursor, result }] });
         return result;
       } finally { provisioning.delete(companyId); }

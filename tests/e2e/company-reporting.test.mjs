@@ -289,6 +289,15 @@ test('provisioning audit and response keep native identities, never Agent or ski
   assert.doesNotMatch(JSON.stringify(await f.engine.listDecisions()), /native-configuration|adapterConfig/);
 });
 
+test('a request key resembling another request result never blocks its completion', async () => {
+  const f = fixture();
+  await f.command('provision-pack', { packId: 'adlc', version: '1.0.0', cursor: 0, idempotencyKey: 'x:provision-result' });
+  const fields = { packId: 'adlc', version: '1.0.0', cursor: 1, idempotencyKey: 'x' };
+  const page = await f.command('provision-pack', fields);
+  f.host.agents.managed.reconcile = () => assert.fail('Completed request must replay');
+  assert.deepEqual(await f.command('provision-pack', fields), page);
+});
+
 test('completed provisioning replays its saved page without host effects', async () => {
   const f = fixture();
   const fields = { packId: 'adlc', version: '1.0.0', cursor: 0, idempotencyKey: 'replay' };
