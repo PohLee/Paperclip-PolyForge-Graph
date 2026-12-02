@@ -123,7 +123,8 @@ export async function runChannelCases({ state, save, record, command, read, data
     company.setup.organization.domainHeads[0]?.agentId;
   assert.ok(subordinateId && subordinateId !== company.setup.organization.ceo.id,
     'A distinct subordinate Agent is required for CEO strategy adjustment');
-  const reviewed = await seedChannelOutcome({ companyId: a.companyId, projectId: a.projectId, data, command });
+  const reviewed = await seedChannelOutcome({ companyId: a.companyId, projectId: a.projectId,
+    state, save, read, data, command });
   const subordinateGoalId = `channel-subordinate-${a.companyId}`;
   const subordinate = await command(a.companyId, 'set-goals', {
     scope: 'agent', subjectId: subordinateId, goals: [{ id: subordinateGoalId, kind: 'long-term',

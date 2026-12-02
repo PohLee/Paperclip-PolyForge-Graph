@@ -91,11 +91,11 @@ export async function runShadowSessionCase({ state, command, read, data, record 
   const replay = await command(companyId, 'open-shadow', fields, key);
   assert.equal(replay.replayed, true);
   assert.equal(replay.shadowId, opened.shadowId);
-  const changed = await data('POST', `/api/plugins/${pluginId}/api/company`, {
-    companyId, operation: 'open-shadow', ...fields, agentId: bindings['adlc:qa-engineer'],
-    reason: 'Synthetic changed Shadow replay must fail', idempotencyKey: key,
-  }).then(() => ({ accepted: true }), () => ({ accepted: false }));
-  assert.equal(changed.accepted, false);
+  // Only the reviewer differs from the accepted request, so this exercises substitution.
+  const otherReviewerId = bindings['adlc:product-manager'];
+  assert.ok(otherReviewerId && otherReviewerId !== reviewerId, 'A second bound Agent is required for the changed replay');
+  await assert.rejects(command(companyId, 'open-shadow', { ...fields, agentId: otherReviewerId }, key),
+    /Shadow idempotency key reused with different request/);
   const proof = { companyId, runId, shadowId: closed.id, parentTaskId: closed.parentTaskId,
     sessionId: closed.sessionId, executionId: closed.executionId,
     snapshotId: closed.contextRef.snapshotId, findings: closed.reviewResult.findings.length,

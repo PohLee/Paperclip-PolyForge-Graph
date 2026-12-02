@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createShadowRuntime } from '../../src/plugin/shadow-runtime.mjs';
+import { createDispatch } from '../../src/plugin/dispatch.mjs';
 import { shadowTaskKey } from '../../src/plugin/shadow-native.mjs';
 import { shadowReviewPacket } from '../../src/plugin/shadow-context.mjs';
 
@@ -426,32 +427,75 @@ test('expired uncertain create and send enter repair without repeating either ho
   assert.equal(starting.data.repairReason, 'session_send_outcome_unknown');
 });
 
-for (const failure of ['wrong agent', 'wrong run', 'missing run', 'no checkout', 'mismatched checkout agent', 'mismatched checkout run', 'stale attempt', 'superseded dispatch', 'paused run', 'wrong phase']) {
+const parentActor = (executionId = 'parent-heartbeat') =>
+  ({ id: 'review-agent', kind: 'agent', roles: ['pack:reviewer'], executionId });
+const unboundDispatch = () => ({ agent_id: 'review-agent', agent_run_id: null, state: 'issued', attempt: 1, phase: 'work' });
+const ownCheckout = async ({ actorAgentId, actorRunId }) => ({ checkoutRunId: actorRunId, assigneeAgentId: actorAgentId });
+// Both dispatch writes carry the Agent run as their eighth parameter; binding is compare-and-set.
+const bindingDb = (row) => ({ namespace: 'plugin_test', query: async () => [structuredClone(row)],
+  execute: async (_sql, params) => {
+    if (row.agent_run_id === null && row.state === 'issued') Object.assign(row, { agent_run_id: params[7], state: 'woken' });
+    return { rowCount: row.agent_run_id === params[7] ? 1 : 0 };
+  } });
+const agentTriggerEngine = (current) => async () => ({ engine: { getRun: async () => current },
+  control: { getShadowPolicy: async () => ({ allowAgentTrigger: true }) } });
+const noCheckout = async () => { throw new Error('Native checkout required'); };
+const openByAgent = (runtime, actor) => runtime.open({ companyId: 'company', actor,
+  payload: { parentRunId: run.id, parentTaskId: 'review', parentIssueId: 'child', agentId: actor.id },
+  common: { idempotencyKey: 'agent-open' } });
+
+// Every case is otherwise valid, so removing the guard under test changes the error.
+for (const [failure, expected, arrange] of [
+  ['wrong agent', /Agent is not bound to this Graph node issue/, ({ row }) => { row.agent_id = 'other'; }],
+  ['wrong run', /agent run does not match the Graph dispatch/, ({ row }) => { Object.assign(row, { agent_run_id: 'other', state: 'woken' }); }],
+  ['missing run', /Owning Graph Agent run required/, ({ actor }) => { delete actor.executionId; }],
+  ['no checkout', /Native checkout required/, ({ issues }) => { issues.assertCheckoutOwner = noCheckout; }],
+  ['bound run without checkout', /Native checkout required/, ({ row, actor, issues }) => {
+    Object.assign(row, { agent_run_id: actor.executionId, state: 'woken' }); issues.assertCheckoutOwner = noCheckout; }],
+  ['mismatched checkout agent', /checkout does not identify this Graph agent run/, ({ issues }) => {
+    issues.assertCheckoutOwner = async ({ actorRunId }) => ({ checkoutRunId: actorRunId, assigneeAgentId: 'other' }); }],
+  ['mismatched checkout run', /checkout does not identify this Graph agent run/, ({ issues }) => {
+    issues.assertCheckoutOwner = async ({ actorAgentId }) => ({ checkoutRunId: 'other', assigneeAgentId: actorAgentId }); }],
+  ['stale attempt', /Stale Graph attempt or wrong dispatch phase/, ({ current }) => {
+    current.nodeStates.review.attempts.push({ status: 'abandoned_before_submission' }); }],
+  ['superseded dispatch', /agent run does not match the Graph dispatch/, ({ row, actor }) => {
+    Object.assign(row, { agent_run_id: actor.executionId, state: 'superseded' }); }],
+  ['paused run', /Stale Graph attempt or wrong dispatch phase/, ({ current }) => { current.status = 'paused'; }],
+  ['wrong phase', /Stale Graph attempt or wrong dispatch phase/, ({ row }) => { row.phase = 'supervisor'; }],
+]) {
   test(`agent Shadow rejects ${failure} before launching`, async () => {
-    const current = structuredClone(run);
-    const actor = { id: 'review-agent', kind: 'agent', roles: ['pack:reviewer'], executionId: 'parent-heartbeat' };
-    const row = { agent_id: actor.id, agent_run_id: null, state: 'issued', attempt: 1, phase: 'work' };
-    if (failure === 'wrong agent') row.agent_id = 'other';
-    if (failure === 'wrong run') { row.agent_run_id = 'other'; row.state = 'woken'; }
-    if (failure === 'missing run') delete actor.executionId;
-    if (failure === 'stale attempt') current.nodeStates.review.attempts.push({ status: 'abandoned_before_submission' });
-    if (failure === 'superseded dispatch') row.state = 'superseded';
-    if (failure === 'paused run') current.status = 'paused';
-    if (failure === 'wrong phase') row.phase = 'supervisor';
-    const host = { db: { namespace: 'plugin_test', query: async () => [row],
-      execute: async () => assert.fail('Rejected callback must not bind') },
-      issues: { assertCheckoutOwner: async () => {
-        if (failure === 'mismatched checkout agent') return { checkoutRunId: actor.executionId, assigneeAgentId: 'other' };
-        if (failure === 'mismatched checkout run') return { checkoutRunId: 'other', assigneeAgentId: actor.id };
-        throw new Error('Native checkout required');
-      } },
-      agents: { get: async () => assert.fail('Rejected callback must not launch') } };
-    const runtime = createShadowRuntime({ host, launchStore: memoryLaunches(),
-      engineFor: async () => ({ engine: { getRun: async () => current },
-        control: { getShadowPolicy: async () => ({ allowAgentTrigger: true }) } }) });
-    await assert.rejects(runtime.open({ companyId: 'company', actor,
-      payload: { parentRunId: run.id, parentTaskId: 'review', parentIssueId: 'child', agentId: actor.id },
-      common: { idempotencyKey: 'rejected' } }),
-      /not bound|run does not match|Owning Graph Agent run required|Native checkout required|Stale Graph attempt|checkout does not identify/);
+    const context = { current: structuredClone(run), actor: parentActor(), row: unboundDispatch(),
+      issues: { assertCheckoutOwner: ownCheckout } };
+    arrange(context);
+    const host = { db: { ...bindingDb(context.row), execute: async () => assert.fail('Rejected callback must not write dispatch state') },
+      issues: context.issues, agents: { get: async () => assert.fail('Rejected callback must not launch') } };
+    const runtime = createShadowRuntime({ host, launchStore: memoryLaunches(), engineFor: agentTriggerEngine(context.current) });
+    await assert.rejects(openByAgent(runtime, context.actor), expected);
   });
 }
+
+test('a Shadow rejected after checkout leaves the verified binding usable by that execution only', async () => {
+  const current = structuredClone(run);
+  const row = unboundDispatch();
+  const host = { db: bindingDb(row), issues: { assertCheckoutOwner: ownCheckout }, agents: { get: async () => null } };
+  const engineFor = agentTriggerEngine(current);
+  const runtime = createShadowRuntime({ host, launchStore: memoryLaunches(), engineFor });
+  await assert.rejects(openByAgent(runtime, parentActor()), /requires eligible adapter/);
+  assert.equal(row.agent_run_id, 'parent-heartbeat');
+  const callback = (executionId) => createDispatch(host, engineFor).assertAgentCallback({ companyId: 'company',
+    issueId: 'child', run: current, actor: parentActor(executionId), nodeId: 'review', operation: 'submit', idempotencyKey: 'later' });
+  assert.deepEqual(await callback('parent-heartbeat'), { runId: run.id, nodeId: 'review', attempt: 1, phase: 'work' });
+  await assert.rejects(callback('other-heartbeat'), /agent run does not match the Graph dispatch/);
+});
+
+test('concurrent first callbacks bind a dispatch to exactly one execution', async () => {
+  const current = structuredClone(run);
+  const row = unboundDispatch();
+  const dispatch = createDispatch({ db: bindingDb(row), issues: { assertCheckoutOwner: ownCheckout } }, agentTriggerEngine(current));
+  const results = await Promise.allSettled(['first', 'second'].map((executionId) => dispatch.assertAgentCallback({
+    companyId: 'company', issueId: 'child', run: current, actor: parentActor(executionId), nodeId: 'review',
+    operation: 'open-shadow', idempotencyKey: executionId })));
+  assert.deepEqual(results.map((result) => result.status).sort(), ['fulfilled', 'rejected']);
+  assert.equal(row.agent_run_id, results[0].status === 'fulfilled' ? 'first' : 'second');
+  assert.match(results.find((result) => result.status === 'rejected').reason.message, /agent run does not match/);
+});
