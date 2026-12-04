@@ -49,3 +49,13 @@ Chrome signed in through Paperclip's normal owner login at `http://localhost:331
 A running manual Design run displayed its pending `classify-design` decision with outcome, reason, and evidence fields, plus the node retry selector and reason field. The controls were inspected without submitting a second decision or retry; their authenticated actions were exercised in the Docker test above. The Graph start form displayed **Company default (assisted)**. Graph settings loaded **Assisted** with 11 agent role bindings and one human user-role binding. The browser recorded no warning or error logs during the final routed-page check.
 
 Screenshots: `.e2e/browser-issue-graph-v0.1.4.png` (issue-scoped saved runs) and `.e2e/browser-ui-smoke.png` (manual decision and retry controls). These ignored local images contain no credentials.
+
+## Installed Pack verification
+
+With an isolated running Host and a stage containing `Paperclip-PolyForge-Graph/.e2e/auth.json`, set `POLYFORGE_VERIFICATION_STAGE` to the stage directory, `POLYFORGE_PACKS_SOURCE_DIR` to the Pack source directory, and `POLYFORGE_E2E_BASE_URL` to the Host URL. From the Graph repository root run:
+
+```powershell
+node scripts/verify-install.mjs
+```
+
+This creates a synthetic company, project, issue, and managed resources on the Host. It writes a uniquely named result under the stage's `logs` directory. Provisioning is paginated: the shared helper consumes every `nextCursor`, and each request needs a fresh idempotency key. A single provision request only processes one page and cannot verify the complete Pack.
