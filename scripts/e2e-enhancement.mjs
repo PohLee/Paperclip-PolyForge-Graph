@@ -1,3 +1,4 @@
+import { provisionPack } from '../src/plugin/alignment.mjs';
 import assert from 'node:assert/strict';
 import { readFile,writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -54,7 +55,7 @@ const anonymous=await fetch(`${base}${endpoint}?companyId=${a.companyId}`);
 assert.ok([401,403].includes(anonymous.status));
 await record('Anonymous company access denied',{status:anonymous.status});
 for(const pack of packs){
-  const result=await command(a.companyId,'provision-pack',{packId:pack.id,version:pack.version});
+  const result=await provisionPack((op, fields) => command(a.companyId, op, fields), pack);
   assert.ok(Object.keys(result.roleBindings).some(key=>key.startsWith(`${pack.id}:`)));
   state[`${pack.id}Provision`]=result;await save();
 }

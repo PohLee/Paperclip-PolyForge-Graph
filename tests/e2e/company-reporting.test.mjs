@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { GraphEngine, MemoryStore } from '../../src/core/index.mjs';
-import { alignCompanyOrganization } from '../../src/plugin/alignment.mjs';
+import { alignCompanyOrganization, provisionPack } from '../../src/plugin/alignment.mjs';
 import { createCompanyApi } from '../../src/plugin/company-api.mjs';
 
 function fixture() {
@@ -50,7 +50,7 @@ function fixture() {
     return api.command({ companyId: callerCompany, hostActor,
       body: { operation, reason: 'Review organization', idempotencyKey: crypto.randomUUID(), ...fields } });
   };
-  return { actor, engine, setup, catalog, agents, host, reconciled, command, decisions: () => engine.listDecisions(),
+  return { actor, engine, setup, catalog, agents, host, reconciled, command, config: () => structuredClone(config), decisions: async () => (await engine.listDecisions()).filter(d => d.type === 'company_reporting'),
     plan: (fields, options) => command('organization-reporting-plan', fields, options),
     confirm: (planDecisionId, fields, options) => command('organization-reporting-confirm', { planDecisionId, ...fields }, options),
     apply: (plan) => { for (const change of plan.changes) agents.get(change.agentId).reportsTo = change.toReportsTo; },
@@ -220,4 +220,111 @@ test('reporting keys stay bound to the request even when an existing intent or r
   assert.notEqual(second.planDecisionId, original.planDecisionId);
   await f.confirm(second.planDecisionId);
   await assert.rejects(f.confirm(second.planDecisionId, { idempotencyKey: 'confirm-key' }), /Idempotency key reused/);
+});
+
+test('provisioning bounds host writes, persists partial bindings, and resumes after host failure', async () => {
+  const f = fixture();
+  f.catalog[0].skills = Object.fromEntries(Array.from({length: 50}, (_,i) => ['s'+i, {}]));
+  f.host.manifest.skills = Object.keys(f.catalog[0].skills).map(id => ({skillKey:'adlc:'+id}));
+  let calls=0, fail=true;
+  f.host.skills = {managed:{reconcile: async key => {calls++; if(key==='adlc:s25' && fail) throw Error('host failure'); return {skillKey:key};}}};
+  const command=async(op,fields)=>{const before=calls;const result=await f.command(op,fields);assert.ok(calls-before<=1);return result;};
+  await assert.rejects(provisionPack(command,f.catalog[0]),/host failure/);
+  const prior=(await f.engine.listDecisions()).filter(d=>d.type==='pack_provisioning' && d.status==='applied');
+  assert.equal(prior.length,26); // CEO and the first 25 skills are durable.
+  fail=false;
+  const result=await provisionPack(command,f.catalog[0]);
+  assert.equal(result.skills.length,50);assert.equal(result.roleBindings.ceo,'ceo');assert.equal(result.roleBindings['adlc:cpo'],'adlc:cpo');
+  const replay=await provisionPack(command,f.catalog[0]);assert.deepEqual(replay.roleBindings,result.roleBindings);
+});
+test('provisioning rejects overlapping company requests without queuing, releases failures, and authorizes each page', async () => {
+  const f=fixture();let release, entered;
+  const started=new Promise(resolve=>{entered=resolve;});
+  f.host.agents.managed.reconcile=async key=>{entered();await new Promise(resolve=>{release=resolve;});return {agentId:'ceo'};};
+  const fields={packId:'adlc',version:'1.0.0',cursor:0};
+  const first=f.command('provision-pack',fields);await started;
+  await assert.rejects(f.command('provision-pack',fields),/already in progress/);
+  release();await first;
+  await assert.rejects(f.command('provision-pack',{...fields,cursor:1},{hostActor:{isAdministrator:false}}),/company owner or admin/);
+  await assert.rejects(f.command('provision-pack',{...fields,cursor:-1}),/Invalid provisioning cursor/);
+  const next=await f.command('provision-pack',{...fields,cursor:2});assert.equal(next.nextCursor,null);
+});
+
+test('a created role remains bound when the next role fails and retry preserves its identity', async () => {
+ const f=fixture();f.catalog[0].roles.second={id:'second'};f.host.manifest.agents.push({agentKey:'adlc:second'});
+ const original=f.host.agents.managed.reconcile;let fail=true;
+ f.host.agents.managed.reconcile=async key=>{if(key==='adlc:second'&&fail)throw Error('interrupted role');return original(key);};
+ await assert.rejects(provisionPack(f.command,f.catalog[0]),/interrupted role/);
+ assert.equal(f.config().roleBindings['adlc:cpo'],'adlc:cpo');assert.equal(f.config().roleBindings['adlc:second'],undefined);
+ fail=false;const result=await provisionPack(f.command,f.catalog[0]);assert.equal(result.roleBindings['adlc:cpo'],'adlc:cpo');assert.equal(result.roleBindings['adlc:second'],'adlc:second');
+});
+
+for (const changed of ['cursor', 'actor', 'pack', 'version', 'company']) {
+  test(`provisioning rejects reused key with changed ${changed} before host effects`, async () => {
+    const f = fixture();
+    const fields = { packId: 'adlc', version: '1.0.0', cursor: 0, idempotencyKey: 'reserved' };
+    await f.command('provision-pack', fields);
+    const before = f.config(), decisions = await f.engine.listDecisions();
+    const request = { ...fields }, options = {};
+    if (changed === 'cursor') request.cursor = 1;
+    if (changed === 'actor') options.hostActor = { actor: { id: 'other-owner' } };
+    if (changed === 'pack') request.packId = 'creative';
+    if (changed === 'version') { f.catalog[0].version = '2.0.0'; request.version = '2.0.0'; }
+    if (changed === 'company') options.companyId = 'company-b';
+    let effects = 0;
+    f.host.agents.managed.reconcile = async () => { effects++; return { agentId: 'unexpected' }; };
+    await assert.rejects(f.command('provision-pack', request, options), /Idempotency key reused/);
+    assert.equal(effects, 0);
+    assert.deepEqual(f.config(), before);
+    assert.deepEqual(await f.engine.listDecisions(), decisions);
+  });
+}
+
+test('provisioning audit and response keep native identities, never Agent or skill records', async () => {
+  const f = fixture();
+  f.host.agents.managed.reconcile = async key => ({ agentId: key, resourceKey: key, status: 'created',
+    agent: { id: key, adapterConfig: { env: { TOKEN: 'native-configuration' } } } });
+  const page = await f.command('provision-pack', { packId: 'adlc', version: '1.0.0', cursor: 1, idempotencyKey: 'identity' });
+  assert.deepEqual(page.agents, [{ agentId: 'adlc:cpo', resourceKey: 'adlc:cpo', status: 'created' }]);
+  assert.doesNotMatch(JSON.stringify(await f.engine.listDecisions()), /native-configuration|adapterConfig/);
+});
+
+test('a request key resembling another request result never blocks its completion', async () => {
+  const f = fixture();
+  await f.command('provision-pack', { packId: 'adlc', version: '1.0.0', cursor: 0, idempotencyKey: 'x:provision-result' });
+  const fields = { packId: 'adlc', version: '1.0.0', cursor: 1, idempotencyKey: 'x' };
+  const page = await f.command('provision-pack', fields);
+  f.host.agents.managed.reconcile = () => assert.fail('Completed request must replay');
+  assert.deepEqual(await f.command('provision-pack', fields), page);
+});
+
+test('completed provisioning replays its saved page without host effects', async () => {
+  const f = fixture();
+  const fields = { packId: 'adlc', version: '1.0.0', cursor: 0, idempotencyKey: 'replay' };
+  const first = await f.command('provision-pack', fields);
+  f.host.agents.managed.reconcile = () => assert.fail('Replay must not reconcile');
+  assert.deepEqual(await f.command('provision-pack', fields), first);
+});
+
+test('interrupted provisioning resumes a reserved key after the binding was persisted', async () => {
+  const f = fixture();
+  const fields = { packId: 'adlc', version: '1.0.0', cursor: 1, idempotencyKey: 'resume' };
+  const record = f.engine.recordDecision.bind(f.engine);
+  let fail = true;
+  f.engine.recordDecision = async request => {
+    if (request.type === 'pack_provisioning' && request.status === 'applied' && fail) throw Error('interrupted audit');
+    return record(request);
+  };
+  await assert.rejects(f.command('provision-pack', fields), /interrupted audit/);
+  assert.equal(f.config().roleBindings['adlc:cpo'], 'adlc:cpo');
+  const intents = (await f.engine.listDecisions()).filter(d => d.type === 'pack_provisioning');
+  assert.deepEqual(intents.map(d => d.status), ['approved']);
+  fail = false;
+  const result = await f.command('provision-pack', fields);
+  assert.equal(result.roleBindings['adlc:cpo'], 'adlc:cpo');
+  const decisions = (await f.engine.listDecisions()).filter(d => d.type === 'pack_provisioning');
+  assert.deepEqual(decisions.map(d => d.status), ['approved', 'applied']);
+  assert.equal(decisions[1].supersedes, intents[0].id);
+  f.host.agents.managed.reconcile = () => assert.fail('Completed resume must replay');
+  assert.deepEqual(await f.command('provision-pack', fields), result);
 });

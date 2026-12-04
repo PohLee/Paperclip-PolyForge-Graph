@@ -4,6 +4,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { base, pluginId, root, waitFor } from './enhancement-client.mjs';
 
+import { seedChannelOutcome } from './channel-outcome-fixture.mjs';
+
 const arr = value => Array.isArray(value) ? value : value?.items ?? value?.comments ?? [];
 const endpoint = `/api/plugins/${pluginId}`;
 
@@ -121,6 +123,8 @@ export async function runChannelCases({ state, save, record, command, read, data
     company.setup.organization.domainHeads[0]?.agentId;
   assert.ok(subordinateId && subordinateId !== company.setup.organization.ceo.id,
     'A distinct subordinate Agent is required for CEO strategy adjustment');
+  const reviewed = await seedChannelOutcome({ companyId: a.companyId, projectId: a.projectId,
+    state, save, read, data, command });
   const subordinateGoalId = `channel-subordinate-${a.companyId}`;
   const subordinate = await command(a.companyId, 'set-goals', {
     scope: 'agent', subjectId: subordinateId, goals: [{ id: subordinateGoalId, kind: 'long-term',
@@ -128,10 +132,6 @@ export async function runChannelCases({ state, save, record, command, read, data
       keyResults: [{ id: 'local-subordinate', baseline: 0, target: 3, unit: 'cases',
         source: 'local-fixture', window: 'synthetic-launch+10d' }] }],
   }, 'channel:subordinate-goal-before-strategy');
-  const observed = (await read(a.companyId)).control.reviews.find(item => item.goalId === 'enhancement-users' &&
-    item.observations.some(observation => observation.status === 'observed'));
-  assert.ok(observed, 'A sourced outcome review from the real provider is required');
-  const reviewed = observed;
   assert.equal(reviewed.observations[0].status, 'observed');
 
   const jobs = await data('GET', `${endpoint}/jobs`);

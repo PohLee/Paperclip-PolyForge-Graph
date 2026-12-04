@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createShadowRuntime } from '../../src/plugin/shadow-runtime.mjs';
+import { createDispatch } from '../../src/plugin/dispatch.mjs';
 import { shadowTaskKey } from '../../src/plugin/shadow-native.mjs';
 import { shadowReviewPacket } from '../../src/plugin/shadow-context.mjs';
 
@@ -91,7 +92,7 @@ test('authorized dispatch finishes a closing native Shadow without resending its
 });
 
 for (const [adapterType, interruption] of [
-  ['codex_local'], ['process'], ['paperclip_runner'], ['paperclip_runner', 'create'],
+  ['codex_local'], ['process'], ['process', 'agent first callback'], ['paperclip_runner'], ['paperclip_runner', 'create'],
   ['paperclip_runner', 'assignment'], ['paperclip_runner', 'wake'], ['paperclip_runner', 'revocation'],
   ['paperclip_runner', 'late reconciliation'], ['paperclip_runner', 'late finish'], ['paperclip_runner', 'owner replay'],
   ['paperclip_runner', 'disabled owner replay'], ['paperclip_runner', 'lost assignment'],
@@ -107,7 +108,7 @@ test(`${adapterType} launch ${interruption ? `handles ${interruption} interrupti
     runtimeConfig: { heartbeat: { maxConcurrentRuns: 2 } },
     budgetMonthlyCents: 1000, spentMonthlyCents: 0 };
   const policy = { enabled: true, allowSameAgent: true, allowGraphTrigger: true,
-    maxDurationSeconds: 180, allowedAdapterTypes: [adapterType] };
+    allowAgentTrigger: true, maxDurationSeconds: 180, allowedAdapterTypes: [adapterType] };
   const issueBacked = adapterType === 'paperclip_runner';
   const disabledRecovery = interruption === 'disabled owner replay';
   const ownerReplay = disabledRecovery || interruption === 'owner replay';
@@ -131,8 +132,11 @@ test(`${adapterType} launch ${interruption ? `handles ${interruption} interrupti
       shadow.reviewResult = reviewResult;
     },
   };
+  const dispatchRow = { agent_id: 'review-agent', agent_run_id: null, state: 'issued', attempt: 1, phase: 'work' };
   const host = { manifest: { id: 'plugin' }, db: { namespace: 'plugin_test',
+    execute: async () => { dispatchRow.agent_run_id = 'parent-heartbeat'; dispatchRow.state = 'woken'; return { rowCount: 1 }; },
     query: async (sql, params) => {
+      if (sql.includes('graph_dispatch')) return [dispatchRow];
       if (sql.includes('count(*)')) return [{ total: 0 }];
       if (issueBacked) {
         assert.match(sql, /issue_id=/);
@@ -147,6 +151,7 @@ test(`${adapterType} launch ${interruption ? `handles ${interruption} interrupti
       status: 'queued', result_json: null, finished_at: null }; return { runId: 'heartbeat' }; },
     close: async () => { assert.equal(issueBacked, false); events.push('session-close'); },
   } }, issues: {
+    assertCheckoutOwner: async () => ({ checkoutRunId: 'parent-heartbeat', assigneeAgentId: 'review-agent' }),
     list: async () => issue ? [issue] : [],
     create: async (request) => {
       assert.equal(request.projectId, 'project');
@@ -192,9 +197,9 @@ test(`${adapterType} launch ${interruption ? `handles ${interruption} interrupti
     ({ engine: { getRun: async () => run }, control }),
   getConfig: async () => ({ roleBindings: { 'pack:reviewer': 'review-agent' } }) };
   const runtime = createShadowRuntime(deps);
-  const actor = ownerReplay ? { id: 'owner', kind: 'human', roles: ['human-owner'] }
+  const actor = interruption === 'agent first callback' ? { id: 'review-agent', kind: 'agent', roles: ['pack:reviewer'], executionId: 'parent-heartbeat' } : ownerReplay ? { id: 'owner', kind: 'human', roles: ['human-owner'] }
     : { id: 'plugin', kind: 'system', roles: ['shadow-orchestrator'] };
-  const payload = { parentRunId: 'graph-run', parentTaskId: 'review', agentId: 'review-agent' };
+  const payload = { parentRunId: 'graph-run', parentTaskId: 'review', parentIssueId: 'child', agentId: 'review-agent' };
   const common = { idempotencyKey: 'request', reason: 'Independent review' };
   const request = { companyId: 'company', actor, payload, common };
   let opened;
@@ -420,4 +425,77 @@ test('expired uncertain create and send enter repair without repeating either ho
   assert.equal(creating.data.repairReason, 'session_create_outcome_unknown');
   assert.equal(starting.status, 'needs-repair');
   assert.equal(starting.data.repairReason, 'session_send_outcome_unknown');
+});
+
+const parentActor = (executionId = 'parent-heartbeat') =>
+  ({ id: 'review-agent', kind: 'agent', roles: ['pack:reviewer'], executionId });
+const unboundDispatch = () => ({ agent_id: 'review-agent', agent_run_id: null, state: 'issued', attempt: 1, phase: 'work' });
+const ownCheckout = async ({ actorAgentId, actorRunId }) => ({ checkoutRunId: actorRunId, assigneeAgentId: actorAgentId });
+// Both dispatch writes carry the Agent run as their eighth parameter; binding is compare-and-set.
+const bindingDb = (row) => ({ namespace: 'plugin_test', query: async () => [structuredClone(row)],
+  execute: async (_sql, params) => {
+    if (row.agent_run_id === null && row.state === 'issued') Object.assign(row, { agent_run_id: params[7], state: 'woken' });
+    return { rowCount: row.agent_run_id === params[7] ? 1 : 0 };
+  } });
+const agentTriggerEngine = (current) => async () => ({ engine: { getRun: async () => current },
+  control: { getShadowPolicy: async () => ({ allowAgentTrigger: true }) } });
+const noCheckout = async () => { throw new Error('Native checkout required'); };
+const openByAgent = (runtime, actor) => runtime.open({ companyId: 'company', actor,
+  payload: { parentRunId: run.id, parentTaskId: 'review', parentIssueId: 'child', agentId: actor.id },
+  common: { idempotencyKey: 'agent-open' } });
+
+// Every case is otherwise valid, so removing the guard under test changes the error.
+for (const [failure, expected, arrange] of [
+  ['wrong agent', /Agent is not bound to this Graph node issue/, ({ row }) => { row.agent_id = 'other'; }],
+  ['wrong run', /agent run does not match the Graph dispatch/, ({ row }) => { Object.assign(row, { agent_run_id: 'other', state: 'woken' }); }],
+  ['missing run', /Owning Graph Agent run required/, ({ actor }) => { delete actor.executionId; }],
+  ['no checkout', /Native checkout required/, ({ issues }) => { issues.assertCheckoutOwner = noCheckout; }],
+  ['bound run without checkout', /Native checkout required/, ({ row, actor, issues }) => {
+    Object.assign(row, { agent_run_id: actor.executionId, state: 'woken' }); issues.assertCheckoutOwner = noCheckout; }],
+  ['mismatched checkout agent', /checkout does not identify this Graph agent run/, ({ issues }) => {
+    issues.assertCheckoutOwner = async ({ actorRunId }) => ({ checkoutRunId: actorRunId, assigneeAgentId: 'other' }); }],
+  ['mismatched checkout run', /checkout does not identify this Graph agent run/, ({ issues }) => {
+    issues.assertCheckoutOwner = async ({ actorAgentId }) => ({ checkoutRunId: 'other', assigneeAgentId: actorAgentId }); }],
+  ['stale attempt', /Stale Graph attempt or wrong dispatch phase/, ({ current }) => {
+    current.nodeStates.review.attempts.push({ status: 'abandoned_before_submission' }); }],
+  ['superseded dispatch', /agent run does not match the Graph dispatch/, ({ row, actor }) => {
+    Object.assign(row, { agent_run_id: actor.executionId, state: 'superseded' }); }],
+  ['paused run', /Stale Graph attempt or wrong dispatch phase/, ({ current }) => { current.status = 'paused'; }],
+  ['wrong phase', /Stale Graph attempt or wrong dispatch phase/, ({ row }) => { row.phase = 'supervisor'; }],
+]) {
+  test(`agent Shadow rejects ${failure} before launching`, async () => {
+    const context = { current: structuredClone(run), actor: parentActor(), row: unboundDispatch(),
+      issues: { assertCheckoutOwner: ownCheckout } };
+    arrange(context);
+    const host = { db: { ...bindingDb(context.row), execute: async () => assert.fail('Rejected callback must not write dispatch state') },
+      issues: context.issues, agents: { get: async () => assert.fail('Rejected callback must not launch') } };
+    const runtime = createShadowRuntime({ host, launchStore: memoryLaunches(), engineFor: agentTriggerEngine(context.current) });
+    await assert.rejects(openByAgent(runtime, context.actor), expected);
+  });
+}
+
+test('a Shadow rejected after checkout leaves the verified binding usable by that execution only', async () => {
+  const current = structuredClone(run);
+  const row = unboundDispatch();
+  const host = { db: bindingDb(row), issues: { assertCheckoutOwner: ownCheckout }, agents: { get: async () => null } };
+  const engineFor = agentTriggerEngine(current);
+  const runtime = createShadowRuntime({ host, launchStore: memoryLaunches(), engineFor });
+  await assert.rejects(openByAgent(runtime, parentActor()), /requires eligible adapter/);
+  assert.equal(row.agent_run_id, 'parent-heartbeat');
+  const callback = (executionId) => createDispatch(host, engineFor).assertAgentCallback({ companyId: 'company',
+    issueId: 'child', run: current, actor: parentActor(executionId), nodeId: 'review', operation: 'submit', idempotencyKey: 'later' });
+  assert.deepEqual(await callback('parent-heartbeat'), { runId: run.id, nodeId: 'review', attempt: 1, phase: 'work' });
+  await assert.rejects(callback('other-heartbeat'), /agent run does not match the Graph dispatch/);
+});
+
+test('concurrent first callbacks bind a dispatch to exactly one execution', async () => {
+  const current = structuredClone(run);
+  const row = unboundDispatch();
+  const dispatch = createDispatch({ db: bindingDb(row), issues: { assertCheckoutOwner: ownCheckout } }, agentTriggerEngine(current));
+  const results = await Promise.allSettled(['first', 'second'].map((executionId) => dispatch.assertAgentCallback({
+    companyId: 'company', issueId: 'child', run: current, actor: parentActor(executionId), nodeId: 'review',
+    operation: 'open-shadow', idempotencyKey: executionId })));
+  assert.deepEqual(results.map((result) => result.status).sort(), ['fulfilled', 'rejected']);
+  assert.equal(row.agent_run_id, results[0].status === 'fulfilled' ? 'first' : 'second');
+  assert.match(results.find((result) => result.status === 'rejected').reason.message, /agent run does not match/);
 });

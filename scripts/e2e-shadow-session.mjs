@@ -8,11 +8,11 @@ import { fixtureContractInputs } from './fixture-contract-inputs.mjs';
 // Real Paperclip SDK session lifecycle against a synthetic local process Agent.
 // No model adapter is invoked by this case.
 export async function runShadowSessionCase({ state, command, read, data, record }) {
-  const { companyId, projectId, issueId } = state.development;
+  const { companyId, projectId } = state.development;
   const before = await read(companyId);
   const bindings = before.config?.roleBindings ?? {};
-  const reviewerId = bindings['adlc:product-manager'];
-  assert.ok(reviewerId && reviewerId !== bindings.ceo, 'Distinct bound review fixture Agent required');
+  const reviewerId = bindings['adlc:qa-engineer'];
+  assert.ok(reviewerId && reviewerId !== bindings.ceo, 'Bound QA fixture Agent required');
   const reviewer = await data('GET', `/api/agents/${reviewerId}`);
   assert.equal(reviewer.adapterType, 'process');
   assert.equal(reviewer.adapterConfig?.command, 'node');
@@ -21,6 +21,12 @@ export async function runShadowSessionCase({ state, command, read, data, record 
   assert.ok(reviewer.budgetMonthlyCents > reviewer.spentMonthlyCents);
 
   const nonce = Date.now().toString(36);
+  // A root issue's delivery pins its goal and criteria, so every run needs its own.
+  const { id: issueId } = await data('POST', `/api/companies/${companyId}/issues`, {
+    title: `Synthetic Shadow acceptance ${nonce}`, description: 'Local Shadow session fixture',
+    status: 'todo', priority: 'medium', projectId,
+  });
+  assert.ok(issueId);
   const graphPath = `/api/plugins/${pluginId}/api/issues/${issueId}/graph`;
   const graphCommand = (operation, fields) => data('POST', graphPath, {
     operation, ...fields, reason: `Synthetic local Shadow acceptance: ${operation}`,
@@ -60,7 +66,8 @@ export async function runShadowSessionCase({ state, command, read, data, record 
   assert.equal(agentShadow.status, 'closed');
   assert.equal(agentShadow.outcome, 'completed');
   assert.deepEqual(agentShadow.goalContext, atGate.run.goalContext);
-  assert.equal(agentShadow.reviewResult?.status, 'synthetic-fixture-reviewed');
+  assert.equal(agentShadow.reviewResult?.status, 'reviewed');
+  assert.deepEqual(agentShadow.reviewResult.provenance, { adapterType: 'process', synthetic: true });
   await record?.('Owning namespaced Graph Agent triggers independent bounded Shadow', {
     companyId, runId, shadowId: agentShadow.id, executionId: agentShadow.executionId,
     parentExecutionId: agentShadow.requestedBy.executionId, outcome: agentShadow.outcome,
@@ -78,7 +85,8 @@ export async function runShadowSessionCase({ state, command, read, data, record 
   assert.equal(closed.executionId, opened.executionId);
   assert.equal(closed.sessionId, opened.sessionId);
   assert.deepEqual(closed.goalContext, atGate.run.goalContext);
-  assert.equal(closed.reviewResult?.status, 'synthetic-fixture-reviewed');
+  assert.equal(closed.reviewResult?.status, 'reviewed');
+  assert.deepEqual(closed.reviewResult.provenance, { adapterType: 'process', synthetic: true });
   assert.match(closed.reviewResult.outputDigest, /^sha256:[a-f0-9]{64}$/);
   assert.ok(closed.reviewResult.findings.length);
   const candidate = closed.reviewResult.findings[0].sourceRef;
@@ -91,12 +99,12 @@ export async function runShadowSessionCase({ state, command, read, data, record 
   const replay = await command(companyId, 'open-shadow', fields, key);
   assert.equal(replay.replayed, true);
   assert.equal(replay.shadowId, opened.shadowId);
-  const changed = await data('POST', `/api/plugins/${pluginId}/api/company`, {
-    companyId, operation: 'open-shadow', ...fields, agentId: bindings['adlc:qa-engineer'],
-    reason: 'Synthetic changed Shadow replay must fail', idempotencyKey: key,
-  }).then(() => ({ accepted: true }), () => ({ accepted: false }));
-  assert.equal(changed.accepted, false);
-  const proof = { companyId, runId, shadowId: closed.id, parentTaskId: closed.parentTaskId,
+  // Only the reviewer differs from the accepted request, so this exercises substitution.
+  const otherReviewerId = bindings['adlc:product-manager'];
+  assert.ok(otherReviewerId && otherReviewerId !== reviewerId, 'A second bound Agent is required for the changed replay');
+  await assert.rejects(command(companyId, 'open-shadow', { ...fields, agentId: otherReviewerId }, key),
+    /Shadow idempotency key reused with different request/);
+  const proof = { companyId, issueId, runId, shadowId: closed.id, parentTaskId: closed.parentTaskId,
     sessionId: closed.sessionId, executionId: closed.executionId,
     snapshotId: closed.contextRef.snapshotId, findings: closed.reviewResult.findings.length,
     outcome: closed.outcome, reviewer: 'local deterministic process fixture' };

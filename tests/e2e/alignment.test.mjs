@@ -11,7 +11,7 @@ test('company provisioning applies native reporting before confirming success', 
   await alignCompanyOrganization({ companyId: agent.companyId, pack: { id: 'adlc', version: '1' },
     command: async (operation, fields) => {
       operations.push(operation);
-      if (operation === 'provision-pack') assert.equal(fields.packId, 'adlc');
+      if (operation === 'provision-pack') { assert.equal(fields.packId, 'adlc'); return { packId: 'adlc', version: '1', agents: [], skills: [], nextCursor: null }; }
       if (operation === 'organization-reporting-plan') return { planDecisionId: 'plan', conflicts: [],
         changes: [{ agentId: agent.id, fromReportsTo: null, toReportsTo: 'ceo' }] };
       if (operation === 'organization-reporting-confirm') {
@@ -40,6 +40,7 @@ for (const scope of ['issue', 'company', 'company with pack']) {
       command: async input => {
         const operation = typeof input === 'string' ? input : input.operation;
         operations.push(operation);
+        if (operation === 'provision-pack') return { packId: 'adlc', version: '1', agents: [], skills: [], nextCursor: null };
         if (operation === planOperation) return { planDecisionId: 'blocked-plan',
           conflicts: [{ roleId: 'adlc:cpo' }, { roleId: 'creative:head' }],
           changes: [{ roleId: 'adlc:designer', agentId: 'designer', fromReportsTo: null, toReportsTo: 'cpo' }] };
@@ -66,6 +67,7 @@ for (const scope of ['issue', 'company', 'company with pack']) {
       command: async (input, args) => {
         const operation = typeof input === 'string' ? input : input.operation;
         operations.push(operation);
+        if (operation === 'provision-pack') return { packId: 'adlc', version: '1', agents: [], skills: [], nextCursor: null };
         if (operation === planOperation) return { planDecisionId: 'empty-plan', conflicts: [] };
         if (operation === confirmOperation) {
           assert.equal((args ?? input).planDecisionId, 'empty-plan');

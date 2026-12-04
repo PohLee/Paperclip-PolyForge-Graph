@@ -24,7 +24,7 @@ await assert.rejects(request('/plugins/pohlee.polyforge-graph/api/company', 'POS
   ...payload, expectedRevision: -1, idempotencyKey: crypto.randomUUID(),
 }), /Settings changed/);
 
-const agent = settings.agents.find(item => item.name === 'Product Owner');
+const agent = settings.agents.find(item => item.id === settings.config.roleBindings['adlc:product-owner']);
 assert.ok(agent, 'The E2E company needs its provisioned Product Owner');
 for (const path of ['decision_model.md', 'goal.md', 'instruction.md', 'role.md', 'soul.md']) {
   const endpoint = `/agents/${agent.id}/instructions-bundle/file`;
