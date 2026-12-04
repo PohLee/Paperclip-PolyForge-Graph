@@ -59,3 +59,5 @@ node scripts/verify-install.mjs
 ```
 
 This creates a synthetic company, project, issue, and managed resources on the Host. It writes a uniquely named result under the stage's `logs` directory. Provisioning is paginated: the shared helper consumes every `nextCursor`, and each request needs a fresh idempotency key. A single provision request only processes one page and cannot verify the complete Pack.
+
+Without `POLYFORGE_VERIFICATION_STAGE`, the script reads the repository's `.e2e/auth.json` and saves its result in `.e2e/`. `POLYFORGE_PACKS_SOURCE_DIR` is required; set `POLYFORGE_E2E_BASE_URL` explicitly to the intended isolated Host (the legacy default is `http://localhost:3330`).

@@ -3,17 +3,20 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { alignCompanyOrganization, provisionPack } from '../src/plugin/alignment.mjs';
 
 const stage = process.env.POLYFORGE_VERIFICATION_STAGE
   ? pathToFileURL(resolve(process.env.POLYFORGE_VERIFICATION_STAGE) + sep)
-  : new URL('./', import.meta.url);
-import { alignCompanyOrganization, provisionPack } from '../src/plugin/alignment.mjs';
+  : null;
+const state = stage
+  ? new URL('Paperclip-PolyForge-Graph/.e2e/', stage)
+  : new URL('../.e2e/', import.meta.url);
+const output = stage ? new URL('logs/', stage) : state;
 const packsDir = process.env.POLYFORGE_PACKS_SOURCE_DIR;
 if (!packsDir) throw new Error('Set POLYFORGE_PACKS_SOURCE_DIR to the Pack source directory');
 const { packs } = await import(pathToFileURL(resolve(packsDir, 'index.mjs')));
 
 const base = process.env.POLYFORGE_E2E_BASE_URL ?? 'http://localhost:3330';
-const state = new URL('Paperclip-PolyForge-Graph/.e2e/', stage);
 const { cookie } = JSON.parse(await readFile(new URL('auth.json', state), 'utf8'));
 const plugin = '/api/plugins/pohlee.polyforge-graph';
 const endpoint = `${plugin}/api/company`;
@@ -91,6 +94,6 @@ const fixture = { companyId, projectId: project.id, issueId: issue.id,
   agentId: snapshot.config.roleBindings['adlc:product-owner'], ceoId: organization.ceo.id,
   reportingAssignments: reporting.assignments.length, domainHeads: organization.domainHeads.map(head => head.domain),
   installedPacks };
-await mkdir(new URL('logs/', stage), { recursive: true });
-await writeFile(new URL(`logs/verify-install-${label}-result.json`, stage), JSON.stringify(fixture, null, 2), { flag: 'wx' });
+await mkdir(output, { recursive: true });
+await writeFile(new URL(`verify-install-${label}-result.json`, output), JSON.stringify(fixture, null, 2), { flag: 'wx' });
 console.log(JSON.stringify({ companyId, reportingAssignments: fixture.reportingAssignments, domainHeads: fixture.domainHeads }));
