@@ -124,6 +124,9 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
     return resolution.descriptor.createHostApi({ engine, resolveActor: trustedResolveActor, runValidationDigest,
       ...(scopedServices ? { services: scopedServices } : {}) });
   }
+  const unfinishedRebindReason = 'Pack revalidation did not finish rebinding its adapter; revalidate the pinned run before continuing';
+  const unfinishedRebind = (validation, recorded) =>
+    Boolean(validation?.identity) && canonical(validation.identity) !== canonical(recorded);
   async function runtimeBindingError(companyId, run, resolution) {
     const latestValidation = await runtimeStore.getLatestValidation?.(companyId, run.id);
     if (latestValidation?.status === 'invalid' || latestValidation?.valid === false) {
@@ -139,6 +142,7 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
     if (canonical(recorded) !== canonical(resolution.identity)) {
       return 'pinned host adapter identity does not match this runtime';
     }
+    if (unfinishedRebind(latestValidation, recorded)) return unfinishedRebindReason;
     if (run.packId !== resolution.identity.packId || run.packVersion !== resolution.identity.packVersion) {
       return 'run Pack identity differs from its pinned host adapter';
     }
@@ -198,6 +202,7 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
       if (!recorded) throw unsupportedError(run.pack, run.graph?.id, 'pinned host adapter identity is missing; recover the run before continuing');
       if (canonical(recorded) !== canonical(resolution.identity)) throw unsupportedError(run.pack, run.graph?.id,
         'pinned host adapter identity does not match this runtime');
+      if (unfinishedRebind(validation, recorded)) throw new Error(unfinishedRebindReason);
       return { available: true, adapterId: resolution.identity.adapterId,
         adapterVersion: resolution.identity.adapterVersion, recoverable, validation };
     } catch (error) { return { available: false, reason: error.message, recoverable, validation }; }

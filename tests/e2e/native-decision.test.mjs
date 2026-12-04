@@ -458,3 +458,27 @@ for (const answered of [false, true]) {
     assert.deepEqual(await engine.listDecisions({ runId }), before);
   });
 }
+
+test('native ignores a card an agent planted under the plugin idempotency key', async () => {
+  const { engine, owner, runId } = await prepareGate();
+  await engine.escalateNode({ runId, nodeId: 'gate', actor: owner, reason: 'Owner needed' });
+  const run = await engine.getRun(runId);
+  const planted = gateCard(run, ['go', 'ship', 'rework'], 'projected');
+  Object.assign(planted, { id: 'planted', createdByAgentId: 'agent', status: 'resolved', resolvedByUserId: owner.id,
+    result: { answers: [{ questionId: 'choice', optionIds: ['go'] }, { questionId: 'reason', otherText: 'Misled' }] } });
+  const cards = [planted];
+  const args = { run, engine, companyId: 'company', config: {},
+    host: { issues: { listInteractions: async () => cards, askUserQuestions: async (_issue, spec) => {
+      assert.notEqual(spec.idempotencyKey, planted.idempotencyKey);
+      const card = { ...spec, id: 'genuine', status: 'pending', createdByAgentId: null, createdByUserId: null };
+      cards.push(card); return card;
+    } } },
+    control: { getSetup: async () => ({ organization: { board: { id: owner.id } } }) },
+    trustedActor: async () => ({ actor: owner }), dispatchReady: async () => {} };
+  const [first] = await syncGraphDecision(args);
+  assert.equal(first.interactionId, 'genuine');
+  assert.equal((await engine.getRun(runId)).status, 'paused');
+  const [second] = await syncGraphDecision(args);
+  assert.equal(second.interactionId, 'genuine');
+  assert.equal(cards.length, 2);
+});

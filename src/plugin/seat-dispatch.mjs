@@ -49,7 +49,7 @@ export function createSeatDispatch(host, rules) {
         : previous.failure === 'timeout' ? { code: 'ETIMEDOUT' } : { code: previous.failure }), effectState: 'absent' } }
       : {};
     if (failureBySeat[name]) pinned[name] = previous.selection;
-    const plan = planModelSeats({ seats, agents: await host.agents.list(companyId), project, rules, pinned, failureBySeat });
+    const plan = planModelSeats({ seats, agents: await host.agents.list({ companyId }), project, rules, pinned, failureBySeat });
     const actor = { id: host.manifest.id, kind: 'system', roles: [] };
     if (!plan) {
       const waiting = await engine.recordDecision({

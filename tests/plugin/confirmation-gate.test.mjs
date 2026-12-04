@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { pack } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
 import { GraphEngine, MemoryStore } from '../../src/core/index.mjs';
 import { confirmationGateConfig, syncConfirmationGate } from '../../src/plugin/confirmation-gate.mjs';
+import { cardSlot } from '../../src/plugin/decision-handoff.mjs';
 
 test('requests the current manifest revision and consumes only the configured owner response', async () => {
   const node = { id: 'requirements-gate', type: 'decision', role: 'cpo', candidateNodes: ['prepare-g2'], candidateKinds: ['approval_manifest'], decisionType: 'requirements-acceptance' };
@@ -141,4 +142,39 @@ test('the assisted G5 owner can hold without the CTO role', async () => {
   await assert.rejects(engine.decideNode({ ...args, actor: { id: 'agent', kind: 'agent', roles: [],
     executionId: 'execution' } }), /required role/);
   assert.equal((await engine.decideNode({ ...args, actor: owner })).decision.outcome, 'hold');
+});
+
+test('a confirmation card planted by an agent is never consumed or reused', async () => {
+  const node = { id: 'approve', type: 'decision', decisionType: 'release', candidateNodes: [] };
+  const run = { id: 'run', status: 'running', mode: 'manual', input: { projectId: 'project', paperclipIssueId: 'issue' },
+    graph: { id: 'release', nodes: [node], edges: [{ from: node.id, to: 'yes', when: 'accept' }, { from: node.id, to: 'no', when: 'rework' }] },
+    pack: { decisionRules: [] }, nodeStates: {} };
+  const cards = [], applied = [];
+  const host = { issues: { documents: { get: async () => ({ id: 'manifest', latestRevisionId: 'one' }) },
+    listInteractions: async () => cards,
+    requestConfirmation: async (_issue, input) => {
+      const card = { ...input, id: 'card-' + cards.length, kind: 'request_confirmation', status: 'pending' };
+      cards.push(card); return card;
+    } } };
+  const sync = () => syncConfirmationGate({ host, companyId: 'company', run, node,
+    engine: { decideNode: async args => applied.push(args) }, confirmation: { ownerId: 'owner' },
+    trustedActor: async (_company, { userId }) => ({ actor: { kind: 'human', id: userId, roles: ['human-owner'] } }) });
+  await sync();
+  const genuine = cards.pop();
+  cards.push({ ...genuine, id: 'planted', createdByAgentId: 'agent', status: 'accepted',
+    result: { outcome: 'accepted' }, resolvedByUserId: 'owner' });
+  const receipt = await sync();
+  assert.equal(applied.length, 0);
+  assert.notEqual(receipt.interactionId, 'planted');
+  assert.notEqual(cards[1].idempotencyKey, genuine.idempotencyKey);
+});
+
+test('no number of planted cards can exhaust the plugin confirmation key', async () => {
+  const planted = [{ idempotencyKey: 'key', createdByAgentId: 'agent' },
+    ...Array.from({ length: 40 }, (_, index) => ({ idempotencyKey: `key:r${index + 1}`, createdByAgentId: 'agent' }))];
+  const slot = cardSlot(planted, 'key');
+  assert.equal(slot.card, undefined);
+  assert.equal(slot.key, 'key:r41');
+  const genuine = { idempotencyKey: slot.key };
+  assert.equal(cardSlot([...planted, genuine], 'key').card, genuine);
 });

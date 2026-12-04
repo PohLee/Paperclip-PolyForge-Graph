@@ -186,3 +186,126 @@ for (const readReceipt of [false, true]) {
     assert.equal(await adapter.merge(fresh), '1'.repeat(40));
   });
 }
+
+// A fast-forward PATCH that fails without reaching GitHub leaves main on the approved base.
+function lostPatchFixture() {
+  const receipts = new Map();
+  const state = { main: baseSha, patches: [], temps: 0, lose: true, reject: false, prHead: headSha, merged: false, pruned: false };
+  const adapter = createImplementationGitHubAdapter({
+    receipts, getInstallationToken: async () => 'test',
+    fetch: async (url, options) => {
+      const path = new URL(url).pathname.split('/').slice(4).join('/');
+      if (options.method === 'GET' && path === 'git/ref/heads/main') return Response.json({ object: { sha: state.main } });
+      if (options.method === 'PATCH') {
+        state.patches.push(JSON.parse(options.body).sha);
+        if (state.lose) { state.lose = false; return Response.json({}, { status: 502 }); }
+        if (state.reject) {
+          // The first, ambiguous PATCH lands just before this resend is refused.
+          if (state.landOnReject) Object.assign(state, { main: mergeCommitSha, merged: true });
+          return Response.json({}, { status: 422 });
+        }
+        state.main = JSON.parse(options.body).sha;
+        return Response.json({ object: { sha: state.main } });
+      }
+      if (path === 'pulls/3') return Response.json({ state: state.merged ? 'closed' : 'open', merged: state.merged,
+        base: { ref: 'main' }, head: { sha: state.prHead } });
+      if (path.startsWith('compare/')) return state.pruned ? Response.json({}, { status: 404 })
+        : Response.json({ merge_base_commit: { sha: baseSha } });
+      if (path === 'git/refs') { state.temps++; return Response.json({}); }
+      if (path === 'merges') return Response.json({ sha: state.temps === 1 ? mergeCommitSha : '1'.repeat(40),
+        parents: [{ sha: baseSha }, { sha: state.prHead }] });
+      return new Response(null, { status: 204 });
+    },
+  });
+  return { adapter, state };
+}
+
+test('resumes the prepared merge after a PATCH that never moved main', async () => {
+  const { adapter, state } = lostPatchFixture();
+  await assert.rejects(adapter.merge(input), /HTTP 502/);
+  assert.equal(await adapter.getMergeReceipt(input), undefined);
+  let authorized = 0;
+  await assert.rejects(adapter.merge(input, () => { throw new Error('revoked'); }), /revoked/);
+  assert.equal(state.patches.length, 1);
+  assert.equal(await adapter.merge(input, () => { authorized++; }), mergeCommitSha);
+  assert.equal(authorized, 1);
+  assert.deepEqual(state.patches, [mergeCommitSha, mergeCommitSha]);
+  assert.equal(state.temps, 1);
+  assert.equal((await adapter.getMergeReceipt(input)).mergeCommitSha, mergeCommitSha);
+});
+
+test('a fresh decision on the same head resends the identical prepared commit', async () => {
+  const { adapter, state } = lostPatchFixture();
+  await assert.rejects(adapter.merge({ ...input, decisionId: 'old' }), /HTTP 502/);
+  const fresh = { ...input, decisionId: 'fresh' };
+  assert.equal(await adapter.getMergeReceipt(fresh), undefined);
+  assert.equal(await adapter.merge(fresh), mergeCommitSha);
+  assert.equal(state.temps, 1);
+  assert.equal((await adapter.getMergeReceipt(fresh)).decisionId, 'fresh');
+});
+
+for (const late of ['a replacement head', 'the same head']) {
+  test(`a late-landing PATCH keeps its receipt while ${late} is reauthorized`, async () => {
+    const { adapter, state } = lostPatchFixture();
+    const original = { ...input, decisionId: 'old' };
+    await assert.rejects(adapter.merge(original), /HTTP 502/);
+    if (late === 'a replacement head') state.prHead = 'f'.repeat(40);
+    const fresh = { ...input, headSha: state.prHead, decisionId: 'fresh' };
+    await assert.rejects(adapter.merge(fresh, () => { Object.assign(state, { main: mergeCommitSha, merged: true }); }),
+      /Pull request changed before merge/);
+    const receipt = await adapter.getMergeReceipt(original);
+    assert.deepEqual([receipt.mergeCommitSha, receipt.decisionId], [mergeCommitSha, 'old']);
+  });
+}
+
+for (const decisionId of ['old', 'fresh']) {
+  test(`a rejected resend under the ${decisionId} decision keeps the first PATCH on record`, async () => {
+    const { adapter, state } = lostPatchFixture();
+    const original = { ...input, decisionId: 'old' };
+    await assert.rejects(adapter.merge(original), /HTTP 502/);
+    state.reject = true;
+    await assert.rejects(adapter.merge({ ...input, decisionId }), /HTTP 422/);
+    Object.assign(state, { main: mergeCommitSha, merged: true });
+    const receipt = await adapter.getMergeReceipt(original);
+    assert.deepEqual([receipt?.mergeCommitSha, receipt?.decisionId], [mergeCommitSha, 'old']);
+  });
+}
+
+for (const decisionId of ['old', 'fresh']) {
+  test(`a prepared commit pruned on the approved base is rebuilt under the ${decisionId} decision`, async () => {
+    const { adapter, state } = lostPatchFixture();
+    await assert.rejects(adapter.merge({ ...input, decisionId: 'old' }), /HTTP 502/);
+    Object.assign(state, { pruned: true, reject: true });
+    const request = { ...input, decisionId };
+    // The pruned lookup retires the record, so the next attempt prepares a new commit.
+    assert.equal(await adapter.getMergeReceipt(request), undefined);
+    state.reject = false;
+    assert.equal(await adapter.merge(request), '1'.repeat(40));
+    assert.equal(state.temps, 2);
+  });
+}
+
+test('a first PATCH landing during a rejected replacement stays credited to its own approval', async () => {
+  const { adapter, state } = lostPatchFixture();
+  const original = { ...input, decisionId: 'old' };
+  await assert.rejects(adapter.merge(original), /HTTP 502/);
+  Object.assign(state, { reject: true, landOnReject: true });
+  await assert.rejects(adapter.merge({ ...input, decisionId: 'fresh' }), /HTTP 422/);
+  const receipt = await adapter.getMergeReceipt(original);
+  assert.deepEqual([receipt.mergeCommitSha, receipt.decisionId], [mergeCommitSha, 'old']);
+});
+
+test('discards a prepared merge whose commit GitHub no longer has', async () => {
+  const { adapter, state } = lostPatchFixture();
+  await assert.rejects(adapter.merge(input), /HTTP 502/);
+  Object.assign(state, { main: 'd'.repeat(40), pruned: true });
+  assert.equal(await adapter.getMergeReceipt({ ...input, decisionId: 'fresh' }), undefined);
+});
+
+test('discards a prepared merge once main has moved past its base without it', async () => {
+  const { adapter, state } = lostPatchFixture();
+  await assert.rejects(adapter.merge(input), /HTTP 502/);
+  state.main = 'd'.repeat(40);
+  assert.equal(await adapter.getMergeReceipt({ ...input, decisionId: 'fresh' }), undefined);
+  assert.equal(await adapter.getMergeReceipt(input), undefined);
+});

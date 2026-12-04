@@ -7,7 +7,7 @@ import { canonicalPublicationJson, publicationDigest, readContractReceiptBinding
 import { contractStatusContext, createGitHubAppAdapter } from '../host/github-app.mjs';
 import { modelSeatRules } from './trusted-pack-adapters.mjs';
 import { normalizedPins, resolveCurrentMergeAdmission } from './adlc-merge-discovery.mjs';
-import { githubAppConfigErrors, validGitHubApp } from './github-app-config.mjs';
+import { githubAppConfigErrors, validGitHubApp, validGitHubId } from './github-app-config.mjs';
 import { createHostGitHubTransport } from './github-http-transport.mjs';
 import { createInstallationTokenProvider } from './github-installation-token.mjs';
 import { listGraphCompanies, PaperclipStore, table } from './store.mjs';
@@ -646,8 +646,31 @@ export function createAdlcContractVerify({ host, engineFor, resolveAdapter, runt
     }
   }
 
+  // A disabled gate is no longer verified, so its earlier success must not keep
+  // satisfying a required check.
+  async function withdrawDisabledGate(group, heads) {
+    const rows = await host.db.query('SELECT head_sha, desired_state, desired_description FROM ' + postedStatuses +
+      " WHERE repository_id=$1 AND app_id=$2 AND context=$3 AND (pending=true OR desired_state='success')",
+    [group.repositoryId, group.appId, group.context]);
+    for (const row of rows.filter(item => heads.has(item.head_sha))) {
+      const key = statusKey(group, row.head_sha);
+      const result = row.desired_state === 'success'
+        ? { state: 'failure', description: 'publication-gate-disabled' }
+        : { state: row.desired_state, description: row.desired_description };
+      try {
+        if (row.desired_state === 'success') {
+          await host.db.execute('UPDATE ' + postedStatuses + ' SET pending=true, desired_state=$5, desired_description=$6' +
+            ' WHERE repository_id=$1 AND app_id=$2 AND head_sha=$3 AND context=$4', [...key, result.state, result.description]);
+        }
+        await postStatus(group, key, result);
+      } catch (error) {
+        host.logger?.warn(group.gate.toUpperCase() + ' commit status will retry', { cause: publicationRetryCause(error) });
+      }
+    }
+  }
+
   async function scan() {
-    const groups = new Map();
+    const groups = new Map(), disabled = new Map();
     const rowsByCompany = Map.groupBy(await host.db.query('SELECT * FROM ' + queue +
       " WHERE kind IN ($1,$2,$3) AND (disposition IN ('admitted','rejected-admission') OR verification_status IS NOT NULL)" +
       active + ' ORDER BY run_id,node_id,attempt_index', Object.keys(publications)),
@@ -663,7 +686,7 @@ export function createAdlcContractVerify({ host, engineFor, resolveAdapter, runt
       if (!validGitHubApp(app)) continue;
       const installationTokenProvider = createInstallationTokenProvider({ host, companyId, app, fetch });
       for (const [id, value] of Object.entries(config.adlcProjects ?? {})) {
-        if (value?.githubAccess === 'paperclip' || !Object.values(publications).some(({ gate }) => value?.contractPublication?.[gate] === true)
+        if (!value || value.githubAccess === 'paperclip' || !value.repository || !validGitHubId(value.githubRepositoryId)
             || (value.id !== undefined && value.id !== id)
             || githubAppConfigErrors({ githubApp: app, adlcProjects: { [id]: value } }).length) continue;
         const project = { ...value, id };
@@ -672,7 +695,25 @@ export function createAdlcContractVerify({ host, engineFor, resolveAdapter, runt
           githubRepositoryId: project.githubRepositoryId, contractsRoot: contractsRoot(project) });
         const prefix = statusPrefix(project, app);
         for (const [kind, { section, gate, context }] of Object.entries(publications)) {
-          if (project.contractPublication[gate] !== true) continue;
+          if (project.contractPublication?.[gate] !== true) {
+            if (!disabled.has(prefix + context)) disabled.set(prefix + context,
+              { repositoryId: project.githubRepositoryId, appId: app.appId, prefix, context, gate, projects: [], heads: new Set() });
+            const retired = disabled.get(prefix + context);
+            retired.projects.push({ companyId, project, github });
+            // Active rows are this project's unrecorded proposals; history stays as posted.
+            for (const row of rowsByCompany.get(companyId) ?? []) {
+              if (row.kind !== kind) continue;
+              try {
+                if (json(row.request_json)?.projectId !== id) continue;
+                for (const [key, status] of Object.entries(json(row.verification_status) ?? {})) {
+                  if (key.startsWith(prefix) && status?.state === 'success') retired.heads.add(key.slice(prefix.length));
+                }
+              } catch (error) {
+                warnRow(row, error);
+              }
+            }
+            continue;
+          }
           const profile = resolveReferencePublicationProfile(project.contractPublication.validatorId, section);
           if (!profile) continue;
           const key = prefix + context;
@@ -700,6 +741,18 @@ export function createAdlcContractVerify({ host, engineFor, resolveAdapter, runt
     for (const group of groups.values()) await observePulls(group);
     const admitted = [...groups.values()].flatMap(group => group.work.filter(item => item.row.disposition === 'admitted'));
     for (const group of groups.values()) await scanRepository(group, admitted);
+    for (const [key, group] of disabled) {
+      // Only a pull an enabled project is verifying now keeps that project's result;
+      // its older history does not replace this project's status.
+      const enabled = groups.get(key);
+      for (const item of enabled?.work ?? []) {
+        if (item.pr && (item.pr.state === 'open' || item.pr.merged)) group.heads.delete(item.pr.head.sha);
+      }
+      // An unreadable enabled pull cannot preserve success; its next scan can post it again.
+      if (!group.heads.size) continue;
+      try { await withdrawDisabledGate(group, group.heads); }
+      catch (error) { host.logger?.warn(group.gate.toUpperCase() + ' commit status will retry', { cause: publicationRetryCause(error) }); }
+    }
   }
 
   function tick() {

@@ -230,6 +230,21 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
     return prefix ? `${prefix}:${runId}:${nodeId}:${idempotencyKey}` : null;
   }
 
+  // A dispatch outlives configuration changes, so recheck the binding with the
+  // precedence dispatch uses to choose an agent.
+  async function holdsDispatchRole(companyId, run, { nodeId, attempt, phase }, role, agentId) {
+    const { roleBindings } = await getGraphConfig(host.db, companyId);
+    const unnamespaced = roleBindings?.[role];
+    if ((roleBindings?.[`${run.packId}:${role}`] ??
+        (run.packId === 'adlc' ? unnamespaced : undefined)) === agentId) return true;
+    // A model seat may also pick the agent still bound to the unnamespaced role.
+    if (phase !== 'work' || unnamespaced !== agentId) return false;
+    const { engine } = await engineFor(companyId);
+    return (await engine.listDecisions({ runId: run.id })).some(item => item.type === 'model-seat-dispatch' &&
+      item.nodeId === nodeId && item.actor?.kind === 'system' && item.evidence?.[0]?.attempt === attempt &&
+      item.evidence[0].selection?.agentId === agentId);
+  }
+
   async function assertAgentCallback({ companyId, issueId, run, actor, nodeId, operation, idempotencyKey }) {
     let dispatch = await persistence.forIssue(companyId, issueId, run.id, nodeId);
     if (!dispatch || dispatch.agent_id !== actor.id) throw new Error('Agent is not bound to this Graph node issue');
@@ -274,7 +289,14 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
     }
     const pinnedNode = run.graph.nodes.find((item) => item.id === nodeId);
     const dispatchRole = dispatch.phase === 'supervisor' ? pinnedNode?.review?.supervisorRole : pinnedNode?.role;
-    if (dispatchRole && !actor.roles.includes(dispatchRole)) actor.roles.push(dispatchRole);
+    if (dispatchRole) {
+      // A namespaced role on the actor is a current binding; anything else is rechecked.
+      if (!actor.roles.includes(`${run.packId}:${dispatchRole}`) &&
+          !await holdsDispatchRole(companyId, run, identity, dispatchRole, actor.id)) {
+        throw new Error(`Agent no longer holds the ${dispatchRole} role for this Graph dispatch`);
+      }
+      if (!actor.roles.includes(dispatchRole)) actor.roles.push(dispatchRole);
+    }
     if (!checkoutVerified) {
       const checkout = await host.issues.assertCheckoutOwner({
         issueId, companyId, actorAgentId: actor.id, actorRunId: actor.executionId,

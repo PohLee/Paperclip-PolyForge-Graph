@@ -635,7 +635,6 @@ async function dashboard(companyId, issueId = null, runId = null, hostActor = nu
   const { engine, store, pack, control } = await engineFor(companyId);
   const state = await store.read();
   const config = await getGraphConfig(host.db, companyId);
-  const viewer = hostActor ? (await trustedActor(companyId, hostActor, config)).actor : null;
   let issueDispatch = null;
   if (issueId && runId) issueDispatch = await getDispatchForRunIssue(host.db, companyId, issueId, runId);
   const runs = Object.values(state?.runs ?? {})
@@ -669,6 +668,8 @@ async function dashboard(companyId, issueId = null, runId = null, hostActor = nu
     }
     if (!['agent', 'user'].includes(hostActor?.actorType)) throw new AuthorizationError('Authenticated actor required for child Graph read');
   }
+  // Project-owner authority depends on the run, so resolve the viewer after selecting it.
+  const viewer = hostActor ? (await trustedActor(companyId, hostActor, config, run ?? undefined)).actor : null;
   const dispatches = run && !runHostError ? await dispatch.currentDispatches(companyId, run,
     { includeReceipts: hostActor?.actorType === 'user' }) : [];
   const dispatchRequests = await listDispatchRequests(host.db, companyId, runId);
