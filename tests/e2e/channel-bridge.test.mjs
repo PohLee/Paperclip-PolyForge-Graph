@@ -495,3 +495,55 @@ test('only a company administrator may configure channel identities; secret valu
       token: 'also-should-not-persist' } }, reason: 'Configure local channels', idempotencyKey: 'setup' }), saved);
   assert.equal(f.decisions.length, 2);
 });
+
+test('a Telegram reply cannot move feedback onto an intake from another project', async () => {
+  const f = fixture();
+  await f.bridge.handleWebhook(telegram());
+  const moved = structuredClone(settings);
+  moved.telegram.bindings[0].projectId = 'q';
+  f.configs.set('c', moved);
+  f.host.projects.get = async (id, company) => ({ id, companyId: company });
+  await assert.rejects(f.bridge.handleWebhook(telegram(2, 11, 'Feedback', 10)), /different project/);
+  assert.equal(f.feedback.length, 0);
+  assert.equal(f.sent.length, 0);
+});
+
+test('one unreadable webhook secret does not block another company', async () => {
+  const f = fixture(); const warnings = [];
+  f.host.logger = { warn: (...args) => warnings.push(args) };
+  f.configs.clear();
+  f.configs.set('broken', { telegram: { webhookSecretRef: { type: 'secret_ref', secretId: 'deleted' } } });
+  f.configs.set('c', structuredClone(settings));
+  const resolve = f.host.secrets.resolve;
+  f.host.secrets.resolve = async ref => {
+    if (ref.secretId === 'deleted') throw new Error('Secret not found');
+    return resolve(ref);
+  };
+  assert.equal((await f.bridge.handleWebhook(telegram())).status, 'completed');
+  assert.equal(warnings.length, 1);
+});
+
+test('scheduled outcome reminders continue past a failing company', async () => {
+  const f = fixture(); const warnings = [];
+  f.host.logger = { warn: (...args) => warnings.push(args) };
+  f.configs.clear(); f.configs.set('broken', {}); f.configs.set('c', structuredClone(settings));
+  f.control.queueOutcomeReviewReminders = async ({ idempotencyKey }) => {
+    if (idempotencyKey.includes(':broken:')) throw new Error('company context is required');
+    return { queued: 1, skipped: 0 };
+  };
+  assert.deepEqual((await f.bridge.outcomeReminders()).map(item => item.companyId), ['c']);
+  assert.equal(warnings.length, 1);
+  await assert.rejects(f.bridge.outcomeReminders({ companyId: 'broken' }), /company context/);
+});
+
+test('a Telegram reply is refused when only the native issue moved to the sender project', async () => {
+  const f = fixture();
+  await f.bridge.handleWebhook(telegram());
+  const moved = structuredClone(settings);
+  moved.telegram.bindings[0].projectId = 'q';
+  f.configs.set('c', moved);
+  f.host.projects.get = async (id, company) => ({ id, companyId: company });
+  f.issued[0].projectId = 'q';
+  await assert.rejects(f.bridge.handleWebhook(telegram(2, 11, 'Feedback', 10)), /different project/);
+  assert.equal(f.feedback.length, 0);
+});

@@ -24,7 +24,8 @@ test('PostgreSQL binds council model and developer evidence to their dispatched 
     await sql.unsafe(`ALTER TABLE ${namespace}.issues ADD parent_id uuid, ADD company_id uuid, ADD assignee_agent_id uuid,
       ADD project_id uuid, ADD status text, ADD title text`);
     await sql.unsafe(`CREATE TABLE ${namespace}.heartbeat_runs (id uuid PRIMARY KEY, agent_id uuid, company_id uuid,
-      issue_id uuid, status text, finished_at timestamptz, context_snapshot jsonb, runner_profile_json jsonb)`);
+      issue_id uuid, status text, finished_at timestamptz, context_snapshot jsonb, runner_profile_json jsonb,
+      created_at timestamptz NOT NULL DEFAULT now() + interval '1 minute')`);
     await sql.unsafe(`INSERT INTO ${namespace}.agents VALUES ($1), ($2)`, [lead, dev]);
     await sql.unsafe(`INSERT INTO ${namespace}.issues(id, parent_id, company_id, assignee_agent_id, project_id, status, title)
       VALUES ($1,null,$3,$4,$6,'in_progress','Build'),($2,$1,$3,$5,$6,'done','[T1] Add report')`,
@@ -53,6 +54,14 @@ test('PostgreSQL binds council model and developer evidence to their dispatched 
     assert.deepEqual(await services.getExecutionModelProfile(execution), { id: 'configured', model: 'configured' });
     await services.confirmDeveloperExecutions({ nodeId: 'build', actor: { id: lead },
       assignments: [{ id: 'T1', assignee: dev, executionId: childExecution }] });
+    // A reworked build gets a new dispatch; earlier child work is not its evidence.
+    const reworked = implementationServices({ db }, { companyId, run: { ...scoped,
+      nodeStates: { build: { status: 'pending', attempts: [{}] } } } }, async () => ({}));
+    await assert.rejects(reworked.confirmDeveloperExecutions({ nodeId: 'build', actor: { id: lead },
+      assignments: [{ id: 'T1', assignee: dev, executionId: childExecution }] }), /requires its assigned child issue/);
+    await sql.unsafe(`UPDATE ${namespace}.heartbeat_runs SET created_at=now() - interval '1 day' WHERE id=$1`, [childExecution]);
+    await assert.rejects(services.confirmDeveloperExecutions({ nodeId: 'build', actor: { id: lead },
+      assignments: [{ id: 'T1', assignee: dev, executionId: childExecution }] }), /requires its assigned child issue/);
     assert.equal(await services.getExecutionModelProfile(childExecution), null);
   });
 
@@ -165,9 +174,9 @@ test('correction replay requires the configured CI App and exact pull head', asy
 test('the stock host matches ticket or spike executions to assigned developers and distinct child issues', async () => {
   const rows = [{ execution_id: 'execution', agent_id: 'dev', issue_id: 'issue', title: '[T1] Handle a retry' }];
   const services = implementationServices({ db: { namespace: 'plugin_test', query: async (_, args) => {
-    assert.deepEqual(args, [companyId, run.id, 'lead', 'p', 'build-tickets']);
+    assert.deepEqual(args, [companyId, run.id, 'lead', 'p', 'build-tickets', 1]);
     return rows;
-  } } }, { run, companyId });
+  } } }, { run: { ...run, nodeStates: { 'build-tickets': { status: 'pending', attempts: [] } } }, companyId });
   const assignment = { id: 'T1', assignee: 'dev', executionId: 'execution' };
   const confirm = assignments => services.confirmDeveloperExecutions({ nodeId: 'build-tickets', actor: { id: 'lead' }, assignments });
   await confirm([assignment]);

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { currentCandidates } from '../core/engine.mjs';
 import { decisionOutcomes, runValidationDigest } from '../core/index.mjs';
+import { cardSlot } from './decision-handoff.mjs';
 
 export async function confirmationGateConfig(host, companyId, run, node) {
   if (node?.type !== 'decision') return null;
@@ -38,12 +39,13 @@ export async function syncConfirmationGate({ host, companyId, run, node, engine,
   try { candidates = currentCandidates(run, node); } catch { candidates = []; }
   const matchesCandidate = !confirmation.requireManifestCandidate ||
     candidates.some(item => item.kind === 'approval_manifest' && item.id === doc.id && item.version === revisionId);
-  const existing = interactions.find(item => item.idempotencyKey === idempotencyKey)
-    ?? interactions.find(item => item.status === 'rejected' && item.idempotencyKey?.startsWith(keyPrefix));
+  const slot = cardSlot(interactions, idempotencyKey);
+  const existing = slot.card ?? interactions.find(item => item.status === 'rejected' &&
+    item.idempotencyKey?.startsWith(keyPrefix) && !item.createdByAgentId && !item.createdByUserId);
   if (!matchesCandidate && existing?.status !== 'rejected') return { status: 'waiting_manifest_candidate' };
   const card = existing
     ?? await host.issues.requestConfirmation(issueId, {
-      title: 'Approve ' + key, addresseeUserId: confirmation.ownerId, idempotencyKey,
+      title: 'Approve ' + key, addresseeUserId: confirmation.ownerId, idempotencyKey: slot.key,
       resolverPolicy: 'human_only', continuationPolicy: 'none',
       payload: { version: 1, target, prompt: 'Review the pinned revision before deciding.',
         rejectRequiresReason: true, supersedeOnUserComment: false },

@@ -181,6 +181,14 @@ export function createChannelBridge({ host, engineFor, getConfig = getChannelCon
       ...source, eventId: undefined, updateId: undefined } }));
     const reply = replyTarget ?? (replyToKey ? await mappedMessage(host.db, companyId, channel, replyToKey) : null);
     if (replyToKey && !reply) throw new Error('Reply has no completed intake mapping');
+    if (reply?.issueId) {
+      // Feedback is recorded against the intake and posted on its issue; both must match.
+      const intake = (await (await engineFor(companyId)).control.getIntake()).find(item => item.id === reply.intakeId);
+      const replyIssue = await host.issues.get(reply.issueId, companyId);
+      if (intake?.projectId !== projectId || (replyIssue && replyIssue.projectId !== projectId)) {
+        throw new Error('Reply intake belongs to a different project');
+      }
+    }
     const claim = await claimInbound(host.db, { companyId, channel, sourceKey, fingerprint, replyToKey });
     if (!claim.claimed) return { status: claim.status === 'completed' ? 'duplicate' : 'unknown',
       intakeId: claim.intakeId, issueId: claim.issueId };
@@ -242,7 +250,12 @@ export function createChannelBridge({ host, engineFor, getConfig = getChannelCon
     for (const { companyId, settings } of configurations) {
       const ref = settings?.telegram?.webhookSecretRef;
       if (!secretRef(ref)) continue;
-      const value = await host.secrets.resolve(ref, { companyId, configPath: 'telegram.webhookSecretRef' });
+      let value;
+      try { value = await host.secrets.resolve(ref, { companyId, configPath: 'telegram.webhookSecretRef' }); }
+      catch (error) {
+        host.logger?.warn?.('Telegram webhook secret unavailable', { companyId, error: String(error) });
+        continue;
+      }
       if (same(Array.isArray(header) ? header[0] : header, value)) matches.push({ companyId, settings, value });
     }
     if (matches.length !== 1) throw new Error('Telegram webhook secret must match exactly one company');
@@ -377,22 +390,27 @@ export function createChannelBridge({ host, engineFor, getConfig = getChannelCon
     const configs = companyId ? [{ companyId }] : (await listGraphCompanies(host.db)).map(id => ({ companyId: id }));
     const result = [];
     for (const { companyId: company } of configs) {
-      const { control } = await engineFor(company);
-      result.push({ companyId: company, ...await control.queueOutcomeReviewReminders({
-        actor: { id: 'polyforge-channel-job', kind: 'system', roles: [], executionId: null },
-        reason: 'Scheduled outcome review reminder',
-        idempotencyKey: `outcome-reminders:${company}:${new Date().toISOString().slice(0, 10)}` }) });
+      try {
+        const { control } = await engineFor(company);
+        result.push({ companyId: company, ...await control.queueOutcomeReviewReminders({
+          actor: { id: 'polyforge-channel-job', kind: 'system', roles: [], executionId: null },
+          reason: 'Scheduled outcome review reminder',
+          idempotencyKey: `outcome-reminders:${company}:${new Date().toISOString().slice(0, 10)}` }) });
+      } catch (error) {
+        if (companyId) throw error;
+        host.logger?.warn?.('Company outcome reminders failed', { companyId: company, error: String(error) });
+      }
     }
     return result;
   }
   async function strategyReview({ companyId } = {}) {
     const companies = companyId ? [companyId] : await listGraphCompanies(host.db);
     const results = [];
-    for (const company of companies) {
+    async function reviewCompany(company) {
       const { control, store } = await engineFor(company);
       const state = await store.read();
       const c = state?.control;
-      if (!c || c.companyId !== company) continue;
+      if (!c || c.companyId !== company) return;
       const now = Date.now();
       const providers = control.trustedProviders ?? new Set();
       async function ensureCeoStrategyIssue(escalation, review) {
@@ -443,6 +461,13 @@ export function createChannelBridge({ host, engineFor, getConfig = getChannelCon
         const wakeup = await ensureCeoStrategyIssue(escalation, review);
         results.push({ companyId: company, reviewId: review.id, escalationId: escalation.id,
           eligibleRole: escalation.eligibleRole, wakeup });
+      }
+    }
+    for (const company of companies) {
+      try { await reviewCompany(company); }
+      catch (error) {
+        if (companyId) throw error;
+        host.logger?.warn?.('Company strategy review failed', { companyId: company, error: String(error) });
       }
     }
     return results;

@@ -138,6 +138,8 @@ test('New run projects company activation and the worker rechecks it after a ver
   const stale = await start(openForm[0].version, 'stale-form');
   assert.match(stale.body.error, /Pack is not enabled for this company/);
   const pinned = await read(started.body.run.id);
+  // The run's project owner is a plain member; run actions must still be offered.
+  assert.deepEqual(pinned.viewer.roles, ['human-owner']);
   assert.deepEqual(pinned.runs.map(run => run.id), [started.body.run.id]);
   assert.equal(pinned.run.packVersion, older);
   assert.deepEqual(selectableRunPacks(pinned).map(pack => [pack.id, pack.version]), [[packId, current]]);

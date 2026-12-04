@@ -36,6 +36,13 @@ const seats = [
 ];
 const input = { seats, agents, rules, project: { modelVendors: { 'open-model': 'provider-open' } } };
 
+// The SDK reads `input.companyId`; a bare company string reaches the Host as undefined.
+const listing = agents => async input => {
+  assert.equal(typeof input?.companyId, 'string', 'agents.list needs { companyId }');
+  assert.equal(input.limit, undefined, 'seat planning must see every company agent');
+  return agents;
+};
+
 test('seat overrides use the highest layer and preserve Agent defaults when no override was requested', () => {
   const [a, b] = planModelSeats(input);
   assert.deepEqual(a.adapterConfig, { model: 'run', effort: 'high' });
@@ -113,7 +120,7 @@ test('declared seats require configuration and a resumed seat wait uses new keys
   const node = { id: 'goldfish', role: 'internal-product-analyst', seat: { name: 'goldfish', onUnavailable: 'wait' } };
   const config = { adlcProjects: { project: {} } };
   const resolve = createSeatDispatch({ manifest: { id: 'plugin' }, config: { get: async () => config },
-    agents: { list: async () => [] } }, rules);
+    agents: { list: listing([]) } }, rules);
   const keys = [];
   const engine = { listDecisions: async () => [],
     recordDecision: async ({ idempotencyKey }) => { keys.push(idempotencyKey); return { at: '2000-01-01T00:00:00Z' }; },
@@ -152,11 +159,11 @@ test('technical design resolves the reviewer exclusion against the pinned author
   const project = {};
   const resolve = createSeatDispatch({
     config: { get: async () => ({ adlcProjects: { project } }) },
-    manifest: { id: 'plugin' }, agents: { list: async () => agents },
+    manifest: { id: 'plugin' }, agents: { list: listing(agents) },
   }, seatRules);
   const engine = { listDecisions: async () => [], recordDecision: async () => ({ at: '2000-01-01T00:00:00Z' }) };
   const config = { roleBindings: { 'principal-engineer': 'claude', 'lead-engineer': 'claude' } };
-  const args = { engine, run, node, config, attempt: 1 };
+  const args = { companyId: 'company', engine, run, node, config, attempt: 1 };
   assert.match((await resolve(args)).reason, /no project configuration/);
   project.seatGroups = { [graph.id]: [{
     [node.id]: { name: 'wrong-reviewer' }, 'draft-technical-design': { name: 'wrong-author' },
@@ -169,7 +176,7 @@ test('technical design resolves the reviewer exclusion against the pinned author
 test('an ordinary task inherits Paperclip unless a project selects a node model', async () => {
   const node = { id: 'attribute-b', type: 'task', role: 'principal-engineer' };
   const project = {};
-  const resolve = createSeatDispatch({ manifest: { id: 'plugin' }, agents: { list: async () => agents },
+  const resolve = createSeatDispatch({ manifest: { id: 'plugin' }, agents: { list: listing(agents) },
     config: { get: async () => ({ adlcProjects: { project } }) } }, seatRules);
   const args = { run: { id: 'run', packId: 'adlc', graph: { id: 'retro-correct', nodes: [node] }, input: { projectId: 'project' } },
     node, companyId: 'company', engine: { listDecisions: async () => [] }, config: { roleBindings: { 'principal-engineer': 'codex' } }, attempt: 1 };
@@ -183,9 +190,9 @@ test('the product council plans all three declared vendors together even with a 
   const members = graph.nodes.filter(node => node.produces?.includes('product_council_opinion'));
   const project = { modelVendors: { 'default-open': 'google' },
     seatGroups: { [graph.id]: [{ [members[0].id]: true }] } };
-  const resolve = createSeatDispatch({ manifest: { id: 'plugin' }, agents: { list: async () => agents },
+  const resolve = createSeatDispatch({ manifest: { id: 'plugin' }, agents: { list: listing(agents) },
     config: { get: async () => ({ adlcProjects: { project } }) } }, seatRules);
-  const args = { run: { id: 'run', packId: 'adlc', graph, input: { projectId: 'project' } },
+  const args = { companyId: 'company', run: { id: 'run', packId: 'adlc', graph, input: { projectId: 'project' } },
     engine: { listDecisions: async () => [], recordDecision: async () => ({ at: new Date().toISOString() }) },
     config: { roleBindings: Object.fromEntries(members.map((node, index) => [node.role, agents[index].id])) }, attempt: 1 };
   const vendors = [];

@@ -8,7 +8,7 @@ import { normalizeTemporaryAgentPolicy } from './temporary-agent-contract.mjs';
 import { plansNeedingReconciliation, workPlanItemContext, updateWorkItem as applyWorkItemUpdate,
   reconcileWorkPlan as reconcilePlanState } from './work-plan.mjs';
 import { restoreHeldClock, settleDeliveryTransitions } from './delivery-limits.mjs';
-import { deliveryClockTicking } from './engine.mjs';
+import { assertRunContractPins, deliveryClockTicking } from './engine.mjs';
 
 const copy = structuredClone;
 const required = (value, name) => { if (value === undefined || value === null || value === '') throw new Error(`${name} is required`); return value; };
@@ -450,7 +450,10 @@ export class CompanyControlPlane {
     if (!['resume', 'stop'].includes(args.outcome)) throw new Error('Invalid takeover outcome');
     if (args.outcome === 'resume' && (run.pendingHuman || run.conflicts?.some(item => item.status === 'waiting_human'))) throw new Error('Pending human gate must be resolved first');
     const old = copy(run.takeover);
-    run.status = args.outcome === 'resume' ? (old.previousStatus ?? 'running') : 'stopped'; run.updatedAt = at; run.takeover = null;
+    const status = args.outcome === 'resume' ? (old.previousStatus ?? 'running') : 'stopped';
+    // Contracts can be frozen or superseded while a human holds the run.
+    if (status === 'running') assertRunContractPins(state, run);
+    run.status = status; run.updatedAt = at; run.takeover = null;
     decision(c, 'run.takeover-resolved', actor, args.reason, { runId: run.id, takeoverId: old.id }, { runId: run.id, outcome: args.outcome }, at);
     return { runId: run.id, status: run.status, takeoverId: old.id };
   }); }

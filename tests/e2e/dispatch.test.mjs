@@ -90,7 +90,7 @@ async function fixture(options = {}) {
   Object.assign(persistence, options.persistence ?? {});
   if (options.assess) host.assessGraphDispatchLifecycle = options.assess;
   const dispatch = createDispatch(host, async () => ({ engine, store: engine.store }),
-    async () => ({ roleBindings: { 'pack:maker': 'agent' } }), persistence, options.shadowRuntime ?? null, options.dispatchOptions);
+    async () => ({ roleBindings: options.roleBindings ?? { 'pack:maker': 'agent' } }), persistence, options.shadowRuntime ?? null, options.dispatchOptions);
   return { engine, run, dispatch, host, persistence, get row() { return row; }, get callbackPromise() { return callbackPromise; },
     get wakeupCalls() { return wakeupCalls; }, get checkoutCalls() { return checkoutCalls; } };
 }
@@ -2468,4 +2468,39 @@ test('host retries use the same legacy child clock snapshot as Core', async t =>
     assert.equal(result.nextAttempt, 2);
     assert.equal((await f.engine.store.read()).runs[child.id].deliveryClock.ancestorHoldsAccounted, true);
   });
+});
+
+test('a callback loses the dispatched role once the company revokes the agent binding', async () => {
+  const bindings = { 'pack:maker': 'agent' };
+  const f = await fixture({ roleBindings: bindings });
+  await f.dispatch.dispatchReady('company', f.engine, f.run.id, { roleBindings: bindings });
+  await f.callbackPromise;
+  const callback = async actor => f.dispatch.assertAgentCallback({ companyId: 'company', issueId: 'child-1',
+    run: await f.engine.getRun(f.run.id), nodeId: 'make', actor, operation: 'submit', idempotencyKey: 'finish' });
+  // The Host derives actor roles from the current bindings.
+  const bound = { id: 'agent', kind: 'agent', roles: ['pack:maker'], executionId: 'checked-out-run' };
+  await callback(bound);
+  assert.deepEqual(bound.roles, ['pack:maker', 'maker']);
+  delete bindings['pack:maker'];
+  const revoked = { ...bound, roles: [] };
+  await assert.rejects(callback(revoked), /no longer holds the maker role/);
+  assert.deepEqual(revoked.roles, []);
+});
+
+test('a leftover unnamespaced binding does not outrank the namespaced reassignment', async () => {
+  const bindings = { 'pack:maker': 'agent' };
+  const f = await fixture({ roleBindings: bindings });
+  await f.dispatch.dispatchReady('company', f.engine, f.run.id, { roleBindings: bindings });
+  await f.callbackPromise;
+  const callback = async roles => f.dispatch.assertAgentCallback({ companyId: 'company', issueId: 'child-1',
+    run: await f.engine.getRun(f.run.id), nodeId: 'make', actor: { id: 'agent', kind: 'agent', roles, executionId: 'checked-out-run' },
+    operation: 'submit', idempotencyKey: 'finish' });
+  Object.assign(bindings, { 'pack:maker': 'replacement', maker: 'agent' });
+  await assert.rejects(callback(['maker']), /no longer holds the maker role/);
+  await f.engine.recordDecision({ type: 'model-seat-dispatch', status: 'applied', runId: f.run.id, nodeId: 'make',
+    actor: { id: 'plugin', kind: 'system', roles: [] }, reason: 'seat',
+    evidence: [{ kind: 'model_seat', attempt: 1, selection: { agentId: 'agent' } }] });
+  await callback(['maker']);
+  delete bindings.maker;
+  await assert.rejects(callback([]), /no longer holds the maker role/);
 });

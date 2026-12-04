@@ -1,6 +1,6 @@
 import { humanGateOutcomes, runValidationDigest } from '../core/index.mjs';
 import { createHash } from 'node:crypto';
-import { createDecisionHandoff } from './decision-handoff.mjs';
+import { cardSlot, createDecisionHandoff } from './decision-handoff.mjs';
 import { confirmationGateConfig, syncConfirmationGate } from './confirmation-gate.mjs';
 
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -143,7 +143,7 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
     // Legacy cards without a snapshot digest cannot establish what the owner reviewed.
     // Leave them untouched and issue a digest-bound card for the current wait.
     const generations = [...new Set([projectedVersion, snapshotVersion])].map((version) => ({
-      version, card: interactions.find((item) => item.idempotencyKey === `${prefix}${version}`),
+      version, card: cardSlot(interactions, `${prefix}${version}`).card,
     }));
     // Answers win, newest generation first. Reuse older pending cards only if their choices still match.
     const selected = generations.find(({ card }) => hasAnswer(card)) ??

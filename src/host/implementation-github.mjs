@@ -197,11 +197,16 @@ export function createImplementationGitHubAdapter({ fetch, getInstallationToken,
     return JSON.stringify([repository.toLowerCase(), pullNumber]);
   }
 
-  async function mainContains(repository, commit) {
-    const main = await getRef({ repository, ref: 'refs/heads/main' });
+  async function mainContains(repository, commit, main) {
     if (main === commit) return true;
-    const comparison = await request(repository, 'compare/' + commit + '...' + main);
-    return comparison.merge_base_commit?.sha === commit;
+    try {
+      const comparison = await request(repository, 'compare/' + commit + '...' + main);
+      return comparison.merge_base_commit?.sha === commit;
+    } catch (error) {
+      // GitHub can prune an unreferenced prepared commit; null marks it as gone.
+      if (error.status === 404) return null;
+      throw error;
+    }
   }
 
   async function assertOpenPull({ repository, pullNumber, headSha }) {
@@ -239,20 +244,37 @@ export function createImplementationGitHubAdapter({ fetch, getInstallationToken,
     return request(repository, 'git/' + encodePath(ref), { method: 'DELETE' });
   }
 
+  // Drop an update that will not apply, restoring any earlier one still unresolved.
+  async function discard(input, pending) {
+    if (pending.previous) await receipts.set(receiptKey(input), pending.previous);
+    else await receipts.delete(receiptKey(input));
+  }
+
   async function reconcile(input, saved) {
     if (saved.failure) throw new Error(saved.failure);
     if (saved.mergeCommitSha) return saved;
     if (saved.pinnedMergeSha) {
-      if (!await mainContains(input.repository, saved.pinnedMergeSha)) {
-        if (saved.patchRejected) {
-          await receipts.delete(receiptKey(input));
-          return undefined;
-        }
-        throw new Error('GitHub merge outcome is still unknown');
+      const main = await getRef({ repository: input.repository, ref: 'refs/heads/main' });
+      // An earlier prepared update may land late, so check each one still on record.
+      const pruned = new Set();
+      // A refused submission cannot be what landed an identical earlier commit.
+      const refused = saved.patchRejected && saved.previous?.pinnedMergeSha === saved.pinnedMergeSha;
+      for (let candidate = refused ? saved.previous : saved; candidate; candidate = candidate.previous) {
+        const contained = await mainContains(input.repository, candidate.pinnedMergeSha, main);
+        if (contained === null) pruned.add(candidate.pinnedMergeSha);
+        if (!contained) continue;
+        const { previous: _previous, patchRejected: _rejected, ...landed } = candidate;
+        const receipt = { ...landed, mergeCommitSha: candidate.pinnedMergeSha };
+        await receipts.set(receiptKey(input), receipt);
+        return receipt;
       }
-      const receipt = { ...saved, mergeCommitSha: saved.pinnedMergeSha };
-      await receipts.set(receiptKey(input), receipt);
-      return receipt;
+      // While main stays on the approved base, merge() can safely resend the same
+      // non-forced update. Anywhere else, no prepared commit can still apply.
+      let unresolved = main !== saved.baseSha ? undefined : saved.patchRejected ? saved.previous : saved;
+      while (unresolved && pruned.has(unresolved.pinnedMergeSha)) unresolved = unresolved.previous;
+      if (!unresolved) await receipts.delete(receiptKey(input));
+      else if (unresolved !== saved) await receipts.set(receiptKey(input), unresolved);
+      return undefined;
     }
     const pr = await request(input.repository, 'pulls/' + input.pullNumber);
     if (!pr.merged) throw new Error('GitHub merge outcome is still unknown');
@@ -284,13 +306,39 @@ export function createImplementationGitHubAdapter({ fetch, getInstallationToken,
 
   async function reconcileRequest(input, saved) {
     if (!saved) return undefined;
-    if (saved.patchRejected) {
+    // A prepared update that is not on main yet does not bind a later decision.
+    if (saved.pinnedMergeSha && !saved.mergeCommitSha && !saved.failure) {
       const reconciled = await reconcile(input, saved);
       if (reconciled) checkRequest(input, reconciled);
       return reconciled;
     }
     checkRequest(input, saved);
     return reconcile(input, saved);
+  }
+
+  async function advanceMain(input, pending, authorize, resend = false) {
+    const key = receiptKey(input);
+    await authorize?.();
+    if (!resend) await receipts.set(key, pending);
+    await assertOpenPull(input).catch(async error => {
+      // A resent update was already submitted once, so its record must survive.
+      if (!resend) await discard(input, pending);
+      throw error;
+    });
+    try {
+      await patchMain(input.repository, pending.pinnedMergeSha);
+    } catch (error) {
+      if (error.status === 422) {
+        // Rejecting a resend does not show that the first submission will not land.
+        const outcome = resend ? pending : { ...pending, patchRejected: true };
+        if (!resend) await receipts.set(key, outcome);
+        await reconcile(input, outcome);
+      }
+      throw error;
+    }
+    const { previous: _previous, ...applied } = pending;
+    await receipts.set(key, { ...applied, mergeCommitSha: pending.pinnedMergeSha });
+    return pending.pinnedMergeSha;
   }
 
   async function comparePaths(repository, base, head) {
@@ -338,7 +386,14 @@ export function createImplementationGitHubAdapter({ fetch, getInstallationToken,
         const saved = await receipts.get(key);
         const reconciled = await reconcileRequest(input, saved);
         if (reconciled) return reconciled.mergeCommitSha;
+        const unapplied = await receipts.get(key);
         await assertOpenPull(input);
+        if (unapplied?.headSha === headSha && unapplied.baseSha === baseSha) {
+          const resend = Object.entries(input).every(([name, value]) => isDeepStrictEqual(unapplied[name], value));
+          // The same head and base keep the same commit, whichever attempt lands.
+          return advanceMain(input, resend ? unapplied
+            : { ...input, pinnedMergeSha: unapplied.pinnedMergeSha, previous: unapplied }, authorize, resend);
+        }
         const tempRef = 'refs/heads/polyforge-merge-' + randomUUID();
         try {
           await createTempRef(repository, tempRef, baseSha);
@@ -346,25 +401,7 @@ export function createImplementationGitHubAdapter({ fetch, getInstallationToken,
           if (await getRef({ repository, ref: 'refs/heads/main' }) !== baseSha) {
             throw new Error('Main changed before merge');
           }
-          await authorize?.();
-          const pending = { ...input, pinnedMergeSha: mergeSha };
-          await receipts.set(key, pending);
-          await assertOpenPull(input).catch(async error => {
-            await receipts.delete(key);
-            throw error;
-          });
-          try {
-            await patchMain(repository, mergeSha);
-          } catch (error) {
-            if (error.status === 422) {
-              const rejected = { ...pending, patchRejected: true };
-              await receipts.set(key, rejected);
-              await reconcile(input, rejected);
-            }
-            throw error;
-          }
-          await receipts.set(key, { ...pending, mergeCommitSha: mergeSha });
-          return mergeSha;
+          return await advanceMain(input, { ...input, pinnedMergeSha: mergeSha, ...(unapplied && { previous: unapplied }) }, authorize);
         } finally {
           // A failed cleanup must preserve the merge outcome and its durable receipt.
           await deleteTempRef(repository, tempRef).catch(() => {});

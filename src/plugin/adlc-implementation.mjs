@@ -164,7 +164,8 @@ export function implementationServices(host, { companyId, run }, engineFor) {
         "JOIN public.heartbeat_runs h ON h.agent_id=i.assignee_agent_id AND h.company_id=i.company_id AND " +
         "COALESCE(to_jsonb(h)->>'issue_id',to_jsonb(h)->>'native_issue_id',h.context_snapshot->>'issueId')=i.id::text " +
         "WHERE d.company_id=$1 AND d.graph_run_id=$2 AND d.node_id=$5 AND d.phase='work' AND d.agent_id=$3 " +
-        "AND i.project_id=$4 AND i.status='done' AND h.status='succeeded'", [companyId, run.id, actor.id, run.input.projectId, nodeId]);
+        "AND d.attempt=$6 AND h.created_at>=d.created_at AND i.project_id=$4 AND i.status='done' AND h.status='succeeded'",
+        [companyId, run.id, actor.id, run.input.projectId, nodeId, nodeAttemptNumber(run.nodeStates[nodeId])]);
       const issues = new Set();
       for (const { id, executionId, assignee } of assignments) {
         const child = children.find(item => item.execution_id === executionId && item.agent_id === assignee &&

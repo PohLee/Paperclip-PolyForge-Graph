@@ -704,7 +704,7 @@ function contractPinIssue(state, projectId, pins) {
   }
 }
 
-function assertRunContractPins(state, run) {
+export function assertRunContractPins(state, run) {
   const issue = contractPinIssue(state, run.input.projectId, run.contract_pins);
   if (issue) throw issue;
 }

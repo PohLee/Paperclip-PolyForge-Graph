@@ -26,6 +26,10 @@ test('the worker starts assisted verification and checks current project config 
     namespace: 'plugin_test',
     async query(sql, [company, issue, runId, nodeId] = []) {
       if (sql.includes('graph_state') && document) return [{ revision: document.revision, document: structuredClone(document) }];
+      // The gate agent holds the dispatched role through a current company binding.
+      if (sql.includes('FROM plugin_test.graph_config') && verificationId) {
+        return [{ role_bindings: { 'adlc:cto-caio': 'reviewer' }, user_roles: {}, default_mode: 'manual' }];
+      }
       if (sql.includes('FROM plugin_test.graph_pack_runtime WHERE')) return runtimes.has(issue) ? [runtimes.get(issue)] : [];
       if (sql.includes('FROM plugin_test.graph_dispatch') && company === companyId && issue === 'gate-issue'
           && runId === verificationId && nodeId === 'g5') {

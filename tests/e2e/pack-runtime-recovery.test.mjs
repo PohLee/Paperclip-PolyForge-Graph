@@ -242,6 +242,17 @@ for (const { table, logged, blockedReason } of [
       assert.equal(latest.validationToken, state.runs.run.hostValidationId);
       assert.equal(latest.status, 'valid');
       assert.deepEqual(latest.identity, identity);
+      // Rolling the plugin back to the still-pinned adapter must not borrow the newer validation.
+      const rolledBack = createPackHostAdapterRegistry({
+        trustedAdapters: [{ ...oldIdentity, createHostApi: () => ({ validateRun() {} }) }],
+        adapterBundleDigest: oldIdentity.adapterBundleDigest,
+        runtimeStore: { get: (...args) => getPackRuntime(db, ...args), record: (...args) => recordPackRuntime(db, ...args),
+          getLatestValidation: (...args) => getLatestPackRuntimeValidation(db, ...args) },
+        runValidationDigest,
+      });
+      const refused = await rolledBack.runStatus(engine, companyId, state.runs.run);
+      assert.equal(refused.available, false);
+      assert.match(refused.reason, /revalidation did not finish/i);
     } else {
       assert.equal(latest, null);
     }
