@@ -3,9 +3,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { createTestHarness } from '@paperclipai/plugin-sdk/testing';
 import { fileURLToPath } from 'node:url';
-import { pack as adlc } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/index.mjs';
-import { productCouncilRoles } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/target-workflow-graphs.mjs';
-import { pack as creative } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc-creative-team/index.mjs';
+import { pack as adlc } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
+import { productCouncilRoles } from '../../../PolyForge-Graph-Packs/packs/adlc/target-workflow-graphs.mjs';
+import { pack as creative } from '../../../PolyForge-Graph-Packs/packs/adlc-creative-team/index.mjs';
 import { canonical } from '../../src/core/canonical.mjs';
 import { canonicalPublicationJson, readApprovedContract } from '../../src/host/contract-publication.mjs';
 import { mergeImplementation } from '../../src/host/implementation-merge.mjs';
@@ -51,7 +51,7 @@ async function migratedHost(t) {
   let interrupt = null;
   const observedDb = { namespace,
     async query(statement, args) {
-      if (statement.includes('SELECT revision, document')) snapshotReads.push(args[0]);
+      if (statement.includes('SELECT revision, document') && args[1] === -1 && args[2] === null) snapshotReads.push(args[0]);
       return db.query(statement, args);
     },
     async execute(statement, args) {
@@ -74,7 +74,7 @@ async function migratedHost(t) {
   };
   // Keep the worker catalog on the companion source at either point in the build lifecycle.
   const previous = process.env.POLYFORGE_PACKS_ENTRY;
-  process.env.POLYFORGE_PACKS_ENTRY = fileURLToPath(new URL('../../../Paperclip-PolyForge-Graph-Packs/index.mjs', import.meta.url));
+  process.env.POLYFORGE_PACKS_ENTRY = fileURLToPath(new URL('../../../PolyForge-Graph-Packs/index.mjs', import.meta.url));
   t.after(() => {
     if (previous === undefined) delete process.env.POLYFORGE_PACKS_ENTRY;
     else process.env.POLYFORGE_PACKS_ENTRY = previous;
@@ -215,7 +215,8 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
       run.nodeStates['review-head'] = completed(namespace, { pr_reviews: { id: 'reviews', version: '1', headSha: pr.headSha,
         reviews: Object.fromEntries(['security-review', 'interrogate', 'deep-review', 'edge-cases'].map(name => [name, review])) } });
     }
-    Object.assign(input, { contract_pins: pins, pr_head: pr, verification_scope: { id: 'scope', version: '1' } });
+    Object.assign(input, { contract_pins: pins, pr_head: pr, verification_scope: { id: 'scope', version: '1',
+      expectedScenarios: candidate.expectedScenarios, dimensions: candidate.dimensions } });
     run.nodeStates['modernize-route'].outcome = 'MODERNIZE';
     run.nodeStates['review-route'].outcome = 'pass';
     run.nodeStates['acceptance-gate'].outcome = 'accept';
@@ -357,7 +358,7 @@ test('worker discovers the four governed producers through migrated PostgreSQL',
   assertFrozen(approved.decision, other);
   await publish(other, approved.decision);
 
-  const [interruptedRunId, nextRunId] = Object.keys((await fixtures[0].store.read()).runs);
+  const [interruptedRunId, nextRunId] = Object.keys((await fixtures[0].store.read()).runs).sort();
   h.interrupt('INSERT INTO ' + h.namespace + '.adlc_merge_requests', h.companyId);
   await h.discover();
   assert.equal(h.warnings.filter(row => row.message.includes('discovery failed')).length, 1);
@@ -415,6 +416,7 @@ test('worker discovers the four governed producers through migrated PostgreSQL',
       }
       if (id === 'untrusted-pack') run.pack.release.digest = 'sha256:' + '0'.repeat(64);
       if (id === 'no-wrapper-output') delete producer.attempts.at(-1).output[f.namespace];
+      producer.output = structuredClone(producer.attempts.at(-1).output);
       snapshot.runs[id] = run;
       snapshot.decisions.push(decision);
     }
@@ -432,8 +434,10 @@ test('worker discovers the four governed producers through migrated PostgreSQL',
     }
   }
   const alterOutput = (snapshot, f, nodeId, kind, edit) => {
-    const attempt = snapshot.runs[f.run.id].nodeStates[nodeId].attempts.at(-1);
+    const state = snapshot.runs[f.run.id].nodeStates[nodeId];
+    const attempt = state.attempts.at(-1);
     edit(attempt.output[f.namespace][kind]);
+    state.output = structuredClone(attempt.output);
   };
   await editSnapshot(g2.store, snapshot => {
     alterOutput(snapshot, g2, g2.row.nodeId, g2.row.kind, value => { value.pullNumber++; });
@@ -568,6 +572,7 @@ for (const [graphVersion, pinCase, reason] of [
         const payload = attempt.output[f.namespace][row.kind];
         if (pinCase === 'missing') delete payload.contract_pins;
         else payload.contract_pins[0].commit = '3'.repeat(40);
+        snapshot.runs[f.run.id].nodeStates[row.nodeId].output = structuredClone(attempt.output);
       });
     }
     await h.discover();
@@ -2328,7 +2333,12 @@ test('G2 posts open PR success and failure despite unrelated graph activity', po
   assert.deepEqual(github.statuses.map(({ sha, state }) => [sha, state]), [[head, 'success'], [advanced, 'failure']]);
 });
 
-test('G5 worker requires the project opt-in, current PR pins and trusted regression before writing main once', postgresOnly, async t => {
+test('G5 worker requires the project opt-in, current PR pins and trusted regression before writing main once', postgresOnly,
+  t => exerciseImplementationWorker(t, false));
+test('G5 merge worker persists a foreign PR conflict and processes later companies across a failed status write', postgresOnly,
+  t => exerciseImplementationWorker(t, true));
+
+async function exerciseImplementationWorker(t, foreignReceipt) {
   const h = await migratedHost(t);
   const { first, github } = await landFirstContract(h);
   const g4 = await sectionProposal(h, first, github);
@@ -2407,6 +2417,31 @@ test('G5 worker requires the project opt-in, current PR pins and trusted regress
   observedApp = 28;
   bodyPins = pins;
   configured.implementationMergeEnabled = true;
+  if (foreignReceipt) {
+    bodyPins = contractPins;
+    observedApp = configured.evidenceAppId;
+    await h.sql.unsafe(`INSERT INTO ${h.namespace}.adlc_implementation_receipts
+      (repository_id,pull_number,owner_company_id,receipt) VALUES ($1,$2,$3,'{"runId":"private"}')`,
+      [repositoryId, impl.pullNumber, h.otherCompanyId]);
+    const queue = h.namespace + '.adlc_merge_requests';
+    await h.sql.unsafe(`INSERT INTO ${queue} (company_id,run_id,node_id,kind,attempt_index,fingerprint,request_json,
+      disposition,observed_revision,updated_at) VALUES ($1,'next-company','g5','implementation_merge_request',1,
+      'later','{}','admitted',1,now()+interval '1 second')`, [h.otherCompanyId]);
+    h.interrupt('UPDATE ' + queue + ' SET execution_state=$7, execution_reason=$8', h.companyId, 'ownership-conflict');
+    await h.merge();
+    const [next] = await listMergeRequests(h.db, h.otherCompanyId, 'next-company');
+    assert.equal(next.executionState, 'verification-failed', 'the later company was processed during the write outage');
+    assert.equal((await row()).executionState, undefined);
+    await h.merge();
+    assert.equal((await row()).executionState, 'ownership-conflict');
+    assert.equal((await row()).executionReason, 'pr-owned-by-another-company');
+    const timestamp = () => h.sql.unsafe(`SELECT updated_at::text FROM ${queue} WHERE company_id=$1 AND run_id=$2`, [h.companyId, f.run.id]);
+    const [terminal] = await timestamp();
+    await h.merge();
+    assert.equal((await timestamp())[0].updated_at, terminal.updated_at);
+    assert.equal(writes, 0);
+    return;
+  }
   await h.merge();
   assert.equal((await row()).executionState, 'verification-failed');
   bodyPins = contractPins;
@@ -2430,7 +2465,7 @@ test('G5 worker requires the project opt-in, current PR pins and trusted regress
   assert.equal(receipt.autoMerged, false);
   assert.equal((await f.engine.getAudit()).filter(event => event.kind === 'implementation.ci_result' &&
     event.executionId === 'github-check:704').length, 1);
-});
+}
 
 for (const section of ['technical', 'design']) {
   test('publication rejects a ' + section + ' manifest bound to another product', postgresOnly, async t => {

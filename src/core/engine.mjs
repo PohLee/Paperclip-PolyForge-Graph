@@ -1,3 +1,6 @@
+import { activeDispatchAttempt, nextAttemptNumber, nodeAttemptNumber } from './node-attempt.mjs';
+import { selfReviewKey } from './self-review-receipt.mjs';
+import { contractHistory } from './contract-history.mjs';
 import { strategicGoalRevisions } from './goal-revisions.mjs';
 import { automationMetrics } from './automation-metrics.mjs';
 import { canonical } from './canonical.mjs';
@@ -5,14 +8,14 @@ import { artifactBody, latestAttemptArtifacts } from './artifact-output.mjs';
 import { assertPackReleaseDigest } from './pack-release.mjs';
 import { recordReportingDecision } from './organization-reporting.mjs';
 import { createHash, randomUUID } from 'node:crypto';
-import { MemoryStore, RevisionConflict } from './store.mjs';
+import { MemoryStore, RevisionConflict, waitForRevisionRetry } from './store.mjs';
 import { validateContractConfiguration, validateRunContracts, validateOutputContract, validateDecisionContract } from './evidence-contracts.mjs';
 import { assertCompatible, capabilityAvailable } from './compatibility.mjs';
 import { authorizeWorkPlanRun, linkWorkPlanRun } from './work-plan.mjs';
 import { validateWorkflowContract, validateWorkflowInput, projectWorkflowOutput, resolveWorkflowMapping } from './workflow-contracts.mjs';
 import { workflowChildInput } from './workflow-child-input.mjs';
 import { DELIVERY_LIMIT_HARD_MAX, normalizeDeliveryLimits, deliveryAdmission, deliverySnapshot, initDelivery,
-  settleDeliveryTransitions, consumeDeliveryReset, recordMilestone, declaredDeliveryEvent, countDeliveryEvent } from './delivery-limits.mjs';
+  workflowAvailability, restoreHeldClock, settleDeliveryTransitions, consumeDeliveryReset, recordMilestone, declaredDeliveryEvent, countDeliveryEvent } from './delivery-limits.mjs';
 
 const copy = (value) => structuredClone(value);
 const required = (value, name) => { if (value === undefined || value === null || value === '') throw new Error(`${name} is required`); return value; };
@@ -419,7 +422,7 @@ function workItems(run) {
 // A delivery clock measures time in which the Graph can move without a person.
 // A parent follows its child; only an owner or the system can release a blocked child.
 export function deliveryClockTicking(state, run) {
-  if (run.status !== 'running') return false;
+  if (run.status !== 'running' || workflowAvailability(state, run) !== 'active') return false;
   const nodeStates = Object.values(run.nodeStates);
   if (nodeStates.some((ns) => ns.status === 'awaiting_self_review')) return true;
   const items = workItems(run);
@@ -433,6 +436,19 @@ export function deliveryClockTicking(state, run) {
   })) return true;
   // With no person or child to wait for, an idle run is a stall the limit must catch.
   return !items.length && !waiting.length && !nodeStates.some((ns) => ns.status === 'child_blocked');
+}
+
+function invalidateNode(run, nodeId, at, abandonment = {}) {
+  const state = run.nodeStates[nodeId];
+  // A host may already have issued this pending task without a Core submission.
+  const node = run.graph.nodes.find(item => item.id === nodeId);
+  if (abandonment && state.status === 'pending' && ['task', 'decision'].includes(node.type)) {
+    state.attempts.push({ at, actor: null, status: 'abandoned_before_submission', ...abandonment });
+  }
+  state.status = 'pending';
+  state.invalidatedAt = at;
+  delete state.output; delete state.outcome; delete state.artifacts; delete state.evidence;
+  delete state.childRunId; delete state.childInputDigest; delete state.childStatus;
 }
 
 function workflowAncestors(state, run) {
@@ -649,7 +665,7 @@ function assertConflictDimension(value) {
 }
 
 function assertConflictResolutionEvidence(run, nodeId, evidence) {
-  const currentAttempt = run.nodeStates[nodeId].attempts.length + 1;
+  const currentAttempt = nextAttemptNumber(run.nodeStates[nodeId]);
   for (const conflict of run.conflicts.filter((item) => item.protocolVersion === 2 && item.nodeId === nodeId &&
       item.status === 'resolved' && item.disposition === 'continue' && item.gateAttemptNumber === currentAttempt)) {
     if (!evidence.some((item) => item.kind === 'conflict_resolution' && item.decisionId === conflict.resolutionDecisionId)) {
@@ -670,20 +686,21 @@ function validateContractPins(pins) {
   return pins.map(({ contractId, section, commit }) => ({ contractId, section, commit }));
 }
 
+function projectContractHistory(state, projectId) {
+  return contractHistory(state.audit.filter(event => event.kind === 'contract.merged' && event.projectId === projectId));
+}
+
 function contractPinIssue(state, projectId, pins) {
-  for (const pin of pins ?? []) {
-    const publications = state.audit.filter(event => event.kind === 'contract.merged'
-      && event.projectId === projectId && event.contractId === pin.contractId && event.section === pin.section);
-    const superseded = new Set(state.audit.filter(event => event.kind === 'contract.merged'
-      && event.projectId === projectId && event.section === pin.section).map(event => event.supersedes));
-    const current = publications.findLast(event => !superseded.has(event.mergeCommitSha));
+  if (!pins?.length) return;
+  const history = projectContractHistory(state, projectId);
+  for (const pin of pins) {
     const freeze = state.audit.findLast(event => event.projectId === projectId
       && event.contractId === pin.contractId && ['contract.frozen', 'contract.unfrozen'].includes(event.kind));
     if (freeze?.kind === 'contract.frozen') return new Error('Frozen contract: ' + pin.contractId);
-    if (!publications.some(event => event.mergeCommitSha === pin.commit)) {
+    if (!history.known(pin)) {
       return Object.assign(new Error('Stale or unknown contract: ' + pin.contractId), { code: 'contract-receipt-missing' });
     }
-    if (current?.mergeCommitSha !== pin.commit) return new Error('Stale or unknown contract: ' + pin.contractId);
+    if (!history.current(pin)) return new Error('Stale or unknown contract: ' + pin.contractId);
   }
 }
 
@@ -709,7 +726,7 @@ export class GraphEngine {
     this.store = store; this.now = now; this.availableCapabilities = availableCapabilities; this.queue = Promise.resolve();
   }
   async #read() { return (await this.store.read()) ?? { revision: 0, packs: {}, runs: {}, decisions: [], audit: [], idempotency: {} }; }
-  async #change(key, fn, request = null, { runResult = false, bindRunDigest = false, expectedRevision } = {}) {
+  async #change(key, fn, request = null, { runResult = false, bindRunDigest = false, expectedRevision, hostRequestDigest } = {}) {
     const operation = this.queue.then(async () => {
       for (let attempt = 0; attempt < 8; attempt++) {
         const state = await this.#read();
@@ -719,10 +736,16 @@ export class GraphEngine {
         // Approval replay is tied to the exact displayed snapshot. Other transitions
         // retain their existing digest-independent idempotency semantics.
         const requestIdentity = request && typeof request === 'object'
-          ? Object.fromEntries(Object.entries(request).filter(([name]) => name !== 'expectedRunDigest' || bindRunDigest)) : request;
+          ? Object.fromEntries(Object.entries(request).filter(([name]) => name !== 'expectedDispatch' && (name !== 'expectedRunDigest' || bindRunDigest))) : request;
         const requestFingerprint = key ? fingerprint(requestIdentity) : null;
         if (key && Object.hasOwn(state.idempotency, key)) {
           const saved = state.idempotency[key];
+          if (saved.hostRequestDigest && hostRequestDigest && saved.hostRequestDigest !== hostRequestDigest) {
+            throw new Error('Idempotency key reused with different Pack request or actor');
+          }
+          if (saved.dispatch && fingerprint(saved.dispatch) !== fingerprint(request?.expectedDispatch)) {
+            throw new Error('Idempotency key belongs to a different Graph dispatch');
+          }
           // Accept old insertion-order fingerprints written before canonicalization.
           if (fingerprint(JSON.parse(saved.fingerprint)) !== requestFingerprint) throw new Error('Idempotency key reused with different request or actor');
           if (key.startsWith('child-start:') && state.runs[request.runId]?.nodeStates?.[request.nodeId]?.childRunId !== saved.runId) {
@@ -735,6 +758,16 @@ export class GraphEngine {
           }
           return copy(saved.runId ? state.runs[saved.runId] : saved.result);
         }
+        if (request?.expectedDispatch) {
+          const { runId, nodeId, attempt, phase } = request.expectedDispatch;
+          const run = state.runs[runId], node = run?.nodeStates?.[nodeId];
+          const active = activeDispatchAttempt(node);
+          if (run?.status !== 'running' || !active || runId !== request.runId || nodeId !== request.nodeId ||
+              attempt !== active.attempt || phase !== active.phase) {
+            throw new Error('Stale Graph attempt or wrong dispatch phase');
+          }
+        }
+        for (const run of Object.values(state.runs)) restoreHeldClock(state, run);
         if (request?.expectedRunDigest !== undefined) {
           if (typeof request.expectedRunDigest !== 'string' || !request.expectedRunDigest) throw new Error('Invalid expectedRunDigest');
           const run = request.runId ? state.runs[request.runId] : null;
@@ -770,7 +803,7 @@ export class GraphEngine {
           const run = state.runs[runId];
           if (!run?.input.projectId || run.status !== 'running') continue;
           for (const node of readyNodes(run).filter(node => node.type === 'decision')) {
-            const attemptNumber = run.nodeStates[node.id].attempts.length + 1;
+            const attemptNumber = nextAttemptNumber(run.nodeStates[node.id]);
             if (!state.audit.some(event => event.kind === 'gate.ready' && event.runId === runId
               && event.nodeId === node.id && event.attemptNumber === attemptNumber)) {
               audit(state, 'gate.ready', { runId, nodeId: node.id, attemptNumber }, this.now);
@@ -780,12 +813,15 @@ export class GraphEngine {
         if (key) state.idempotency[key] = runResult && result?.id
           ? { fingerprint: requestFingerprint, runId: result.id }
           : { fingerprint: requestFingerprint, result: copy(result) };
+        if (key && request?.expectedDispatch) state.idempotency[key].dispatch = copy(request.expectedDispatch);
+        if (key && hostRequestDigest) state.idempotency[key].hostRequestDigest = hostRequestDigest;
         const revision = state.revision;
         state.revision++;
         try { await this.store.write(state, revision); return copy(result); }
         catch (error) {
           if (!(error instanceof RevisionConflict) && error.name !== 'RevisionConflict') throw error;
           if (attempt === 7) throw error;
+          await waitForRevisionRetry(attempt);
         }
       }
     });
@@ -803,6 +839,7 @@ export class GraphEngine {
     audit(state, 'run.stopped', { runId: run.id, decisionId: decision.id, deliveryKey: run.deliveryKey, limit }, this.now);
   }
   #deliveryLimit(state, run) {
+    restoreHeldClock(state, run);
     return deliveryAdmission(state, run, this.now(), run.status === 'running' ? readyNodes(run) : []);
   }
 
@@ -961,14 +998,13 @@ export class GraphEngine {
     { packId, packVersion, graphId, graphVersion, input, actor: identity, mode, admission }, { runResult: true });
   }
   async getRun(runId) {
-    const state = await this.#read(), run = state.runs[runId];
+    const state = this.store.readRunState ? await this.store.readRunState(runId) : await this.#read(), run = state?.runs[runId];
     if (!run) return null;
-    if (this.#deliveryLimit(state, run)) await this.reconcileDeliveryLimit(runId);
-    const current = await this.#read();
-    return copy(current.runs[runId] ?? null);
+    if (this.#deliveryLimit(state, run)) return this.reconcileDeliveryLimit(runId);
+    return copy(run);
   }
   async isDispatchEligible(runId) {
-    const state = await this.#read(), run = state.runs[runId];
+    const state = this.store.readRunState ? await this.store.readRunState(runId) : await this.#read(), run = state?.runs[runId];
     if (!run || run.status !== 'running') return false;
     try {
       linkedParent(state, run);
@@ -1020,7 +1056,7 @@ export class GraphEngine {
       const inherited = workflowChildInput(parent, node);
       const workflowInput = inherited.workflowInput;
       validateWorkflowInput(childGraph, workflowInput);
-      const attempt = ns.attempts.length + 1;
+      const attempt = nextAttemptNumber(ns);
       const child = this.#createRun(state, { ...ref, input: inherited, actor: identity, mode: parent.mode,
         deliveryLimits: parent.deliveryLimits, parentWorkflow: { runId, nodeId, attempt } });
       const inputDigest = createHash('sha256').update(fingerprint(workflowInput)).digest('hex');
@@ -1083,6 +1119,7 @@ export class GraphEngine {
     await this.getRun(runId);
     const state = await this.#read(), run = state.runs[runId];
     if (!run) throw new Error('Run not found');
+    restoreHeldClock(state, run);
     return deliverySnapshot(state, run, this.now());
   }
   async recordDeliveryEvent({ runId, actor, event, idempotencyKey }) {
@@ -1161,9 +1198,10 @@ export class GraphEngine {
       const projectId = run.input.projectId;
       audit(state, 'contract.merged', { runId, projectId, ...receipt }, this.now);
       if (receipt.supersedes) {
-        holdContractRuns(state, projectId, receipt.contractId,
-          pin => pin.section === receipt.section && pin.commit === receipt.supersedes,
-          'Superseded contract: ' + receipt.contractId, this.now);
+        const predecessor = projectContractHistory(state, projectId).predecessor({ ...receipt, commit: receipt.mergeCommitSha });
+        if (predecessor) holdContractRuns(state, projectId, receipt.contractId,
+          pin => pinKey(pin) === pinKey(predecessor) && pin.commit === predecessor.commit,
+          'Superseded contract: ' + predecessor.contractId, this.now);
       }
       return receipt;
     }, receipt, { expectedRevision });
@@ -1219,23 +1257,11 @@ export class GraphEngine {
       const previous = run.contract_pins ?? [];
       const removed = previous.filter(pin => !next.some(item => pinKey(item) === pinKey(pin)));
       const added = next.filter(pin => !previous.some(item => pinKey(item) === pinKey(pin)));
-      const publications = state.audit.filter(event => event.kind === 'contract.merged'
-        && event.projectId === run.input.projectId);
-      const follows = (pin, replacement) => {
-        const seen = new Set();
-        let commit = replacement.commit;
-        while (commit && !seen.has(commit)) {
-          seen.add(commit);
-          const event = publications.findLast(item => item.mergeCommitSha === commit && item.section === pin.section);
-          if (event?.supersedes === pin.commit) return true;
-          commit = event?.supersedes;
-        }
-        return false;
-      };
+      const history = projectContractHistory(state, run.input.projectId);
       if (previous.length !== next.length || removed.some(pin => {
         const replacements = added.filter(item => item.section === pin.section);
         return replacements.length !== 1 || removed.filter(item => item.section === pin.section).length !== 1
-          || !follows(pin, replacements[0]);
+          || !history.follows(replacements[0], pin);
       })) {
         throw new Error('Contract pin identities must be preserved');
       }
@@ -1348,16 +1374,12 @@ export class GraphEngine {
     if (targetNodeId !== fromNodeId && !ancestors(run.graph, fromNodeId).has(targetNodeId)) throw new Error('Rework target must be upstream of review gate');
     const ids = affectedNodes(run, [targetNodeId]);
     if (!consumeRunReset(state, run, this.now).allowed) return;
-    for (const id of ids) {
-      const ns = run.nodeStates[id];
-      ns.status = 'pending'; ns.invalidatedAt = this.now();
-      delete ns.output; delete ns.outcome; delete ns.artifacts; delete ns.evidence;
-      delete ns.childRunId; delete ns.childInputDigest; delete ns.childStatus;
-    }
+    // The originating gate already recorded the attempt which requested rework.
+    for (const id of ids) invalidateNode(run, id, this.now(), id === fromNodeId ? null : {});
     run.status = 'running'; run.updatedAt = this.now();
     audit(state, 'rework.started', { runId: run.id, fromNodeId, targetNodeId, invalidatedNodeIds: [...ids], decisionId }, this.now);
   }
-  async recordWorkDecision({ runId, nodeId, actor, category, question, options, outcome, reason, evidence, ruleRef = null, productDecisionRefs, behaviorImpact, changeScope, expectedRunDigest, idempotencyKey }) {
+  async recordWorkDecision({ runId, nodeId, actor, category, question, options, outcome, reason, evidence, ruleRef = null, productDecisionRefs, behaviorImpact, changeScope, expectedDispatch, expectedRunDigest, idempotencyKey }) {
     const identity = trustedActor(actor);
     return this.#change(idempotencyKey && `work-decision:${runId}:${nodeId}:${idempotencyKey}`, (state) => {
       const { run, node, nodeState } = this.#node(state, runId, nodeId, identity);
@@ -1376,7 +1398,7 @@ export class GraphEngine {
       if (behaviorImpact !== undefined && !['none', 'changes', 'unknown'].includes(behaviorImpact)) throw new Error('Invalid behavior impact');
       if (run.input.feature && node.decisionTraceRequired && behaviorImpact === undefined) throw new Error('Feature-scoped work decision needs behavior impact');
       if (behaviorImpact === 'changes' && (typeof changeScope !== 'string' || !changeScope.trim())) throw new Error('Behavior change needs a scope');
-      const attemptNumber = nodeState.attempts.length + 1;
+      const attemptNumber = nextAttemptNumber(nodeState);
       const record = decisionRecord(state, run, identity, { type: 'work_choice', status: 'decided', category,
         question, options, outcome, reason, evidence, ruleRef, productDecisionRefs: refs,
         nodeId, attemptNumber, affectedRefs: [{ kind: 'graph_node_attempt', nodeId, attempt: attemptNumber }] }, this.now);
@@ -1384,9 +1406,9 @@ export class GraphEngine {
       record.changeScope = changeScope ?? null;
       audit(state, 'work_choice.recorded', { runId, nodeId, attemptNumber, decisionId: record.id }, this.now);
       return record;
-    }, { runId, nodeId, actor: identity, category, question, options, outcome, reason, evidence, ruleRef, productDecisionRefs, behaviorImpact, changeScope, expectedRunDigest });
+    }, { runId, nodeId, actor: identity, category, question, options, outcome, reason, evidence, ruleRef, productDecisionRefs, behaviorImpact, changeScope, expectedDispatch, expectedRunDigest });
   }
-  async submitNode({ runId, nodeId, actor, output = {}, artifacts = [], evidence = [], decisionIds = [], productDecisionRefs, approvedChangeDecisionId, changeScope, expectedRunDigest, idempotencyKey, submissionReview }) {
+  async submitNode({ runId, nodeId, actor, output = {}, artifacts = [], evidence = [], decisionIds = [], productDecisionRefs, approvedChangeDecisionId, changeScope, expectedDispatch, expectedRunDigest, idempotencyKey, submissionReview }) {
     const identity = trustedActor(actor);
     return this.#change(idempotencyKey && `node:${runId}:${nodeId}:${idempotencyKey}`, (state) => {
       const { run, node, nodeState } = this.#node(state, runId, nodeId, identity);
@@ -1400,7 +1422,7 @@ export class GraphEngine {
       if (reviewed) required(idempotencyKey, 'Candidate diff review idempotencyKey');
       if (!Array.isArray(decisionIds) || new Set(decisionIds).size !== decisionIds.length) throw new Error('decisionIds must be a unique array');
       if (node.decisionTraceRequired && decisionIds.length === 0) throw new Error('This task requires prior work Decision Records');
-      const attemptNumber = nodeState.attempts.length + 1;
+      const attemptNumber = nextAttemptNumber(nodeState);
       for (const id of decisionIds) {
         const record = state.decisions.find((item) => item.id === id);
         if (!record || record.type !== 'work_choice' || record.runId !== runId || record.nodeId !== nodeId ||
@@ -1490,11 +1512,11 @@ export class GraphEngine {
       } else this.#finish(state, run, nodeId, this.now);
       return copy(nodeState);
     }, { runId, nodeId, actor: identity, output, artifacts, evidence, decisionIds, productDecisionRefs,
-      approvedChangeDecisionId, changeScope, expectedRunDigest, submissionReview });
+      approvedChangeDecisionId, changeScope, expectedDispatch, expectedRunDigest, submissionReview });
   }
-  async recordSelfReview({ runId, nodeId, actor, findings = [], fixes = [], artifactVersion, revisedArtifact = null, revisedOutput, expectedRunDigest, evidence = [], idempotencyKey }) {
+  async recordSelfReview({ runId, nodeId, actor, findings = [], fixes = [], artifactVersion, revisedArtifact = null, revisedOutput, expectedDispatch, expectedRunDigest, evidence = [], idempotencyKey }, { hostRequestDigest } = {}) {
     const identity = trustedActor(actor);
-    return this.#change(idempotencyKey && `self:${runId}:${nodeId}:${idempotencyKey}`, (state) => {
+    return this.#change(selfReviewKey(runId, nodeId, idempotencyKey), (state) => {
       const run = state.runs[runId], node = run?.graph.nodes.find((item) => item.id === nodeId), ns = run?.nodeStates[nodeId];
       if (!node?.review || ns.status !== 'awaiting_self_review') throw new Error('Work is not awaiting self review');
       if (run.status !== 'running') throw new Error(`Run is ${run.status}`);
@@ -1529,9 +1551,9 @@ export class GraphEngine {
       if (!severe || round === max || node.outputContract) ns.status = 'awaiting_supervisor_review';
       audit(state, 'self_review.recorded', { runId, nodeId, round, severe, exhausted: round === max }, this.now);
       return copy(ns);
-    }, { runId, nodeId, actor: identity, findings, fixes, artifactVersion, revisedArtifact, revisedOutput, expectedRunDigest, evidence });
+    }, { runId, nodeId, actor: identity, findings, fixes, artifactVersion, revisedArtifact, revisedOutput, expectedDispatch, expectedRunDigest, evidence }, { hostRequestDigest });
   }
-  async reviewWork({ runId, nodeId, actor, outcome, reason, evidence = [], knownRisks = [], expectedRunDigest, idempotencyKey }) {
+  async reviewWork({ runId, nodeId, actor, outcome, reason, evidence = [], knownRisks = [], expectedDispatch, expectedRunDigest, idempotencyKey }) {
     const identity = trustedActor(actor);
     return this.#change(idempotencyKey && `review:${runId}:${nodeId}:${idempotencyKey}`, (state) => {
       const run = state.runs[runId], node = run?.graph.nodes.find((item) => item.id === nodeId), ns = run?.nodeStates[nodeId];
@@ -1563,7 +1585,7 @@ export class GraphEngine {
         audit(state, 'work.rework_requested', { runId, nodeId, decisionId: record.id, reason }, this.now);
       }
       return { node: copy(ns), decision: copy(record) };
-    }, { runId, nodeId, actor: identity, outcome, reason, evidence, knownRisks, expectedRunDigest });
+    }, { runId, nodeId, actor: identity, outcome, reason, evidence, knownRisks, expectedDispatch, expectedRunDigest });
   }
   #freezeApproval(run, node, outcome, confirmation, confirmationDocument) {
     if (!['accept', 'approve'].includes(outcome)) return undefined;
@@ -1604,8 +1626,8 @@ export class GraphEngine {
     return binding;
   }
 
-  async decideNode({ runId, nodeId, actor, outcome, reason, evidence = [], artifacts = [], options = [], expectedRunDigest, idempotencyKey, confirmation = false, confirmationDocument }) {
-    if (outcome === 'human') return this.escalateNode({ runId, nodeId, actor, reason, evidence, options, expectedRunDigest, idempotencyKey });
+  async decideNode({ runId, nodeId, actor, outcome, reason, evidence = [], artifacts = [], options = [], expectedDispatch, expectedRunDigest, idempotencyKey, confirmation = false, confirmationDocument }) {
+    if (outcome === 'human') return this.escalateNode({ runId, nodeId, actor, reason, evidence, options, expectedDispatch, expectedRunDigest, idempotencyKey });
     const identity = trustedActor(actor);
     return this.#change(idempotencyKey && `decide:${runId}:${nodeId}:${idempotencyKey}`, (state) => {
       const { run, node, nodeState } = this.#node(state, runId, nodeId, identity, { decision: true, confirmation });
@@ -1636,9 +1658,9 @@ export class GraphEngine {
         } else this.#rework(state, run, nodeId, node.reworkTarget, record.id);
       } else this.#finish(state, run, nodeId, this.now);
       return { node: copy(nodeState), decision: copy(record) };
-    }, { runId, nodeId, actor: identity, outcome, reason, evidence, artifacts, options, expectedRunDigest, confirmation });
+    }, { runId, nodeId, actor: identity, outcome, reason, evidence, artifacts, options, expectedDispatch, expectedRunDigest, confirmation });
   }
-  async escalateNode({ runId, nodeId, actor, reason, evidence = [], options = [], expectedRunDigest, idempotencyKey }) {
+  async escalateNode({ runId, nodeId, actor, reason, evidence = [], options = [], expectedDispatch, expectedRunDigest, idempotencyKey }) {
     const identity = trustedActor(actor);
     return this.#change(idempotencyKey && `escalate:${runId}:${nodeId}:${idempotencyKey}`, (state) => {
       const { run, node } = this.#node(state, runId, nodeId, identity);
@@ -1648,7 +1670,7 @@ export class GraphEngine {
       run.status = 'paused'; run.updatedAt = this.now();
       audit(state, 'decision.waiting_human', { runId, nodeId, decisionId: record.id }, this.now);
       return { run: copy(run), decision: copy(record) };
-    }, { runId, nodeId, actor: identity, reason, evidence, options, expectedRunDigest });
+    }, { runId, nodeId, actor: identity, reason, evidence, options, expectedDispatch, expectedRunDigest });
   }
   async resolveHumanGate({ runId, nodeId, actor, outcome, reason, evidence = [], artifacts = [], options = [], expectedDecisionId, expectedRunDigest, idempotencyKey, confirmation = false, confirmationDocument }) {
     const identity = trustedActor(actor);
@@ -1731,13 +1753,13 @@ export class GraphEngine {
       return { run: copy(run), decision: copy(record) };
     }, { runId, actor: identity, outcome, reason, expectedDecisionId, expectedRunDigest }, { bindRunDigest: true });
   }
-  async recordConflictPosition({ runId, nodeId, actor, side, stance, reason, dimensions, nonNegotiables = [], evidence, expectedRunDigest, idempotencyKey }) {
+  async recordConflictPosition({ runId, nodeId, actor, side, stance, reason, dimensions, nonNegotiables = [], evidence, expectedDispatch, expectedRunDigest, idempotencyKey }) {
     const identity = trustedActor(actor);
     return this.#change(idempotencyKey && `conflict-position:${runId}:${nodeId}:${idempotencyKey}`, (state) => {
       const { run, node, nodeState } = this.#node(state, runId, nodeId, identity);
       if (node.type !== 'task' || nodeState.status !== 'pending') throw new Error('Conflict position requires a pending task attempt');
       if (!['cpo', 'cto-caio'].includes(side) || !identity.roles.includes(side)) throw new Error('Conflict position requires the trusted CPO or CTO role');
-      const positionAttempt = nodeState.attempts.length + 1;
+      const positionAttempt = nextAttemptNumber(nodeState);
       if (!['go', 'modify', 'block'].includes(stance)) throw new Error('Invalid CPO/CTO stance');
       if (!dimensions || typeof dimensions !== 'object' || Array.isArray(dimensions) ||
           Object.keys(dimensions).length === 0 || Object.entries(dimensions).some(([key, value]) =>
@@ -1755,9 +1777,9 @@ export class GraphEngine {
       record.nonNegotiables = copy(nonNegotiables);
       audit(state, 'conflict.position_recorded', { runId, nodeId, side, decisionId: record.id }, this.now);
       return record;
-    }, { runId, nodeId, actor: identity, side, stance, reason, dimensions, nonNegotiables, evidence, expectedRunDigest });
+    }, { runId, nodeId, actor: identity, side, stance, reason, dimensions, nonNegotiables, evidence, expectedDispatch, expectedRunDigest });
   }
-  async openConflict({ runId, nodeId, actor, positions, positionDecisionIds, negotiation = [], options = [], unresolved, reason, expectedRunDigest, idempotencyKey }) {
+  async openConflict({ runId, nodeId, actor, positions, positionDecisionIds, negotiation = [], options = [], unresolved, reason, expectedDispatch, expectedRunDigest, idempotencyKey }) {
     const identity = trustedActor(actor);
     return this.#change(idempotencyKey && `conflict:${runId}:${idempotencyKey}`, (state) => {
       const run = state.runs[runId]; if (!run || run.status !== 'running') throw new Error('Run is not running');
@@ -1777,9 +1799,8 @@ export class GraphEngine {
         }
         if ([cpo, cto].some((position) => {
           const nodeState = run.nodeStates[position.nodeId];
-          return !nodeState || !(['completed', 'awaiting_self_review', 'awaiting_supervisor_review'].includes(nodeState.status)
-            ? nodeState.attempts.length === position.attemptNumber
-            : nodeState.status === 'pending' && nodeState.attempts.length + 1 === position.attemptNumber);
+          return !['pending', 'completed', 'awaiting_self_review', 'awaiting_supervisor_review'].includes(nodeState?.status) ||
+            nodeAttemptNumber(nodeState) !== position.attemptNumber;
         })) {
           throw new Error('Conflict position is stale for its node attempt');
         }
@@ -1816,7 +1837,7 @@ export class GraphEngine {
       const conflict = { id: randomUUID(), at: this.now(), nodeId: nodeId ?? null, openedBy: identity,
         positions: copy(sourcePositions), positionDecisionIds: copy(positionDecisionIds ?? null), negotiation: copy(negotiation),
         options: copy(options), unresolved: copy(unresolved), status: 'waiting_human', protocolVersion: strict ? 2 : 1,
-        gateAttemptNumber: strict ? run.nodeStates[nodeId].attempts.length + 1 : null };
+        gateAttemptNumber: strict ? nextAttemptNumber(run.nodeStates[nodeId]) : null };
       run.conflicts.push(conflict); run.status = 'paused';
       const record = decisionRecord(state, run, identity, { type: 'cpo_cto_conflict', status: 'escalated', reason, options, unresolved, nodeId,
         evidence: strict ? [{ kind: 'conflict_dossier', positionDecisionIds: copy(positionDecisionIds), negotiation: copy(negotiation) }] : [],
@@ -1824,7 +1845,7 @@ export class GraphEngine {
       conflict.escalationDecisionId = record.id;
       audit(state, 'conflict.waiting_human', { runId, conflictId: conflict.id, decisionId: record.id }, this.now);
       return copy(conflict);
-    }, { runId, nodeId, actor: identity, positions, positionDecisionIds, negotiation, options, unresolved, reason, expectedRunDigest });
+    }, { runId, nodeId, actor: identity, positions, positionDecisionIds, negotiation, options, unresolved, reason, expectedDispatch, expectedRunDigest });
   }
   async resolveConflict({ runId, conflictId, actor, outcome, reason, evidence = [], expectedRunDigest, idempotencyKey }) {
     const identity = trustedActor(actor);
@@ -1880,7 +1901,7 @@ export class GraphEngine {
     }, { runId, conflictId, actor: identity, outcome, reason, evidence, expectedRunDigest }, { bindRunDigest: true });
   }
   async recordProductDecision({ feature, actor, status = 'approved', outcome, reason, evidence = [], supersedes = null,
-    proposalId = null, changeScope = [], runId = null, nodeId = null, issueId = null, expectedRunDigest, idempotencyKey }) {
+    proposalId = null, changeScope = [], runId = null, nodeId = null, issueId = null, expectedDispatch, expectedRunDigest, idempotencyKey }) {
     const identity = trustedActor(actor);
     return this.#change(idempotencyKey && `product:${idempotencyKey}`, (state) => {
       const run = runId ? state.runs[runId] : null;
@@ -1961,7 +1982,7 @@ export class GraphEngine {
           delete run.pendingHuman;
           run.status = 'running';
           audit(state, 'product.proposal_node_restarted', { runId, nodeId: proposedNodeId,
-            nextAttempt: ns.attempts.length + 1, decisionId: record.id }, this.now);
+            nextAttempt: nextAttemptNumber(ns), decisionId: record.id }, this.now);
         } else if (status === 'rejected') {
           delete run.pendingHuman;
           run.status = 'stopped';
@@ -1972,7 +1993,7 @@ export class GraphEngine {
         audit(state, 'product.proposal_resolved', { runId, proposalId: proposal.id, decisionId: record.id, status }, this.now);
       }
       return record;
-    }, { feature, actor: identity, status, outcome, reason, evidence, supersedes, proposalId, changeScope, runId, nodeId, issueId, expectedRunDigest });
+    }, { feature, actor: identity, status, outcome, reason, evidence, supersedes, proposalId, changeScope, runId, nodeId, issueId, expectedDispatch, expectedRunDigest });
   }
   async invalidateProductProposal({ proposalId, reason = 'Proposal baseline is no longer active', idempotencyKey }) {
     return this.#change(idempotencyKey && `product-invalidate:${idempotencyKey}`, (state) => {
@@ -2025,10 +2046,8 @@ export class GraphEngine {
       // Conservative MVP policy: every downstream report or acceptance is stale.
       const ids = affectedNodes(run, affectedNodeIds ?? [nodeId]);
       for (const id of ids) {
-        const ns = run.nodeStates[id]; if (!ns) throw new Error(`Unknown affected node: ${id}`);
-        ns.status = 'pending'; ns.invalidatedAt = this.now();
-        delete ns.output; delete ns.outcome; delete ns.artifacts; delete ns.evidence;
-        delete ns.childRunId; delete ns.childInputDigest; delete ns.childStatus;
+        if (!run.nodeStates[id]) throw new Error(`Unknown affected node: ${id}`);
+        invalidateNode(run, id, this.now(), { reason });
       }
       if (run.status !== 'paused' && run.status !== 'stopped') run.status = 'running';
       run.updatedAt = this.now();
@@ -2063,7 +2082,7 @@ export class GraphEngine {
         const receipt = state.decisions.find(item => item.id === infrastructureDecisionId && item.runId === runId
           && item.nodeId === nodeId && item.type === 'model-seat-runtime' && item.actor.kind === 'system');
         const report = receipt?.evidence[0];
-        if (ns.status !== 'pending' || !report?.fallback || report.attempt !== ns.attempts.length + 1) {
+        if (ns.status !== 'pending' || !report?.fallback || report.attempt !== nextAttemptNumber(ns)) {
           throw new Error('No current infrastructure failure receipt for retry');
         }
       }
@@ -2072,26 +2091,20 @@ export class GraphEngine {
       const reset = consumeRunReset(state, run, this.now);
       if (!reset.allowed) return { run: copy(run), decision: copy(reset.decision), nextAttempt: null };
       const at = this.now();
-      if (previousStatus === 'pending') {
-        // A failed dispatch with no callback has no attempt yet. Reserve its number so
-        // the host creates a new issue and wakeup key instead of reusing the dead one.
-        ns.attempts.push({ at, actor: null, status: 'abandoned_before_submission', retryRequestedBy: identity, reason: rationale });
-      } else if (ns.attempts.length) {
+      if (previousStatus !== 'pending' && ns.attempts.length) {
         ns.attempts.at(-1).supersededByRetry = { at, actor: identity, reason: rationale };
       }
       const ids = affectedNodes(run, [nodeId]);
       for (const id of ids) {
-        const affected = run.nodeStates[id];
-        affected.status = 'pending'; affected.invalidatedAt = at;
-        delete affected.output; delete affected.outcome; delete affected.artifacts; delete affected.evidence;
-        delete affected.childRunId; delete affected.childInputDigest; delete affected.childStatus;
+        invalidateNode(run, id, at, { retryRequestedBy: identity, reason: rationale });
       }
       run.updatedAt = at;
+      const nextAttempt = nodeAttemptNumber(ns);
       const record = decisionRecord(state, run, identity, { type: 'node_retry', status: 'approved', outcome: 'retry', reason: rationale,
-        nodeId, unresolved: [...ids], affectedRefs: [{ kind: 'graph_node_attempt', nodeId, nextAttempt: ns.attempts.length + 1 }] }, this.now);
-      audit(state, 'node.retry_requested', { runId, nodeId, previousStatus, nextAttempt: ns.attempts.length + 1,
+        nodeId, unresolved: [...ids], affectedRefs: [{ kind: 'graph_node_attempt', nodeId, nextAttempt }] }, this.now);
+      audit(state, 'node.retry_requested', { runId, nodeId, previousStatus, nextAttempt,
         invalidatedNodeIds: [...ids], decisionId: record.id }, this.now);
-      return { run: copy(run), decision: copy(record), nextAttempt: ns.attempts.length + 1 };
+      return { run: copy(run), decision: copy(record), nextAttempt };
     }, { runId, nodeId, actor: identity, reason, expectedRunDigest, infrastructureDecisionId });
   }
 }

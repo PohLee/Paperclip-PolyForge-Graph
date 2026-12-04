@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { GraphEngine } from '../../src/core/index.mjs';
-import { pack } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/index.mjs';
+import { pack } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
 import { triageSubmission } from '../../scripts/e2e-minimal-fixture-agent.mjs';
 
 const owner = { kind: 'human', id: 'owner', roles: ['human-owner'] };

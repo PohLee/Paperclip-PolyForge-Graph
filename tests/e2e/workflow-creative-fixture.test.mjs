@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { GraphEngine, runValidationDigest, createWorkflowRuntime } from '../../src/core/index.mjs';
 import { projectReviewRun } from '../../src/plugin/review-context.mjs';
 import { creativePayload } from '../../scripts/e2e-workflow-composition-fixture-agent.mjs';
-import { pack } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc-creative-team/index.mjs';
-import { createCreativeHostApi } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc-creative-team/runtime/host-api.mjs';
+import { pack } from '../../../PolyForge-Graph-Packs/packs/adlc-creative-team/index.mjs';
+import { createCreativeHostApi } from '../../../PolyForge-Graph-Packs/packs/adlc-creative-team/runtime/host-api.mjs';
 
 test('Creative fixture completes through the trusted adapter and independent review projection', async () => {
   const engine = new GraphEngine(); await engine.registerPack(pack);
@@ -59,5 +59,11 @@ test('Creative fixture completes through the trusted adapter and independent rev
   assert.equal(handle.status, 'completed');
   assert.ok(handle.output.foundation.acceptanceDecisionRef.id);
   const accepted = (await engine.listDecisions({ runId: run.id })).find(d => d.nodeId === 'accept-brand-foundation');
+  const reviewEvidence = accepted.evidence.find(item => item.kind === 'review_findings');
+  assert.equal(accepted.outcome, 'ready');
+  assert.equal(reviewEvidence.payload.disposition, 'accepted');
+  assert.deepEqual(handle.output.foundation.reviewRef, {
+    id: reviewEvidence.sourceRef.id, version: reviewEvidence.sourceRef.version,
+  });
   assert.equal(handle.output.foundation.acceptanceDecisionRef.version, accepted.at);
 });

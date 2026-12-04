@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
+import { fixtureGuardrails } from './e2e-guardrails.mjs';
 
 const base = (env = process.env) => (env.PAPERCLIP_API_BASE || env.PAPERCLIP_API_URL || 'http://127.0.0.1:3100').replace(/\/$/, '');
 const sourceRef = (kind, key) => ({ kind, summary: 'Synthetic fixture source from the pinned workflow input.', sourceRef: { kind: 'run_input', key } });
@@ -75,7 +76,7 @@ export function creativePayload(node, run, envelopes, decisions = [], reviewerEx
       strategyRef: artifactRef('develop-brand-strategy', 'brand_strategy'),
       identityRef: artifactRef('develop-brand-identity', 'brand_identity_system'),
       voiceRef: artifactRef('develop-brand-voice', 'brand_voice_system'),
-      disposition: 'ready', findings: [{ id: 'SYNTHETIC-EVIDENCE-GAP', summary: 'Fixture contains no independent audience research.',
+      disposition: 'accepted', findings: [{ id: 'SYNTHETIC-EVIDENCE-GAP', summary: 'Fixture contains no independent audience research.',
         status: 'accepted-exception' }], reviewerExecutionId,
       subjectAuthorExecutionIds: [] };
     else if (kind === 'brand_foundation_package') {
@@ -165,7 +166,8 @@ export async function runWorkflowCompositionFixture(env = process.env) {
       decisionIds = [decisionId];
     }
     const submission = command('submit', { output, payloads, artifacts, decisionIds,
-      evidence: [{ kind: 'fixture_result', subjectRefs: artifacts.map(item => ({ artifactId: item.id, version: item.version })) }] });
+      evidence: [{ kind: 'fixture_result', subjectRefs: artifacts.map(item => ({ artifactId: item.id, version: item.version })) },
+        ...(run.packId === 'adlc' ? fixtureGuardrails(node, artifacts, runId) : [])] });
     const wrong = JSON.parse(await readFile(env.POLYFORGE_COMPOSITION_WRONG_AGENT_FILE, 'utf8'));
     assert.notEqual(wrong.id, agentId);
     const before = await call('GET', `${path}?runId=${runId}`);

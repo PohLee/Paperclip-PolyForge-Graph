@@ -13,7 +13,7 @@
 | 仓库／依赖 | 基线 | 说明 |
 | --- | --- | --- |
 | Core／Paperclip plugin | [`b22fdb97b34474a066c5ad330195a3611043a934`](https://github.com/PohLee/Paperclip-PolyForge-Graph/commit/b22fdb97b34474a066c5ad330195a3611043a934)，Core `0.8.7` | 本地 main 与远端一致，开始编写时工作区干净 |
-| Packs | [`6ad0652828b3075b72e457e2afa1b0807dcd929e`](https://github.com/PohLee/Paperclip-PolyForge-Graph-Packs/commit/6ad0652828b3075b72e457e2afa1b0807dcd929e) | ADLC `0.3.2`、Marketing `0.0.4`、Creative Team `0.3.1`；本地与远端一致 |
+| Packs | [`6ad0652828b3075b72e457e2afa1b0807dcd929e`](https://github.com/PohLee/PolyForge-Graph-Packs/commit/6ad0652828b3075b72e457e2afa1b0807dcd929e) | ADLC `0.3.2`、Marketing `0.0.4`、Creative Team `0.3.1`；本地与远端一致 |
 | Paperclip SDK／开发 Host | SDK `2026.1023.0`；Compose 固定 Host `2026.1023.0` | SDK 声明可作为接口依据；实际 Host 行为仍须集成测试 |
 
 项目尚未在生产运行，没有需要迁移的旧业务数据。允许同步修改 Core、Pack、Host 适配器、UI、schema 和开发测试夹具；不建设旧协议双轨、历史数据迁移或生产灰度方案。开发数据库若需重建，仅操作明确的可丢弃测试实例。
@@ -264,7 +264,7 @@ npm run build
 git diff --check
 ```
 
-`npm run build` 当前依赖相邻 `Paperclip-PolyForge-Graph-Packs` 源码并构建可信 adapter；构建和验收必须记录两个仓库的确切提交，不能仅记录 Core 版本。
+`npm run build` 当前依赖相邻 `PolyForge-Graph-Packs` 源码并构建可信 adapter；构建和验收必须记录两个仓库的确切提交，不能仅记录 Core 版本。
 
 PostgreSQL 验收复用 `tests/helpers/postgres-*.mjs`，显式设置 `POLYFORGE_RUN_POSTGRES_TESTS=1`、测试数据库连接和 `POLYFORGE_TEST_POSTGRES_MODULE`。例如现有恢复测试入口：
 

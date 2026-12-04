@@ -1,3 +1,4 @@
+import { PaperclipStore } from '../../src/plugin/store.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -109,6 +110,8 @@ async function createValidationDatabase(t) {
   const run = snapshot().runs.run;
   await sql.unsafe(`INSERT INTO ${namespace}.graph_state (company_id,revision,document) VALUES ($1,7,$2::jsonb)`,
     [companyId, JSON.stringify({ revision: 7, runs: { run }, decisions: [], audit: [] })]);
+  await sql.unsafe((await readFile(new URL('../../migrations/023_graph_state_parts.sql', import.meta.url), 'utf8'))
+    .replaceAll('plugin_polyforge_graph_ff7d84e8bb', namespace));
   return { ...database, run };
 }
 
@@ -123,20 +126,19 @@ pgTest('PostgreSQL validation finalization is revision-guarded, append-only, and
   assert.equal(initiallyValid.validationRevision, 1);
   assert.equal(initiallyValid.rebound, true);
   assert.equal(initiallyValid.newStateRevision, 8);
-  const afterValidState = await sql.unsafe(`SELECT revision,document FROM ${namespace}.graph_state WHERE company_id=$1`, [companyId]);
-  assert.equal(Number(afterValidState[0].revision), 8);
-  assert.equal(afterValidState[0].document.revision, 8);
-  assert.notEqual(runValidationDigest(afterValidState[0].document.runs.run), beforeDigest,
+  const afterValidState = await new PaperclipStore(db, companyId).read();
+  assert.equal(afterValidState.revision, 8);
+  assert.notEqual(runValidationDigest(afterValidState.runs.run), beforeDigest,
     'host validation token must invalidate transitions admitted against the prior run snapshot');
-  assert.ok(afterValidState[0].document.runs.run.hostValidationId);
+  assert.ok(afterValidState.runs.run.hostValidationId);
   const staleStore = new MemoryStore();
-  await staleStore.write({ revision: 8, packs: {}, runs: { run: afterValidState[0].document.runs.run },
+  await staleStore.write({ revision: 8, packs: {}, runs: { run: afterValidState.runs.run },
     decisions: [], audit: [], idempotency: {} }, 0);
   const staleEngine = new GraphEngine({ store: staleStore });
   await assert.rejects(staleEngine.submitNode({ runId: 'run', nodeId: 'build', actor: {
     id: 'worker', kind: 'agent', roles: [], executionId: 'execution-1' }, output: { value: 'stale' }, expectedRunDigest: beforeDigest
   }), /Run changed since validation/);
-  assert.equal((await staleEngine.getRun('run')).hostValidationId, afterValidState[0].document.runs.run.hostValidationId);
+  assert.equal((await staleEngine.getRun('run')).hostValidationId, afterValidState.runs.run.hostValidationId);
 
   const invalid = await finalizePackRuntimeValidation(db, { companyId, runId: 'run', expectedStateRevision: 8,
     sourceDigest: 'sha256:' + 'b'.repeat(64), validation: { status: 'invalid', issues: [{ code: 'bad', path: 'node.output', message: 'Bad payload', action: 'Repair payload' }], validatedSubjectRefs: [] },
@@ -145,10 +147,9 @@ pgTest('PostgreSQL validation finalization is revision-guarded, append-only, and
   assert.equal(invalid.rebound, false);
   assert.deepEqual(invalid.previousIdentity, firstIdentity);
   assert.equal((await getLatestPackRuntimeValidation(db, companyId, 'run')).status, 'invalid');
-  const afterInvalidState = await sql.unsafe(`SELECT revision,document FROM ${namespace}.graph_state WHERE company_id=$1`, [companyId]);
-  assert.equal(Number(afterInvalidState[0].revision), 9);
-  assert.equal(afterInvalidState[0].document.revision, 9);
-  assert.ok(afterInvalidState[0].document.runs.run.hostValidationId);
+  const afterInvalidState = await new PaperclipStore(db, companyId).read();
+  assert.equal(afterInvalidState.revision, 9);
+  assert.ok(afterInvalidState.runs.run.hostValidationId);
   const preservedBinding = await sql.unsafe(`SELECT pack_digest,adapter_version FROM ${namespace}.graph_pack_runtime WHERE company_id=$1 AND graph_run_id='run'`, [companyId]);
   assert.equal(preservedBinding[0].pack_digest, firstIdentity.packDigest);
   assert.equal(preservedBinding[0].adapter_version, firstIdentity.adapterVersion);
@@ -166,18 +167,18 @@ pgTest('PostgreSQL validation finalization is revision-guarded, append-only, and
     identity: nextIdentity, actor: owner, reason: 'Revalidate for updated trusted runtime' });
   assert.equal(rebound.validationRevision, 4);
   assert.deepEqual(rebound.previousIdentity, firstIdentity);
-  const businessState = await sql.unsafe(`SELECT document FROM ${namespace}.graph_state WHERE company_id=$1`, [companyId]);
-  const businessRun = structuredClone(businessState[0].document.runs.run);
+  const businessState = await new PaperclipStore(db, companyId).read();
+  const businessRun = structuredClone(businessState.runs.run);
   delete businessRun.hostValidationId;
   assert.deepEqual(businessRun, originalBusinessRun, 'recovery must not rewrite Core run business history');
-  assert.deepEqual(businessState[0].document.decisions, []);
-  assert.deepEqual(businessState[0].document.audit, []);
+  assert.deepEqual(businessState.decisions, []);
+  assert.deepEqual(businessState.audit, []);
 
   let updateLocked, releaseUpdate;
   const updateHasLock = new Promise(resolve => { updateLocked = resolve; });
   const holdUpdate = new Promise(resolve => { releaseUpdate = resolve; });
   const update = sql.begin(async tx => {
-    await tx.unsafe(`UPDATE ${namespace}.graph_state SET revision=12,document=jsonb_set(document,'{revision}','12'::jsonb) WHERE company_id=$1`, [companyId]);
+    await tx.unsafe(`UPDATE ${namespace}.graph_state SET revision=12,document=jsonb_set(document,'{revision}','12'::jsonb) WHERE company_id=$1 AND section=''`, [companyId]);
     updateLocked();
     await holdUpdate;
   });
@@ -220,8 +221,7 @@ for (const { table, logged, blockedReason } of [
       },
       runValidationDigest,
     });
-    const readState = async () => (await sql.unsafe(`SELECT document FROM ${namespace}.graph_state WHERE company_id=$1`,
-      [companyId]))[0].document;
+    const readState = () => new PaperclipStore(db, companyId).read();
     const engine = {
       getRun: async () => (await readState()).runs.run,
       getReadyNodes: async () => ['build'],

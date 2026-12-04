@@ -1,22 +1,22 @@
-import * as modelSeatContracts from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/product-method-contracts.mjs';
+import * as modelSeatContracts from '../../../PolyForge-Graph-Packs/packs/adlc/product-method-contracts.mjs';
 export const modelSeatRules = modelSeatContracts;
-export { checkCompatibilityProof, checkModernizeBasis } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/runtime/technical-workflow.mjs';
+export { checkCompatibilityProof, checkModernizeBasis } from '../../../PolyForge-Graph-Packs/packs/adlc/runtime/technical-workflow.mjs';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { packDigest } from './pack-snapshot.mjs';
-import { createAdlcHostApi, candidatePayload as adlcCandidatePayload } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/runtime/host-api.mjs';
-import { createCreativeHostApi, candidatePayload as creativeCandidatePayload, creativeRequiredServicesByGraph } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc-creative-team/runtime/host-api.mjs';
+import { createAdlcHostApi, candidatePayload as adlcCandidatePayload } from '../../../PolyForge-Graph-Packs/packs/adlc/runtime/host-api.mjs';
+import { createCreativeHostApi, candidatePayload as creativeCandidatePayload, creativeRequiredServicesByGraph } from '../../../PolyForge-Graph-Packs/packs/adlc-creative-team/runtime/host-api.mjs';
 
-export { mergeProducers } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/merge-producers.mjs';
+export { mergeProducers } from '../../../PolyForge-Graph-Packs/packs/adlc/merge-producers.mjs';
 
 const embeddedPack = typeof __TRUSTED_ADLC_PACK__ === 'string';
 export const adapterBuildMode = embeddedPack ? 'compiled-bundle' : 'source-test';
 const adlcPack = embeddedPack ? JSON.parse(__TRUSTED_ADLC_PACK__)
-  : (await import('../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/index.mjs')).pack;
+  : (await import('../../../PolyForge-Graph-Packs/packs/adlc/index.mjs')).pack;
 const embeddedCreativePack = typeof __TRUSTED_CREATIVE_PACK__ === 'string';
 const creativePack = embeddedCreativePack ? JSON.parse(__TRUSTED_CREATIVE_PACK__)
-  : (await import('../../../Paperclip-PolyForge-Graph-Packs/packs/adlc-creative-team/index.mjs')).pack;
+  : (await import('../../../PolyForge-Graph-Packs/packs/adlc-creative-team/index.mjs')).pack;
 
 const digest = value => `sha256:${createHash('sha256').update(value).digest('hex')}`;
 

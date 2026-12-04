@@ -4,7 +4,7 @@ This is an unpublished implementation candidate. The [scope and acceptance ledge
 
 ## Repositories and installation
 
-Core remains `Paperclip-PolyForge-Graph`. Official Pack sources are in [Paperclip-PolyForge-Graph-Packs](https://github.com/PohLee/Paperclip-PolyForge-Graph-Packs), with independently versioned `packs/adlc` and `packs/marketing`. The collection entry exports `packs`; its legacy `pack` export selects ADLC for existing consumers.
+Core remains `Paperclip-PolyForge-Graph`. Official Pack sources are in [PolyForge-Graph-Packs](https://github.com/PohLee/PolyForge-Graph-Packs), with independently versioned `packs/adlc` and `packs/marketing`. The collection entry exports `packs`; its legacy `pack` export selects ADLC for existing consumers.
 
 Set `POLYFORGE_PACK_ENTRIES` to one or more deployed `index.mjs` entries, separated by the operating system's path delimiter (`;` on Windows, `:` inside the Linux container). A collection entry can provide several Packs. `POLYFORGE_PACKS_ENTRY` accepts a single collection entry. Explicit collection configuration takes precedence over the legacy `POLYFORGE_ADLC_PACK_ENTRY`.
 

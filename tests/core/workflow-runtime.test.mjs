@@ -21,6 +21,25 @@ async function setup(dispatch, childGraph = child) {
   return { engine, runtime: createWorkflowRuntime({ engine, dispatch }) };
 }
 
+test('runtime reconciliation only consumes the child passed to dispatch', async () => {
+  const { engine } = await setup();
+  const root = await engine.startRun(args);
+  let replacement;
+  const runtime = createWorkflowRuntime({ engine, dispatch: async child => {
+    assert.equal(child.parentWorkflow.attempt, 1);
+    await engine.invalidateEvidence({ runId: root.id, nodeId: 'call', actor: owner, reason: 'Replace child input' });
+    replacement = await engine.startChildWorkflow({ runId: root.id, nodeId: 'call', actor: system });
+    await engine.submitNode({ runId: replacement.id, nodeId: 'make', actor: maker, output: { value: 'replacement' } });
+    await engine.submitNode({ runId: replacement.id, nodeId: 'end', actor: owner });
+  } });
+  const first = await runtime.reconcile(root.id, system);
+  assert.equal(first.run.nodeStates.call.childRunId, replacement.id);
+  assert.equal(first.run.nodeStates.call.status, 'waiting_child');
+  const second = await runtime.reconcile(root.id, system);
+  assert.equal(second.run.nodeStates.call.status, 'completed');
+  assert.deepEqual(second.run.nodeStates.call.output, { value: 'replacement' });
+});
+
 test('runtime returns durable handles and dispatches without claiming execution', async () => {
   const dispatched = [];
   const { engine, runtime } = await setup(run => { dispatched.push(run.id); });

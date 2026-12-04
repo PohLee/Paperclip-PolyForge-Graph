@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
-const localPack = (await import(pathToFileURL(resolve(root, '..', 'Paperclip-PolyForge-Graph-Packs', 'packs', 'adlc', 'index.mjs')).href)).pack;
+const localPack = (await import(pathToFileURL(resolve(root, '..', 'PolyForge-Graph-Packs', 'packs', 'adlc', 'index.mjs')).href)).pack;
 const stateDir = resolve(root, process.env.POLYFORGE_E2E_STATE_DIR || '.e2e');
 const base = (process.env.POLYFORGE_E2E_BASE_URL || 'http://localhost:3310').replace(/\/$/, '');
 const authOrigin = process.env.POLYFORGE_E2E_AUTH_ORIGIN || 'http://localhost:3100';
@@ -95,7 +95,7 @@ async function waitFor(predicate, label, timeoutMs = 240_000) {
   throw new Error(`Timed out waiting for ${label}; last state: ${JSON.stringify(last)}`);
 }
 
-export async function runE2E({ restart = true } = {}) {
+export async function runE2E({ restart = true, unattended = false } = {}) {
   await waitFor(async () => {
     try {
       const health = await http('GET', '/api/health', { optional: true });
@@ -223,6 +223,14 @@ export async function runE2E({ restart = true } = {}) {
       ...(implementationHandoff ? { implementation_candidate: implementationHandoff } : {})
     };
     const payload = { graphId, mode: 'autonomous', input, actor: { kind: 'agent', id: 'forged-agent' } };
+    if (unattended) {
+      assert.ok(provision.recoveryAgent?.agentId, 'company recovery agent must be provisioned');
+      const { unattendedRestart } = await import('./e2e-unattended.mjs');
+      completed[graphId] = await unattendedRestart({ companyId: company.id, start: () => command('start', payload) });
+      const result = { companyId: company.id, completed };
+      await writeFile(resolve(stateDir, 'result.json'), JSON.stringify(result, null, 2));
+      return result;
+    }
     const started = (await command('start', payload)).data;
     const retried = (await command('start', payload)).data;
     assert.equal(retried.run.id, started.run.id, 'duplicate start callback created another run');
@@ -336,14 +344,14 @@ export async function runE2E({ restart = true } = {}) {
   assert.match(humanDecision?.reason ?? '', /explicitly accepted/);
 
   const assisted = (await command('start', { graphId: 'verification', mode: 'assisted', input: { ...waitingInput, ...fixtureContractInputs('verification', 'REQ-E2E-1'), implementation_candidate: implementationHandoff } })).data.run;
-  const assertAssistedGate = value => {
+  const assertAssistedGate = (value, priorAttempts = 0) => {
     assert.equal(value.run.status, 'running');
     assert.equal(value.run.mode, 'assisted');
     assert.equal(value.run.nodeStates['acceptance-gate'].status, 'pending');
     assert.equal(value.run.nodeStates.qa.status, 'completed');
     assert.ok(value.ready.some(node => node.id === 'acceptance-gate'));
     assert.ok(value.work.some(item => item.nodeId === 'acceptance-gate' && item.kind === 'human' && item.operation === 'decide'));
-    assert.equal(value.run.nodeStates['acceptance-gate'].attempts.length, 0);
+    assert.equal(value.run.nodeStates['acceptance-gate'].attempts.length, priorAttempts);
   };
   const assistedAtGate = await waitFor(async () => {
     const value = await read(assisted.id);
@@ -363,7 +371,7 @@ export async function runE2E({ restart = true } = {}) {
     const value = await read(assisted.id);
     return assistedAcceptanceReady(value) && value.run.nodeStates.qa.attempts.length === 2 ? value : null;
   }, 'human retry of QA and renewed assisted gate');
-  assertAssistedGate(assistedAfterRetry);
+  assertAssistedGate(assistedAfterRetry, 1);
   assert.equal(assistedAfterRetry.run.nodeStates.qa.attempts[0].artifacts[0].id, priorQaAttempt.artifacts[0].id);
   assert.notEqual(assistedAfterRetry.run.nodeStates.qa.attempts[1].artifacts[0].id, priorQaAttempt.artifacts[0].id);
   const retryHeartbeatId = assistedAfterRetry.run.nodeStates.qa.attempts[1].actor.executionId;
@@ -395,7 +403,7 @@ export async function runE2E({ restart = true } = {}) {
       const value = await read(assisted.id);
       return assistedAcceptanceReady(value) && value.run.nodeStates.qa.attempts.length === 2 ? value : null;
     }, 'restored assisted human acceptance gate');
-    assertAssistedGate(afterAssisted);
+    assertAssistedGate(afterAssisted, 1);
     assert.equal(afterAssisted.run.nodeStates.qa.attempts.length, 2);
     assert.deepEqual(afterAssisted.run.nodeStates.qa.attempts, assistedAfterRetry.run.nodeStates.qa.attempts,
       'restart changed the completed QA retry history');
@@ -411,7 +419,7 @@ export async function runE2E({ restart = true } = {}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  runE2E({ restart: !process.argv.includes('--no-restart') })
+  runE2E({ restart: !process.argv.includes('--no-restart'), unattended: process.argv.includes('--unattended') })
     .then(result => console.log(`Docker E2E passed: ${Object.keys(result.completed).join(', ')}; state saved in ${resolve(stateDir, 'result.json')}`))
     .catch(error => { console.error(error); process.exitCode = 1; });
 }

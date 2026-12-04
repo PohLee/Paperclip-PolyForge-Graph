@@ -1,7 +1,8 @@
+import { graphFixtureWrite } from '../helpers/graph-state-write.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import plugin from '../../src/plugin/worker.mjs';
-import { pack as adlcPack } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/index.mjs';
+import { pack as adlcPack } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
 import { adapterBundleDigest, trustedPackAdapters } from '../../src/plugin/trusted-pack-adapters.mjs';
 import manifest from '../../src/plugin/manifest.mjs';
 import { GraphEngine } from '../../src/core/index.mjs';
@@ -25,18 +26,14 @@ test('worker revalidation authenticates owner and root issue, records invalid re
         return [];
       },
       async execute(sql, args) {
-        if (sql.startsWith('UPDATE plugin_test.graph_state SET')) {
+        if (sql.startsWith('INSERT INTO plugin_test.graph_state') && sql.includes('hostValidationId')) {
           const [, runId, revision, token] = args;
           if (state.revision !== revision || !state.runs[runId]) return { rowCount: 0 };
           state.revision += 1;
           state.runs[runId].hostValidationId = token;
-          return { rowCount: 1 };
+          return { rowCount: 2 };
         }
-        if (sql.startsWith('UPDATE plugin_test.graph_state')) {
-          if (state.revision !== args[3]) return { rowCount: 0 };
-          state = JSON.parse(args[2]);
-          return { rowCount: 1 };
-        }
+        if (sql.startsWith('INSERT INTO plugin_test.graph_state')) return graphFixtureWrite(state, args, next => { state = next; });
         assert.ok(sql.startsWith('INSERT INTO plugin_test.graph_pack_runtime_validation'), `Unexpected mutation: ${sql}`);
         const [, runId, revision, digest, token, status, identity, actor, reason, issues, refs] = args;
         if (state.revision !== revision + 1 || state.runs[runId]?.hostValidationId !== token) return { rowCount: 0 };
@@ -108,11 +105,7 @@ test('worker limits verification-exception authority to the configured project o
         return [];
       },
       async execute(sql, args) {
-        if (sql.includes('UPDATE') && state.revision === args[3]) {
-          state = JSON.parse(args[2]);
-          return { rowCount: 1 };
-        }
-        return { rowCount: 0 };
+        return graphFixtureWrite(state, args, next => { state = next; });
       },
     },
     issues: { get: async id => ({ id }) },

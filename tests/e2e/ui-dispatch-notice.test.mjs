@@ -22,3 +22,11 @@ test('a contradictory receipt or confirmed failure gives a distinct recovery act
   assert.equal(dispatchReceiptNotice([{ nodeId: 'design', status: 'woken' }]), '');
   assert.equal(dispatchReceiptNotice(), '');
 });
+
+test('owners see node and run dispatch failures alongside a committed readback error', () => {
+  const notice = dispatchReceiptNotice([{ nodeId: 'make', status: 'dispatch_error', reason: 'host busy' },
+    { runId: 'r-1', status: 'dispatch_error', reason: 'state unavailable' }], 'refresh timed out');
+  assert.match(notice, /make: Dispatch deferred. host busy/);
+  assert.match(notice, /Run r-1: Dispatch deferred. state unavailable/);
+  assert.match(notice, /committed Graph state. refresh timed out/);
+});

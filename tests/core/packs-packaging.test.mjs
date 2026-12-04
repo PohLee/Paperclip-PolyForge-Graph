@@ -56,6 +56,8 @@ const fixturePack = (id, marker) => ({ id, version: '1.0.0', graphs: [],
 async function fixture(root, marker, mergeProducers = []) {
   const adlc = fixturePack('adlc', marker), creative = fixturePack('creative-team', marker);
   await write(join(root, 'packs/adlc/marker.txt'), marker);
+  await write(join(root, 'packs/adlc/runtime/technical-workflow.mjs'), `export const checkModernizeBasis = () => '${marker}', checkCompatibilityProof = () => '${marker}';`);
+  await write(join(root, 'packs/adlc/product-method-contracts.mjs'), `export const marker = '${marker}';`);
   await write(join(root, 'packs/adlc/index.mjs'), `import { readFileSync } from 'node:fs';
     const marker = readFileSync(new URL('./marker.txt', import.meta.url), 'utf8');
     export const pack = ${JSON.stringify(adlc)};
@@ -87,13 +89,16 @@ test('selected Pack root supplies manifest, snapshot, digests and executable ada
     define: { ...snapshotDefine, __BUILT_PACK_CATALOG__: JSON.stringify(source.snapshot.packs.map(row => row.pack)) } });
   await build({ entryPoints: ['src/plugin/catalog.mjs'], outfile: join(out, 'dist/catalog.js'), bundle: true, packages: 'bundle', platform: 'node', format: 'esm', logLevel: 'silent', define: snapshotDefine });
   await build({ entryPoints: ['src/plugin/catalog-loader-worker.mjs'], outfile: join(out, 'dist/catalog-loader-worker.mjs'), bundle: true, packages: 'external', platform: 'node', format: 'esm', logLevel: 'silent' });
-  await build({ entryPoints: ['src/plugin/trusted-pack-adapters.mjs'], outfile: join(out, 'dist/trusted-pack-adapters.mjs'), bundle: true, packages: 'external', platform: 'node', format: 'esm', logLevel: 'silent', plugins: [trustedPackImportPlugin(b)],
+  await build({ entryPoints: ['src/plugin/trusted-pack-adapters.mjs'], outfile: join(out, 'dist/trusted-pack-adapters.mjs'), bundle: true, packages: 'bundle', platform: 'node', format: 'esm', logLevel: 'silent', plugins: [trustedPackImportPlugin(b)],
     define: { __TRUSTED_ADLC_PACK__: JSON.stringify(JSON.stringify(source.adlc)), __TRUSTED_CREATIVE_PACK__: JSON.stringify(JSON.stringify(source.creative)) } });
   await build({ entryPoints: ['src/plugin/worker.mjs'], outfile: join(out, 'dist/worker.js'), bundle: true, packages: 'bundle', platform: 'node', format: 'esm', logLevel: 'silent',
     plugins: [compiledTrustedPackImportPlugin('./trusted-pack-adapters.mjs')], define: snapshotDefine });
   const manifest = (await import(pathToFileURL(join(out, 'dist/manifest.js')).href)).default;
-  const { trustedPackAdapters: adapters, mergeProducers } = await import(pathToFileURL(join(out, 'dist/trusted-pack-adapters.mjs')).href);
+  const { trustedPackAdapters: adapters, mergeProducers, modelSeatRules, checkModernizeBasis, checkCompatibilityProof } = await import(pathToFileURL(join(out, 'dist/trusted-pack-adapters.mjs')).href);
   assert.deepEqual(mergeProducers, fixtureBProducers);
+  assert.equal(checkModernizeBasis(), 'from-B');
+  assert.equal(checkCompatibilityProof(), 'from-B');
+  assert.equal(modelSeatRules.marker, 'from-B');
   assert.equal(manifest.agents.find(x => x.agentKey === 'adlc:maker').displayName, 'adlc · from-B');
   assert.equal(manifest.skills.find(x => x.skillKey === 'adlc:skill').markdown, 'from-B');
   assert.equal(adapters[0].createHostApi(), 'from-B');
@@ -105,6 +110,14 @@ test('selected Pack root supplies manifest, snapshot, digests and executable ada
   const ready = await workerHealth(join(out, 'dist/worker.js'));
   assert.equal(ready.status, 'ok');
   assert.deepEqual(ready.details.catalog, ['adlc@1.0.0', 'creative-team@1.0.0', 'marketing@1.0.0']);
+  const probe = join(dir, 'probe.mjs');
+  async function importFromSelectedPack(name) {
+    await write(probe, `import '../../../PolyForge-Graph-Packs/packs/adlc/${name}.mjs';`);
+    return build({ entryPoints: [probe], write: false, bundle: true, logLevel: 'silent', plugins: [trustedPackImportPlugin(b, probe)] });
+  }
+  await assert.rejects(importFromSelectedPack('unlisted-module'), /Unrecognized|Unapproved|Unmapped|Unexpected|Unknown/i);
+  await rm(join(b, 'packs/adlc/product-method-contracts.mjs'));
+  await assert.rejects(importFromSelectedPack('product-method-contracts'), /product-method-contracts/);
   const truncated = structuredClone(source.snapshot); truncated.packs.pop();
   await write(join(out, 'dist/packs-catalog.json'), JSON.stringify(truncated));
   await assert.rejects(catalog.loadCatalog({ force: true }), /build digest/);
@@ -142,7 +155,7 @@ test('snapshot rejects corruption, digest mismatch and duplicate releases', () =
   assert.throws(() => readPackSnapshot({ schemaVersion: 2, packs: [row] }), /Invalid/);
 });
 
-test('v4 binds catalog and workflow wrapper bytes and rejects legacy metadata', async t => {
+test('v5 binds catalog, workflow and contract host bundles and rejects legacy metadata', async t => {
   const root = await temp(t);
   for (const file of ARTIFACT_FILES) await write(join(root, file), file === 'package.json' ? '{"version":"0.8.7"}' : 'fixture');
   await write(join(root, 'migrations/001.sql'), 'select 1;');
@@ -156,12 +169,19 @@ test('v4 binds catalog and workflow wrapper bytes and rejects legacy metadata', 
   const v2 = { ...artifact, format: 'polyforge-runtime-artifact-v2', files: { ...artifact.files } };
   delete v2.files['dist/packs-catalog.json'];
   delete v2.files['dist/host/workflow-tools.js'];
+  delete v2.files['dist/host/contract-publication.js'];
+  delete v2.files['dist/host/contract-merge.js'];
   await write(join(root, 'dist/runtime-artifact.json'), JSON.stringify(v2));
   await oldVerifier.verifyRuntimeArtifact(root);
   await assert.rejects(verifyRuntimeArtifact(root), /Invalid candidate runtime artifact/);
   await write(join(root, 'dist/runtime-artifact.json'), JSON.stringify({ ...artifact, format: 'polyforge-runtime-artifact-v3' }));
   await assert.rejects(verifyRuntimeArtifact(root), /Invalid candidate runtime artifact/);
   await write(join(root, 'dist/runtime-artifact.json'), JSON.stringify(artifact));
+  for (const name of ['contract-publication', 'contract-merge']) {
+    await write(join(root, 'dist/host', name + '.js'), 'different');
+    await assert.rejects(verifyRuntimeArtifact(root), /byte mismatch/);
+    await write(join(root, 'dist/host', name + '.js'), 'fixture');
+  }
   await write(join(root, 'dist/host/workflow-tools.js'), 'tampered');
   await assert.rejects(verifyRuntimeArtifact(root), /byte mismatch/);
   await write(join(root, 'dist/host/workflow-tools.js'), 'fixture');

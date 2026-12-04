@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { canonical } from './canonical.mjs';
 export const DELIVERY_LIMITS = Object.freeze({
   sliceMs: 120 * 60_000,
@@ -43,6 +44,75 @@ export function deliveryKey(input, runId) {
   return `${input.paperclipCompanyId ?? 'local'}:${input.projectId ?? 'local'}:${id}`;
 }
 
+// A detached attempt can never resume. A paused ancestor keeps its reservation.
+export function workflowAvailability(state, run, visitAncestor) {
+  let held = false;
+  const seen = new Set();
+  while (run?.parentWorkflow) {
+    if (seen.has(run.id)) return 'detached';
+    seen.add(run.id);
+    const { runId, nodeId, attempt } = run.parentWorkflow;
+    const parent = state.runs[runId], node = parent?.nodeStates?.[nodeId];
+    if (!parent || !['running', 'paused'].includes(parent.status) || node?.status !== 'waiting_child' ||
+        node.childRunId !== run.id || node.attempts?.[attempt - 1]?.childRunId !== run.id) return 'detached';
+    visitAncestor?.(parent);
+    if (parent.status === 'paused') held = true;
+    run = parent;
+  }
+  return held ? 'held' : 'active';
+}
+
+// An older worker could leave a child's open clock running across ancestor holds.
+// Replay only that open interval. Its closed intervals have already been settled.
+function legacyAncestorHolds(state, parent) {
+  const intervals = [];
+  let since, waitingNode;
+  for (const event of state.audit) {
+    if (event.runId !== parent.id) continue;
+    const at = Date.parse(event.at);
+    if (['run.paused', 'decision.waiting_human', 'rework.waiting_human', 'product.proposal_waiting_human', 'conflict.waiting_human'].includes(event.kind)) {
+      since ??= at;
+      if (event.kind === 'decision.waiting_human') waitingNode = event.nodeId;
+    } else if (since !== undefined && (['run.resumed', 'conflict.resolved', 'rework.started', 'product.proposal_node_restarted'].includes(event.kind) ||
+        (event.kind === 'node.completed' && event.nodeId === waitingNode))) {
+      intervals.push([since, at]);
+      since = waitingNode = undefined;
+    }
+  }
+  let takeover;
+  for (const event of state.control?.audit ?? []) {
+    if (event.newRef?.runId !== parent.id) continue;
+    if (event.kind === 'run.taken-over') takeover = Date.parse(event.at);
+    if (event.kind === 'run.takeover-resolved' && takeover !== undefined) {
+      intervals.push([takeover, Date.parse(event.at)]);
+      takeover = undefined;
+    }
+  }
+  if (takeover !== undefined) intervals.push([takeover, Infinity]);
+  if (parent.status === 'paused') intervals.push([since ?? Date.parse(parent.takeover?.at ?? parent.updatedAt), Infinity]);
+  return intervals;
+}
+
+export function restoreHeldClock(state, run) {
+  const clock = run?.deliveryClock;
+  if (!run?.parentWorkflow || !clock || clock.ancestorHoldsAccounted) return;
+  clock.ancestorHoldsAccounted = true;
+  if (!clock.activeSince) return;
+  const intervals = [];
+  workflowAvailability(state, run, parent => intervals.push(...legacyAncestorHolds(state, parent)));
+  let cursor = Date.parse(clock.activeSince);
+  const progressAt = Date.parse(clock.progress.at(-1)?.at);
+  for (const [start, end] of intervals.sort((a, b) => a[0] - b[0])) {
+    if (end <= cursor) continue;
+    clock.activeMs += Math.max(0, start - cursor);
+    if (progressAt > cursor) {
+      clock.lastProgressActiveMs -= Math.max(0, Math.min(end, progressAt) - Math.max(cursor, start));
+    }
+    cursor = end;
+  }
+  clock.activeSince = Number.isFinite(cursor) ? new Date(cursor).toISOString() : null;
+}
+
 export function initDelivery(state, run, at, configuredLimits = {}) {
   state.deliveries ??= {};
   const key = deliveryKey(run.input, run.id);
@@ -59,7 +129,8 @@ export function initDelivery(state, run, at, configuredLimits = {}) {
   const pinnedLimits = normalizeDeliveryLimits(delivery.limits);
   if (delivery.status !== 'active') throw new Error('Delivery limit reached; scope a new delivery goal');
   if (delivery.noProgressRuns >= pinnedLimits.noProgressRuns) throw new Error('No-progress run limit reached for delivery');
-  if (delivery.runIds.filter((id) => ['running', 'paused'].includes(state.runs[id]?.status)).length >= pinnedLimits.concurrentRuns) {
+  if (delivery.runIds.filter((id) => ['running', 'paused'].includes(state.runs[id]?.status) &&
+      workflowAvailability(state, state.runs[id]) !== 'detached').length >= pinnedLimits.concurrentRuns) {
     throw new Error('Concurrent Graph run limit reached for delivery');
   }
   if (delivery.fullRegressions >= pinnedLimits.fullRegressions &&
@@ -88,7 +159,7 @@ export function initDelivery(state, run, at, configuredLimits = {}) {
   delivery.runIds.push(run.id);
   run.deliveryKey = key;
   run.deliveryLimits = { ...pinnedLimits };
-  run.deliveryClock = { activeMs: 0, activeSince: at,
+  run.deliveryClock = { activeMs: 0, activeSince: at, ...(run.parentWorkflow && { ancestorHoldsAccounted: true }),
     lastProgressActiveMs: -(delivery.unproductiveActiveMs ?? 0), progress: [] };
   return delivery;
 }
@@ -106,6 +177,13 @@ export function syncDeliveryClock(run, ticking, at) {
 
 export function settleDeliveryTransitions(state, previousStatuses, at, stopRun, isClockTicking) {
   for (const run of Object.values(state.runs)) {
+    if (['running', 'paused'].includes(run.status) && workflowAvailability(state, run) === 'detached') {
+      run.status = 'stopped';
+      run.workflowRetiredAt = run.updatedAt = at;
+      // Invalidated work is historical; it is not a failed delivery outcome.
+      if (run.deliveryClock) run.deliveryClock.outcomeCounted = true;
+      state.audit.push({ id: randomUUID(), kind: 'workflow.child_retired', runId: run.id, parentWorkflow: { ...run.parentWorkflow }, at });
+    }
     if (run.deliveryClock) syncDeliveryClock(run, isClockTicking(state, run), at);
   }
   for (const [id, run] of Object.entries(state.runs)) {
@@ -167,6 +245,7 @@ export function deliveryCheckLimit(delivery, { kind, rootCauseId, candidateId })
 }
 
 export function deliveryAdmission(state, run, at, readyNodes) {
+  if (workflowAvailability(state, run) !== 'active') return null;
   const expiry = deliveryExpiry(state, run, at);
   if (expiry || run.status !== 'running') return expiry;
   const delivery = state.deliveries?.[run.deliveryKey];

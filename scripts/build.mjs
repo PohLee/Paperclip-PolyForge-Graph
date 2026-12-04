@@ -9,7 +9,7 @@ import { createRuntimeArtifact } from './runtime-artifact.mjs';
 import { readBuildPackSource } from './pack-build-source.mjs';
 import { compiledTrustedPackImportPlugin, trustedPackImportPlugin } from './trusted-pack-imports.mjs';
 
-const defaultPacksDir = fileURLToPath(new URL('../../Paperclip-PolyForge-Graph-Packs/', import.meta.url));
+const defaultPacksDir = fileURLToPath(new URL('../../PolyForge-Graph-Packs/', import.meta.url));
 const packsDir = resolve(process.env.POLYFORGE_PACKS_SOURCE_DIR ?? defaultPacksDir);
 const { snapshot, adlc: buildAdlcPack, creative: buildCreativePack } = await readBuildPackSource(packsDir);
 function gitInfo(dir) {
@@ -44,7 +44,7 @@ await build({ entryPoints: ['src/core/index.mjs'], outfile: 'dist/core/index.js'
   format: 'esm', platform: 'node', target: 'node24', packages: 'external', sourcemap: true, logLevel: 'info' });
 
 await build({ entryPoints: ['src/plugin/trusted-pack-adapters.mjs'], outfile: 'dist/trusted-pack-adapters.mjs',
-  bundle: true, format: 'esm', platform: 'node', target: 'node24', packages: 'external',
+  bundle: true, format: 'esm', platform: 'node', target: 'node24', packages: 'bundle',
   plugins: [trustedPackImportPlugin(packsDir)],
   define: { __TRUSTED_ADLC_PACK__: JSON.stringify(JSON.stringify(buildAdlcPack)),
     __TRUSTED_CREATIVE_PACK__: JSON.stringify(JSON.stringify(buildCreativePack)) },

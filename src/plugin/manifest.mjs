@@ -1,3 +1,4 @@
+import { recoveryAgentKey } from './company-recovery.mjs';
 import { githubAppSchema, githubPublicationProjectProperties } from './github-app-config.mjs';
 import { strategicGoalsSchema } from '../core/goal-revisions.mjs';
 import { loadCatalog, resourceKey, latestPackReleases } from './catalog.mjs';
@@ -119,18 +120,22 @@ const manifest = {
     coreReadTables: ['companies', 'issues', 'agents', 'heartbeat_runs'],
   },
   jobs: [
+    { jobKey: 'graph-recovery-health', displayName: 'Check company recovery heartbeats', schedule: '*/5 * * * *' },
     { jobKey: 'channel-delivery', displayName: 'Deliver company notifications', schedule: '* * * * *' },
     { jobKey: 'outcome-reminders', displayName: 'Queue due outcome reviews', schedule: '0 * * * *' },
     { jobKey: 'strategy-review', displayName: 'Review sourced strategy outcomes', schedule: '15 * * * *' },
-    { jobKey: 'shadow-reconcile', displayName: 'Recover independent reviews', schedule: '* * * * *' },
     { jobKey: 'temporary-agent-reconcile', displayName: 'Recover temporary executions', schedule: '* * * * *' },
     { jobKey: 'adlc-merge-discover', displayName: 'Discover ADLC merge requests', schedule: '* * * * *' },
     { jobKey: 'adlc-implementation-merge', displayName: 'Execute approved implementation merges', schedule: '* * * * *' },
     { jobKey: 'adlc-contract-verify', displayName: 'Verify ADLC contract proposals', schedule: '* * * * *' },
-    { jobKey: 'product-decision-reconcile', displayName: 'Reconcile product approval requests', schedule: '* * * * *' },
   ],
   webhooks: [{ endpointKey: 'telegram', displayName: 'Telegram intake' }],
-  agents: [companyCeo, ...managedAgents],
+  agents: [companyCeo, ...managedAgents, {
+    agentKey: recoveryAgentKey, displayName: 'Graph recovery', role: 'general',
+    adapterType: 'process', adapterPreference: ['process'], adapterConfig: { command: 'node', args: ['--version'] },
+    status: 'idle', runtimeConfig: { heartbeat: { enabled: true, intervalSec: 60,
+      skipTimerWhenNoActionableWork: false, maxConcurrentRuns: 1, wakeOnDemand: false } },
+  }],
   skills: managedSkills,
   apiRoutes: [
     { routeKey: 'settings-read', method: 'GET', path: '/settings', auth: 'board-or-agent',

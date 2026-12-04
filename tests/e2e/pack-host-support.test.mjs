@@ -4,15 +4,16 @@ import { createServer } from 'node:http';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { GraphEngine, MemoryStore, runValidationDigest } from '../../src/core/index.mjs';
+import { createCompanyWorkflowEngine } from '../../src/plugin/workflow-tools.mjs';
+import { GraphEngine, MemoryStore, runValidationDigest, createWorkflowRuntime } from '../../src/core/index.mjs';
 import { createCompanyApi } from '../../src/plugin/company-api.mjs';
 import { createPackHostAdapterRegistry, governedPackGraph } from '../../src/plugin/pack-host-support.mjs';
 import { trustedPackAdapters, adapterBundleDigest, adapterBuildMode } from '../../src/plugin/trusted-pack-adapters.mjs';
 import { createCreativeHostServices } from '../../src/plugin/creative-host-services.mjs';
 import { createPackRuntimeRecovery } from '../../src/plugin/pack-runtime-recovery.mjs';
 import { packDigest } from '../../src/plugin/pack-snapshot.mjs';
-import { pack as installedAdlc } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc/index.mjs';
-import { pack as installedCreative } from '../../../Paperclip-PolyForge-Graph-Packs/packs/adlc-creative-team/index.mjs';
+import { pack as installedAdlc } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
+import { pack as installedCreative } from '../../../PolyForge-Graph-Packs/packs/adlc-creative-team/index.mjs';
 
 const legacy = { id: 'legacy', version: '1', graphs: [{ id: 'ordinary', nodes: [{ id: 'task', type: 'task' }] }] };
 const creative = { id: 'creative-team', version: '1', runtimeRequirements: {
@@ -136,8 +137,21 @@ test('installed ADLC facade completes a reviewed experiment through revised payl
       const prior = payloads.experiment_record;
       const revised = { ...prior, version: '2', evidenceType: 'direct-user',
         observationRef: 'user-session-1', observedResult: 'Participants completed the task' };
-      await guarded.recordSelfReview({ runId: run.id, nodeId: node.id, actor: worker, artifactVersion: '2', findings: [],
-        revisedArtifact: { kind: 'experiment_record', id: prior.id, version: '2' }, revisedPayload: revised });
+      const command = { runId: run.id, nodeId: node.id, actor: worker, artifactVersion: '2', findings: [],
+        idempotencyKey: 'revised-probe', expectedDispatch: { runId: run.id, nodeId: node.id, attempt: 1, phase: 'work' },
+        revisedArtifact: { kind: 'experiment_record', id: prior.id, version: '2' }, revisedPayload: revised };
+      const saved = await guarded.recordSelfReview(command);
+      assert.deepEqual(await guarded.recordSelfReview(command), saved);
+      const changed = { ...command, revisedPayload: { ...revised, observedResult: 'A different result' } };
+      await assert.rejects(guarded.recordSelfReview(changed), /different Pack request/);
+      const state = await coreStore.read();
+      const receipt = state.idempotency[`self:${run.id}:${node.id}:revised-probe`];
+      assert.ok(receipt.hostRequestDigest);
+      delete receipt.hostRequestDigest;
+      await coreStore.write({ ...state, revision: state.revision + 1 }, state.revision);
+      assert.deepEqual(await guarded.recordSelfReview(command), saved);
+      await assert.rejects(guarded.recordSelfReview(changed), /different request/);
+      assert.equal((await coreStore.read()).revision, state.revision + 1);
     } else {
       await guarded.recordSelfReview({ runId: run.id, nodeId: node.id, actor: worker,
         artifactVersion: artifacts.at(-1).version, findings: [] });
@@ -201,9 +215,12 @@ test('installed ADLC facade completes a reviewed experiment through revised payl
     reason: 'The revised record has direct user evidence', evidence });
   const automatic = (await guarded.getWorkItems(run.id))[0];
   assert.equal(automatic.nodeId, 'experiment-build');
-  await guarded.submitNode({ runId: run.id, nodeId: automatic.nodeId,
+  const complete = { runId: run.id, nodeId: automatic.nodeId,
     actor: { id: 'test.graph', kind: 'system', roles: [], executionId: null },
-    output: { automatedTransition: true }, idempotencyKey: `auto:${run.id}` });
+    expectedDispatch: { runId: run.id, nodeId: automatic.nodeId, attempt: 1, phase: 'work' },
+    output: { automatedTransition: true }, idempotencyKey: `auto:${run.id}` };
+  await assert.rejects(guarded.submitNode({ ...complete, expectedRunDigest: runValidationDigest(displayedWait) }), /Run changed since validation/);
+  await guarded.submitNode({ ...complete, expectedRunDigest: runValidationDigest(await guarded.getRun(run.id)) });
   assert.equal((await guarded.getRun(run.id)).status, 'completed');
   assert.equal((await adapters.runStatus(guarded, 'company-lifecycle', await guarded.getRun(run.id))).available, true);
 
@@ -400,4 +417,31 @@ test('pilot graph status and new starts are scoped by company while pinned runs 
   const activeStatus = await adapters.runStatus(raw, 'ordinary-company', active);
   assert.equal(activeStatus.available, true, 'removing pilot admission does not strand an existing pinned run');
   assert.equal(activeStatus.recoverable, true);
+});
+
+test('a company workflow returns its committed run ID when adapter binding is unconfirmed', async t => {
+  const bindings = runtimeStore(), adapters = registry(trustedPackAdapters, bindings);
+  const core = new GraphEngine();
+  await core.registerPack(installedAdlc);
+  const companyId = 'company-1', catalog = [installedAdlc];
+  const engine = createCompanyWorkflowEngine({ engine: adapters.withEngine(core, companyId, catalog),
+    companyId, catalog, packHostAdapters: adapters });
+  const dispatch = t.mock.fn();
+  const runtime = createWorkflowRuntime({ engine, dispatch });
+  const actor = { id: 'owner', kind: 'human', roles: ['human-owner', 'cpo', 'product-owner'], executionId: null };
+  const args = { packId: installedAdlc.id, packVersion: installedAdlc.version, graphId: 'request-triage', mode: 'manual',
+    actor, input: { paperclipCompanyId: companyId, source_request: { artifactId: 'request-1', version: '1' } }, idempotencyKey: 'start-once' };
+  t.mock.method(bindings, 'record', async () => { throw new Error('Binding read unavailable'); }, { times: 1 });
+  const committed = await runtime.start(args);
+  assert.equal(committed.handle.status, 'blocked');
+  assert.match(committed.bindingError, /Binding read unavailable/);
+  assert.equal((await core.getRun(committed.handle.runId)).id, committed.run.id);
+  assert.equal(await engine.isHostRunSupported(committed.run), false);
+  assert.equal(dispatch.mock.callCount(), 0);
+  assert.equal((await runtime.inspect(committed.run.id)).handle.status, 'blocked');
+  const recovered = await runtime.start(args);
+  assert.equal(recovered.run.id, committed.run.id);
+  assert.equal(recovered.bindingError, undefined);
+  assert.equal(await engine.isHostRunSupported(recovered.run), true);
+  assert.equal(dispatch.mock.callCount(), 1);
 });

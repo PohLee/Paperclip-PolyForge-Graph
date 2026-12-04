@@ -1,6 +1,6 @@
 # ADLC delivery progress and supervisor review acceptance
 
-This record covers the Graph and ADLC changes for [Graph #1](https://github.com/PohLee/Paperclip-PolyForge-Graph/issues/1), [Pack #1](https://github.com/PohLee/Paperclip-PolyForge-Graph-Packs/issues/1), [Graph #2](https://github.com/PohLee/Paperclip-PolyForge-Graph/issues/2) and [Pack #2](https://github.com/PohLee/Paperclip-PolyForge-Graph-Packs/issues/2).
+This record covers the Graph and ADLC changes for [Graph #1](https://github.com/PohLee/Paperclip-PolyForge-Graph/issues/1), [Pack #1](https://github.com/PohLee/PolyForge-Graph-Packs/issues/1), [Graph #2](https://github.com/PohLee/Paperclip-PolyForge-Graph/issues/2) and [Pack #2](https://github.com/PohLee/PolyForge-Graph-Packs/issues/2).
 
 ## Clock and Pack regression
 

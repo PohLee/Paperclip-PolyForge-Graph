@@ -1,6 +1,6 @@
 import { PLUGIN_RPC_ERROR_CODES } from '@paperclipai/plugin-sdk/protocol';
 import { createHash, randomUUID } from 'node:crypto';
-import { PaperclipStore, getDispatch, claimDispatch, claimDispatchWakeup, releaseDispatchWakeup, bindDispatchRunFromCheckout, updateDispatch, getDispatchForIssue, listGraphCompanies, reconcileDispatchSlots, reserveDispatchSlot, markDispatchCheckoutVerified } from './store.mjs';
+import { PaperclipStore, getDispatch, claimDispatch, claimDispatchWakeup, releaseDispatchWakeup, bindDispatchRunFromCheckout, updateDispatch, getDispatchForIssue, listGraphCompanies, reconcileDispatchSlots, reserveDispatchSlot, markDispatchCheckoutVerified, dispatchExecutionFinished } from './store.mjs';
 import { contextInventory, reviewPacket } from './review-context.mjs';
 import { createDispatchAdmission } from './dispatch-admission.mjs';
 import { beginEffect, confirmEffect, settleAbsentEffect, reconcileEffectSuccess, getEffect, retireUnsentEffect, cancelUnsentEffects } from './effect-ledger.mjs';
@@ -9,6 +9,10 @@ import { assessDispatchLifecycle } from './dispatch-lifecycle.mjs';
 import { checkPinnedWorkspacePolicy } from './workspace-admission.mjs';
 import { getAssignment, beginAssignment, confirmAssignment, retireAssignment, cancelAssignmentRetirements, listAssignmentRetirements } from './assignment-ledger.mjs';
 import { affectedNodes } from '../core/engine.mjs';
+import { activeDispatchAttempt, assignmentAttempt, nodeAttemptNumber } from '../core/node-attempt.mjs';
+import { selfReviewKey } from '../core/self-review-receipt.mjs';
+import { restoreHeldClock } from '../core/delivery-limits.mjs';
+import { reconcileWorkflowChild } from '../core/workflow-runtime.mjs';
 import { runValidationDigest } from '../core/index.mjs';
 import { canonical } from '../core/canonical.mjs';
 
@@ -96,6 +100,30 @@ export function pinnedGoalMarkdown(run) {
   return lines.join('\n');
 }
 
+function issuedContext(description) {
+  const marker = '## Pinned node contract and work context\n\n';
+  if (typeof description !== 'string') return null;
+  const start = description.indexOf(marker);
+  if (start < 0) return null;
+  const offset = start + marker.length;
+  const separator = description.indexOf('\n\n', offset);
+  const end = separator < 0 ? description.length : separator;
+  try { return { value: JSON.parse(description.slice(offset, end)), offset, end }; }
+  catch { return null; }
+}
+
+// Shared memory may change before issue creation or its confirmation is reconciled.
+function sameIssuedContext(stored, request) {
+  function stable(item) {
+    const parsed = issuedContext(item?.description);
+    if (!parsed?.value || !Object.hasOwn(parsed.value, 'productMemory') || !Object.hasOwn(parsed.value, 'humanResolutions')) return null;
+    const { productMemory, humanResolutions, ...context } = parsed.value;
+    return canonical({ ...item, description: item.description.slice(0, parsed.offset) + canonical(context) + item.description.slice(parsed.end) });
+  }
+  const original = stable(stored);
+  return original !== null && original === stable(request);
+}
+
 export function createDispatch(host, engineFor, getGraphConfig, persistence = {
   get: (...args) => getDispatch(host.db, ...args),
   claim: (...args) => claimDispatch(host.db, ...args),
@@ -105,9 +133,11 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
   update: (...args) => updateDispatch(host.db, ...args),
   forIssue: (...args) => getDispatchForIssue(host.db, ...args),
   companies: () => listGraphCompanies(host.db),
+  readDeliveryRuns: (companyId, key) => new PaperclipStore(host.db, companyId).readDeliveryRuns(key),
   readState: (companyId) => new PaperclipStore(host.db, companyId).read(),
   reconcileSlots: (...args) => reconcileDispatchSlots(host.db, ...args),
   reserveSlot: (input) => reserveDispatchSlot(host.db, input),
+  executionFinished: (...args) => dispatchExecutionFinished(host.db, ...args),
   getEffect: (...args) => getEffect(host.db, ...args),
   retireEffect: (...args) => retireUnsentEffect(host.db, ...args),
   cancelRetirements: (...args) => cancelUnsentEffects(host.db, ...args),
@@ -185,15 +215,19 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
       assigneeAgentId: agentId })) return { status: 'mismatched' };
 
     const issueId = found.id;
-    return { status: 'matched', issueId, reconcile: persistence.reconcileEffect &&
+    return { status: 'matched', issueId, description: found.description, reconcile: persistence.reconcileEffect &&
       (() => persistence.reconcileEffect(origin.companyId, operationId, { issueId })) };
   }
 
   function callbackKey(operation, runId, nodeId, idempotencyKey) {
-    const prefix = { submit: 'node', 'self-review': 'self', review: 'review',
+    if (!idempotencyKey) return null;
+    if (operation === 'self-review') return selfReviewKey(runId, nodeId, idempotencyKey);
+    if (operation === 'product-decision') return `product:${idempotencyKey}`;
+    if (operation === 'open-conflict') return `conflict:${runId}:${idempotencyKey}`;
+    const prefix = { submit: 'node', review: 'review',
       decide: 'decide', escalate: 'escalate', 'record-work-decision': 'work-decision',
       'record-conflict-position': 'conflict-position' }[operation];
-    return prefix && idempotencyKey ? `${prefix}:${runId}:${nodeId}:${idempotencyKey}` : null;
+    return prefix ? `${prefix}:${runId}:${nodeId}:${idempotencyKey}` : null;
   }
 
   async function assertAgentCallback({ companyId, issueId, run, actor, nodeId, operation, idempotencyKey }) {
@@ -202,13 +236,21 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
     const nodeState = run.nodeStates[nodeId];
     if (!nodeState) throw new Error('Graph node not found for agent callback');
     const expectedPhase = operation === 'review' ? 'supervisor' : 'work';
-    const expectedAttempt = ['review', 'self-review'].includes(operation) || nodeState.status !== 'pending'
-      ? nodeState.attempts.length : nodeState.attempts.length + 1;
-    const currentAttempt = dispatch.phase === expectedPhase && dispatch.attempt === expectedAttempt;
+    if (dispatch.phase !== expectedPhase) throw new Error('Stale Graph attempt or wrong dispatch phase');
+    const identity = { runId: run.id, nodeId, attempt: dispatch.attempt, phase: dispatch.phase };
+    const active = activeDispatchAttempt(nodeState);
+    const currentAttempt = run.status === 'running' && active?.phase === expectedPhase &&
+      dispatch.attempt === active.attempt &&
+      (operation !== 'self-review' || nodeState.status === 'awaiting_self_review');
     if (!currentAttempt) {
       const key = callbackKey(operation, run.id, nodeId, idempotencyKey);
       const state = key ? await persistence.readState(companyId) : null;
-      if (!key || !Object.hasOwn(state?.idempotency ?? {}, key)) {
+      const saved = key && state?.idempotency?.[key];
+      const original = saved && !saved.dispatch ? JSON.parse(saved.fingerprint) : null;
+      const matches = saved?.dispatch ? canonical(saved.dispatch) === canonical(identity) :
+        original?.runId === run.id && original.nodeId === nodeId && original.actor?.kind === 'agent' &&
+        original.actor.id === actor.id && original.actor.executionId === actor.executionId;
+      if (!matches) {
         throw new Error('Stale Graph attempt or wrong dispatch phase');
       }
     }
@@ -240,6 +282,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
       if (checkout?.checkoutRunId !== actor.executionId || checkout?.assigneeAgentId !== actor.id) throw new Error('Paperclip checkout does not identify this Graph agent run');
       if (persistence.markCheckout && !await persistence.markCheckout(companyId, run.id, nodeId, dispatch.attempt, dispatch.phase, issueId, actor.id, actor.executionId)) throw new Error('Dispatch changed before checkout proof was recorded');
     }
+    return identity;
   }
   function rolePrompt(pack, roleId, sections = ['soul', 'role', 'goal', 'instruction', 'decision_model']) {
     const role = pack.roles?.[roleId];
@@ -277,7 +320,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
     const humanResolutions = resolutionIds.size ? (await engine.listDecisions({ runId: run.id }))
       .filter((item) => resolutionIds.has(item.id)) : [];
     const productRework = run.packId === 'adlc' && run.graph.id === 'requirements-baseline' &&
-      run.graph.version === '0.1.4' && node.id === 'draft-requirements' && run.nodeStates[node.id].invalidatedAt
+      run.graph.nodes.some(item => item.produces?.includes('product_council_opinion')) && node.id === 'draft-requirements' && run.nodeStates[node.id].invalidatedAt
       ? run.graph.nodes.filter(item => item.produces?.includes('product_council_opinion') || item.id === 'challenge-requirements')
         .flatMap(item => {
           const output = run.nodeStates[item.id]?.attempts.at(-1)?.output?.adlcProductMethods;
@@ -294,6 +337,10 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
   }
 
   async function dispatchNode(companyId, engine, run, node, config, phase, admission, currentAttemptEligible) {
+    const nodeState = run.nodeStates[node.id];
+    const active = assignmentAttempt(nodeState, phase);
+    if (!active) return { nodeId: node.id, phase, status: 'stale_attempt' };
+    const { attempt } = active;
     const agentRole = phase === 'supervisor' ? node.review.supervisorRole : node.role;
     const configuredAgentId = config.roleBindings?.[`${run.packId}:${agentRole}`] ??
       (run.packId === 'adlc' ? config.roleBindings?.[agentRole] : undefined);
@@ -302,8 +349,6 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
     if (pinnedReviewer && configuredAgentId !== pinnedReviewer) {
       return { nodeId: node.id, phase, status: 'unbound', role: agentRole, reason: 'Restore the independent reviewer pinned at admission' };
     }
-    const nodeState = run.nodeStates[node.id];
-    const attempt = phase === 'supervisor' ? nodeState.attempts.length : nodeState.attempts.length + 1;
     const issueAttempt = assignedIssueAttempt(companyId, run, node.id, attempt, phase);
     const { operationId, assignmentOperationId, origin, parentIssueId } = issueAttempt;
     const { originId } = origin;
@@ -499,6 +544,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
       if (issueUserId(issue)) return ownershipConflict(node.id, phase, issue, agentId, lifecycle);
     }
     if (!issueId) {
+      let issuedDescription;
       const parent = await assertIssue(companyId, parentIssueId);
       const evidence = await lookupAssignedIssue(issueAttempt, agentId, parent);
       if (!await currentAttemptEligible(run, node.id, phase, attempt)) {
@@ -507,6 +553,11 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
       if (evidence.status === 'matched') {
         issueId = evidence.issueId;
         await evidence.reconcile?.();
+        if (run.input.feature) {
+          const receipt = await persistence.getEffect?.(companyId, operationId);
+          const request = typeof receipt?.request === 'string' ? JSON.parse(receipt.request) : receipt?.request;
+          issuedDescription = request?.description ?? evidence.description;
+        }
       } else if (evidence.status === 'ownership_conflict') {
         return { ...ownershipConflict(node.id, phase, evidence.issue, agentId, lifecycle), operationId };
       } else if (evidence.status !== 'absent') {
@@ -579,7 +630,8 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
         }
         const effect = persistence.beginEffect ? await persistence.beginEffect(companyId, operationId,
           { ...request, intendedAssigneeAgentId: agentId },
-          previousRequests.map(item => ({ ...item, intendedAssigneeAgentId: agentId }))) : { owner: true };
+          previousRequests.map(item => ({ ...item, intendedAssigneeAgentId: agentId })), sameIssuedContext) : { owner: true };
+        issuedDescription = effect.request?.description ?? (effect.owner ? request.description : undefined);
         if (!effect.owner) {
           if (effect.outcome === 'confirmed_success' && effect.result?.issueId) {
             const issue = await assertIssue(companyId, effect.result.issueId);
@@ -632,17 +684,17 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
           }
         }
       }
+      const activeMemory = run.input.feature && issuedContext(issuedDescription)?.value?.productMemory?.active;
+      if (Array.isArray(activeMemory)) {
+        await engine.recordDecision({ type: 'product_memory_context', status: 'applied', outcome: 'included_in_issue',
+          reason: `Current product memory for ${run.input.feature} was included in the Graph dispatch context`,
+          actor: { id: host.manifest.id, kind: 'system', roles: [], executionId: null },
+          runId: run.id, nodeId: node.id, issueId,
+          evidence: [{ kind: 'active_product_decisions', decisionIds: activeMemory.flatMap(item => typeof item?.id === 'string' ? [item.id] : []) }],
+          idempotencyKey: `memory-context:${originId}` });
+      }
       await persistence.update(companyId, run.id, node.id, attempt, phase, { issueId });
       dispatch = await persistence.get(companyId, run.id, node.id, attempt, phase);
-    }
-    if (run.input.feature) {
-      const memory = await engine.getProductMemory(run.input.feature);
-      await engine.recordDecision({ type: 'product_memory_context', status: 'applied', outcome: 'included_in_issue',
-        reason: `Current product memory for ${run.input.feature} was included in the Graph dispatch context`,
-        actor: { id: host.manifest.id, kind: 'system', roles: [], executionId: null },
-        runId: run.id, nodeId: node.id, issueId,
-        evidence: [{ kind: 'active_product_decisions', decisionIds: memory.active.map((item) => item.id) }],
-        idempotencyKey: `memory-context:${originId}` });
     }
     const action = await assignIssue(issueId, agentId);
     if (action) return action;
@@ -650,8 +702,14 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
     return { nodeId: node.id, phase, status: dispatch.state, issueId, agentId, agentRunId: dispatch.agent_run_id, lifecycle };
   }
 
-  async function dispatchReady(companyId, engine, runId, config) {
+  async function dispatchReady(companyId, engine, runId, config, reportErrors = false) {
     const actions = [];
+    function failed(error, currentId, nodeId = null, phase = null) {
+      if (!reportErrors) throw error;
+      const failure = { status: 'dispatch_error', runId: currentId, nodeId, phase, reason: errorMessage(error) };
+      host.logger?.warn?.('Graph dispatch deferred', failure);
+      actions.push(failure);
+    }
     const systemActor = () => {
       if (!host.manifest?.id) throw new Error('Trusted plugin identity required for system dispatch');
       return { id: host.manifest.id, kind: 'system', roles: [], executionId: null };
@@ -684,9 +742,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
           current.input?.paperclipCompanyId !== companyId ||
           current.input?.paperclipIssueId !== original.input?.paperclipIssueId) return false;
       const state = current.nodeStates?.[nodeId];
-      if (phase === 'supervisor'
-        ? state?.status !== 'awaiting_supervisor_review' || state.attempts.length !== attempt
-        : state?.status !== 'pending' || state.attempts.length + 1 !== attempt) return false;
+      if (assignmentAttempt(state, phase)?.attempt !== attempt) return false;
       if (!await eligibleLineage(current)) return false;
       return typeof engine.isDispatchEligible !== 'function' || await engine.isDispatchEligible(current.id);
     }
@@ -709,80 +765,100 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
       let changed = false;
       const workflowNodeIds = new Set([...workflowItems.map((item) => item.nodeId), ...linked.map((node) => node.id)]);
       for (const nodeId of workflowNodeIds) {
-        const before = await engine.getRun(currentId);
-        if (!before || before.status !== 'running' || !await eligibleLineage(before)) break;
-        const state = before.nodeStates?.[nodeId];
-        if (!['pending', 'waiting_child'].includes(state?.status)) continue;
-        const node = before.graph.nodes.find((entry) => entry.id === nodeId);
-        const lifecycle = await assessDispatchLifecycle({ host, companyId, run: before, node,
-          attempt: state.status === 'pending' ? state.attempts.length + 1 : state.attempts.length, phase: 'work' });
-        if (lifecycle.admission === 'blocked') { actions.push({ nodeId, phase: 'work', status: 'blocked', reason: lifecycle.reason, lifecycle }); continue; }
-        const { admitted, ...refusal } = await admission.workspace(nodeId, state.status === 'pending' ? state.attempts.length + 1 : state.attempts.length, 'work');
-        if (!admitted) { actions.push({ nodeId, phase: 'work', ...refusal }); continue; }
-        const child = await engine.startChildWorkflow({ runId: currentId, nodeId, actor: systemActor() });
-        if (!child || child.parentWorkflow?.runId !== currentId ||
-            child.parentWorkflow?.nodeId !== nodeId ||
-            child.parentWorkflow?.attempt !== (state.status === 'pending' ? state.attempts.length + 1 : state.attempts.length)) {
-          throw new Error('Linked workflow child does not match current parent attempt');
-        }
-        actions.push({ runId: currentId, nodeId, childRunId: child.id, status: 'workflow_child' });
-        await dispatchRun(child.id);
-        const latest = await engine.getRun(currentId);
-        if (!latest || latest.status !== 'running' || latest.nodeStates?.[nodeId]?.childRunId !== child.id ||
-            !await eligibleLineage(latest)) continue;
-        const reconciled = await engine.reconcileChildWorkflow({ runId: currentId, nodeId, actor: systemActor() });
-        if (reconciled?.nodeStates?.[nodeId]?.status !== 'waiting_child' &&
-            (reconciled?.nodeStates?.[nodeId]?.status !== state.status || reconciled?.status !== before.status)) changed = true;
+        try {
+          const before = await engine.getRun(currentId);
+          if (!before || before.status !== 'running' || !await eligibleLineage(before)) break;
+          const state = before.nodeStates?.[nodeId];
+          if (!['pending', 'waiting_child'].includes(state?.status)) continue;
+          const node = before.graph.nodes.find((entry) => entry.id === nodeId);
+          const attempt = nodeAttemptNumber(state);
+          const lifecycle = await assessDispatchLifecycle({ host, companyId, run: before, node, attempt, phase: 'work' });
+          if (lifecycle.admission === 'blocked') { actions.push({ nodeId, phase: 'work', status: 'blocked', reason: lifecycle.reason, lifecycle }); continue; }
+          const { admitted, ...refusal } = await admission.workspace(nodeId, attempt, 'work');
+          if (!admitted) { actions.push({ nodeId, phase: 'work', ...refusal }); continue; }
+          const child = await engine.startChildWorkflow({ runId: currentId, nodeId, actor: systemActor(),
+            expectedRunDigest: runValidationDigest(before) });
+          if (!child || child.parentWorkflow?.runId !== currentId ||
+              child.parentWorkflow?.nodeId !== nodeId ||
+              child.parentWorkflow?.attempt !== attempt) {
+            throw new Error('Linked workflow child does not match current parent attempt');
+          }
+          actions.push({ runId: currentId, nodeId, childRunId: child.id, status: 'workflow_child' });
+          await dispatchRun(child.id);
+          const latest = await engine.getRun(currentId);
+          if (!latest || latest.status !== 'running' || latest.nodeStates?.[nodeId]?.childRunId !== child.id ||
+              !await eligibleLineage(latest)) continue;
+          const reconciled = await reconcileWorkflowChild(engine, latest, nodeId, systemActor());
+          if (reconciled?.nodeStates?.[nodeId]?.status !== 'waiting_child' &&
+              (reconciled?.nodeStates?.[nodeId]?.status !== state.status || reconciled?.status !== before.status)) changed = true;
+        } catch (error) { failed(error, currentId, nodeId, 'work'); }
       }
       if (changed) continue;
       const automatic = work.filter((item) => item.kind === 'automatic' && !workflowNodeIds.has(item.nodeId));
       if (automatic.length) {
         let submitted = false;
         for (const item of automatic) {
-          const node = run.graph.nodes.find((entry) => entry.id === item.nodeId);
-          const attempt = run.nodeStates[item.nodeId].attempts.length + 1;
-          const lifecycle = await assessDispatchLifecycle({ host, companyId, run, node, attempt, phase: 'work' });
-          if (lifecycle.admission === 'blocked') { actions.push({ nodeId: item.nodeId, phase: 'work', status: 'blocked', reason: lifecycle.reason, lifecycle }); continue; }
-          await engine.submitNode({ runId: currentId, nodeId: item.nodeId, actor: systemActor(),
-            output: { automatedTransition: true }, idempotencyKey: `automatic:${currentId}:${item.nodeId}:${attempt}` });
-          submitted = true;
+          try {
+            const before = await engine.getRun(currentId);
+            const state = before?.nodeStates[item.nodeId];
+            if (before?.status !== 'running' || state?.status !== 'pending') continue;
+            const node = before.graph.nodes.find((entry) => entry.id === item.nodeId);
+            const attempt = nodeAttemptNumber(state);
+            const lifecycle = await assessDispatchLifecycle({ host, companyId, run: before, node, attempt, phase: 'work' });
+            if (lifecycle.admission === 'blocked') { actions.push({ nodeId: item.nodeId, phase: 'work', status: 'blocked', reason: lifecycle.reason, lifecycle }); continue; }
+            await engine.submitNode({ runId: currentId, nodeId: item.nodeId, actor: systemActor(),
+              expectedDispatch: { runId: currentId, nodeId: item.nodeId, attempt, phase: 'work' },
+              expectedRunDigest: runValidationDigest(before),
+              output: { automatedTransition: true }, idempotencyKey: `automatic:${currentId}:${item.nodeId}:${attempt}` });
+            submitted = true;
+          } catch (error) { failed(error, currentId, item.nodeId, item.phase); }
         }
         if (submitted) continue;
       }
       for (const item of work) {
-        if (workflowNodeIds.has(item.nodeId) || item.kind === 'automatic') continue;
-        if (item.kind === 'human') {
-          const node = run.graph.nodes.find(entry => entry.id === item.nodeId);
-          const confirmation = await confirmGate?.({ companyId, engine, run, node, config });
-          actions.push({ nodeId: item.nodeId, phase: item.phase, status: 'waiting_human', ...confirmation });
-          if (confirmation?.consumed) { changed = true; break; }
-        }
-        else if (item.kind === 'blocked') actions.push({ nodeId: item.nodeId, phase: item.phase, status: 'blocked', reason: item.reason });
-        else if (item.role) {
-          const node = run.graph.nodes.find((entry) => entry.id === item.nodeId);
-          const dispatched = await dispatchNode(companyId, engine, run, node, config, item.phase, admission,
-            currentAttemptEligible);
-          actions.push(dispatched);
-        } else actions.push({ nodeId: item.nodeId, phase: item.phase, status: 'unbound' });
+        try {
+          if (workflowNodeIds.has(item.nodeId) || item.kind === 'automatic') continue;
+          if (item.kind === 'human') {
+            const node = run.graph.nodes.find(entry => entry.id === item.nodeId);
+            const confirmation = await confirmGate?.({ companyId, engine, run, node, config });
+            actions.push({ nodeId: item.nodeId, phase: item.phase, status: 'waiting_human', ...confirmation });
+            if (confirmation?.consumed) { changed = true; break; }
+          }
+          else if (item.kind === 'blocked') actions.push({ nodeId: item.nodeId, phase: item.phase, status: 'blocked', reason: item.reason });
+          else if (item.role) {
+            const node = run.graph.nodes.find((entry) => entry.id === item.nodeId);
+            const dispatched = await dispatchNode(companyId, engine, run, node, config, item.phase, admission,
+              currentAttemptEligible);
+            actions.push(dispatched);
+          } else actions.push({ nodeId: item.nodeId, phase: item.phase, status: 'unbound' });
+        } catch (error) { failed(error, currentId, item.nodeId, item.phase); }
       }
       if (!changed) break;
     }
-      } finally { active.delete(currentId); }
+      } catch (error) { failed(error, currentId); }
+      finally { active.delete(currentId); }
     }
-    await dispatchRun(runId);
-    let child = await engine.getRun(runId);
-    const ancestors = new Set([runId]);
-    while (child?.parentWorkflow && !ancestors.has(child.parentWorkflow.runId)) {
-      const { runId: parentId, nodeId } = child.parentWorkflow;
-      ancestors.add(parentId);
-      const parent = await engine.getRun(parentId);
-      if (!parent || parent.status !== 'running' || parent.nodeStates?.[nodeId]?.childRunId !== child.id ||
-          !await eligibleLineage(child)) break;
-      await engine.reconcileChildWorkflow({ runId: parentId, nodeId, actor: systemActor() });
-      await dispatchRun(parentId);
-      child = await engine.getRun(parentId);
-    }
+    try {
+      await dispatchRun(runId);
+      let child = await engine.getRun(runId);
+      const ancestors = new Set([runId]);
+      while (child?.parentWorkflow && !ancestors.has(child.parentWorkflow.runId)) {
+        const { runId: parentId, nodeId } = child.parentWorkflow;
+        ancestors.add(parentId);
+        const parent = await engine.getRun(parentId);
+        if (!parent || parent.status !== 'running' || parent.nodeStates?.[nodeId]?.childRunId !== child.id ||
+            !await eligibleLineage(child)) break;
+        await reconcileWorkflowChild(engine, parent, nodeId, systemActor());
+        await dispatchRun(parentId);
+        child = await engine.getRun(parentId);
+      }
+    } catch (error) { failed(error, runId); }
     return actions;
+  }
+
+  // A follow-up failure must not obscure an operation which Core already committed.
+  async function dispatchAfterCommit(companyId, engine, runId, config) {
+    return dispatchReady(companyId, engine, runId, config, true);
   }
 
   // The caller must compensate its retirements if Core does not advance.
@@ -790,7 +866,13 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
   async function assertRetrySafe(companyId, engine, runId, nodeId, idempotencyKey) {
     const snapshot = persistence.readState ? await persistence.readState(companyId) : null;
     if (idempotencyKey && Object.hasOwn(snapshot?.idempotency ?? {}, `retry:${runId}:${nodeId}:${idempotencyKey}`)) return undefined;
-    const run = snapshot ? snapshot.runs?.[runId] : await engine.getRun(runId);
+    function snapshotRun(id) {
+      if (!snapshot) return engine.getRun(id);
+      const run = snapshot.runs?.[id];
+      restoreHeldClock(snapshot, run);
+      return run;
+    }
+    const run = await snapshotRun(runId);
     const state = run?.nodeStates?.[nodeId];
     const node = run?.graph?.nodes?.find((item) => item.id === nodeId);
     if (!run || run.status !== 'running' || run.pendingHuman || run.conflicts.some((item) => item.status === 'waiting_human')) throw new Error('Node retry requires a running run without unresolved human decisions');
@@ -800,7 +882,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
     const retirementOwner = `${retryAssignmentPrefix(runId, nodeId, idempotencyKey ?? randomUUID())}${randomUUID()}`;
     const expectedLinkedRunDigests = {};
     if (!persistence.getEffect && !persistence.retireAssignment) return { expectedRunDigest: digest, retiredOperations };
-    const lastAttempt = state.attempts.length + (state.status === 'pending' ? 1 : 0);
+    const lastAttempt = nodeAttemptNumber(state);
     let parent;
     try {
       if (persistence.retireAssignment) {
@@ -814,13 +896,13 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
             const targetState = target.run.nodeStates[targetNodeId];
             const targetNode = target.run.graph.nodes.find(item => item.id === targetNodeId);
             if (targetState?.childRunId) {
-              const child = snapshot?.runs?.[targetState.childRunId] ?? await engine.getRun(targetState.childRunId);
+              const child = await snapshotRun(targetState.childRunId);
               if (child?.parentWorkflow?.runId === target.run.id && child.parentWorkflow.nodeId === targetNodeId) {
                 pending.push({ run: child, nodeIds: new Set(child.graph.nodes.map(item => item.id)) });
               }
             }
             if (!targetNode || !['task', 'decision'].includes(targetNode.type)) continue;
-            const count = targetState.attempts.length + (targetState.status === 'pending' ? 1 : 0);
+            const count = nodeAttemptNumber(targetState);
             for (let attempt = 1; attempt <= count; attempt++) {
               const phases = targetNode.review && attempt <= targetState.attempts.length ? ['work', 'supervisor'] : ['work'];
               for (const phase of phases) {
@@ -907,7 +989,8 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
         const targetRunId = item.runId ?? runId, targetNodeId = item.nodeId ?? nodeId;
         const run = snapshot ? snapshot.runs?.[targetRunId] : await engine.getRun(targetRunId);
         const state = run?.nodeStates?.[targetNodeId];
-        if (!['pending', 'awaiting_self_review', 'awaiting_supervisor_review'].includes(state?.status)) continue;
+        const active = activeDispatchAttempt(state);
+        if (!active) continue;
         let child = run, linked = true;
         const seen = new Set([run.id]);
         while (child.parentWorkflow) {
@@ -921,12 +1004,10 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
           child = parent;
         }
         if (!linked) continue;
-        const phases = state.status === 'awaiting_supervisor_review' ? ['supervisor']
-          : state.status === 'awaiting_self_review' ? ['work', 'supervisor'] : ['work'];
-        const attempt = (state.attempts?.length ?? 0) + (state.status === 'pending' ? 1 : 0);
         // Release all still-reachable phases for this surviving identity. A
         // committed retry's abandoned identities retain their retirement owners.
-        if (item.attempt === attempt && phases.includes(item.phase)) current.push(item);
+        const canReachPhase = item.phase === active.phase || (state.status === 'awaiting_self_review' && item.phase === 'supervisor');
+        if (item.attempt === active.attempt && canReachPhase) current.push(item);
       }
       operationIds = current.map(item => item.operationId);
       const creations = current.filter(item => item.kind !== 'assignment').map(item => item.operationId);
@@ -982,17 +1063,20 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
   async function currentDispatches(companyId, run, { includeReceipts = false } = {}) {
     if ((!run.deliveryKey && !includeReceipts) || !persistence.get) return [];
     return (await Promise.all(run.graph.nodes.flatMap((node) => {
-      const nodeState = run.nodeStates[node.id];
-      if (!['pending', 'awaiting_self_review', 'awaiting_supervisor_review'].includes(nodeState?.status)) return [];
-      const phase = nodeState.status === 'awaiting_supervisor_review' ? 'supervisor' : 'work';
-      const attempt = (nodeState.attempts?.length ?? 0) + (nodeState.status === 'pending' ? 1 : 0);
+      const active = activeDispatchAttempt(run.nodeStates[node.id]);
+      if (!active) return [];
+      const { attempt, phase } = active;
       return [Promise.resolve(persistence.get(companyId, run.id, node.id, attempt, phase)).then(async (row) => {
         if (!row) return null;
-        let assignment, receiptStatus;
+        let assignment, receiptStatus, executionFinished;
         if (includeReceipts) {
           const { operationId, assignmentOperationId } = assignedIssueAttempt(companyId, run, node.id, attempt, phase);
           if (row.issue_id) {
             assignment = await persistence.getAssignment?.(companyId, assignmentOperationId);
+            if (row.agent_run_id) {
+              try { executionFinished = await persistence.executionFinished?.(companyId, row.agent_id, row.agent_run_id); }
+              catch { host.logger?.warn?.('Could not read the bound Paperclip execution status', { companyId, runId: run.id, nodeId: node.id }); }
+            }
             if (assignment?.outcome === 'unknown') receiptStatus = 'assignment_pending';
           } else if ((await persistence.getEffect?.(companyId, operationId))?.outcome === 'unknown') {
             receiptStatus = 'effect_unknown';
@@ -1000,7 +1084,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
         }
         return { runId: run.id, nodeId: node.id, phase, attempt, issueId: row.issue_id,
           agentId: row.agent_id, agentRunId: row.agent_run_id, state: row.state,
-          normalizedState: normalizeDispatchState(row, { assignment }),
+          normalizedState: normalizeDispatchState(row, { assignment, executionFinished }),
           ...(receiptStatus && { receiptStatus }),
           workspaceAdmission: node.workspace?.writeAccess === 'exclusive' || run.pack?.workspace?.writeAccess === 'exclusive'
             ? 'exclusive_required' : 'legacy_unmanaged' };
@@ -1009,7 +1093,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
   }
   const dispatchAdmission = createDispatchAdmission(persistence, currentDispatches);
 
-  return { dispatchReady, assertAgentCallback, currentDispatches, assertRetrySafe, rollbackRetryEffects, retryNode };
+  return { dispatchReady, dispatchAfterCommit, assertAgentCallback, currentDispatches, assertRetrySafe, rollbackRetryEffects, retryNode };
 }
 
 export function bounded(value, depth = 0) {

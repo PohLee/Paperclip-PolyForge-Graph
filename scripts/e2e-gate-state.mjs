@@ -13,7 +13,8 @@ export function manualReviewReady(value) {
 export function assistedAcceptanceReady(value) {
   const run = value?.run, gate = run?.nodeStates?.['acceptance-gate'];
   return run?.status === 'running' && run.mode === 'assisted' &&
-    gate?.status === 'pending' && gate.attempts?.length === 0 &&
+    gate?.status === 'pending' && gate.attempts?.every(attempt =>
+      attempt?.status === 'abandoned_before_submission' && attempt.actor === null && !attempt.decisionId) === true &&
     run.nodeStates.qa?.status === 'completed' &&
     value.ready?.some(node => node.id === 'acceptance-gate') === true &&
     value.work?.some(item => item.nodeId === 'acceptance-gate' &&

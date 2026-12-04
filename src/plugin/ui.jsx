@@ -445,7 +445,7 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
       const confirmation = response?.result?.nextAttempt === null
         ? 'The retry did not open a new attempt. Review the recorded decision.'
         : 'Node retry recorded.';
-      onNotice([confirmation, dispatchReceiptNotice(response?.dispatch)].filter(Boolean).join(' '));
+      onNotice([confirmation, dispatchReceiptNotice(response?.dispatch, response?.readbackError)].filter(Boolean).join(' '));
       setRetryNodeId(''); setRetryReason(''); refresh();
     } catch (err) { setRetryFeedback({ kind: 'error', message: err instanceof Error ? err.message : String(err) }); }
     finally { setBusy(false); }
@@ -456,7 +456,7 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
     try {
       const response = await action({ issueId: run.input.paperclipIssueId, operation: 'dispatch', runId: run.id,
         reason: 'Requested dispatch of eligible Graph work from the run page', idempotencyKey: crypto.randomUUID() });
-      onNotice(dispatchReceiptNotice(response?.dispatch) || 'Dispatch request recorded. See current work for its status.');
+      onNotice(dispatchReceiptNotice(response?.dispatch, response?.readbackError) || 'Dispatch request recorded. See current work for its status.');
       refresh();
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
     finally { setBusy(false); }
@@ -604,6 +604,7 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
         <div className="pfg-quiet">Issue: <span className="pfg-code">{item.issueId ?? (item.receiptStatus === 'effect_unknown' ? 'Awaiting confirmation' : 'No linked issue')}</span></div>
         {item.receiptStatus === 'assignment_pending' ? <p className="pfg-quiet">Assignment awaiting confirmation.</p> : null}
         {item.agentRunId ? <div className="pfg-quiet">Host run: <span className="pfg-code">{item.agentRunId}</span></div> : null}
+        {item.normalizedState === 'stalled' ? <p className="pfg-quiet">The bound host run ended while this attempt still needs work. An owner can retry this node to create a fresh assignment.</p> : null}
         {item.state === 'waking' ? <p className="pfg-quiet">Paperclip wakeup is awaiting confirmation. Inspect the agent's activity before retrying this node.</p> : null}
       </div>)}
     </div></details> : null}
@@ -671,7 +672,10 @@ function GraphSurface({ companyId, issueId = undefined, title: pageTitle, initia
       if (!input || Array.isArray(input) || typeof input !== 'object') throw new Error('Run input must be a JSON object');
       const response = await action({ issueId, operation: 'start', packId: selectedPack.id, packVersion: selectedPack.version, graphId, ...(mode ? { mode } : {}), input,
         idempotencyKey: crypto.randomUUID() });
-      setSelected(response.run.id); setCreating(false); setNotice('Graph run started.', response.run.id); refresh(); detail.refresh();
+      const notice = dispatchReceiptNotice(response.dispatch, response.readbackError);
+      setSelected(response.run.id); setCreating(false);
+      setNotice(['Graph run started.', response.bindingError, notice].filter(Boolean).join(' '), response.run.id);
+      refresh(); detail.refresh();
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
     finally { setBusy(false); }
   }

@@ -16,6 +16,7 @@ const image = 'ghcr.io/paperclipai/paperclip:2026.1117.0@sha256:bdf38d10544dc6c8
 const name = `polyforge-composition-${process.pid}`;
 const driver = resolve('scripts/e2e-workflow-composition.mjs');
 const fixture = resolve('scripts/e2e-workflow-composition-fixture-agent.mjs');
+const guardrails = resolve('scripts/e2e-guardrails.mjs');
 const helper = resolve('scripts/e2e-minimal-helpers.mjs');
 
 async function docker(args, timeoutMs = 120000, env = process.env) {
@@ -69,7 +70,7 @@ async function main() {
   const candidate = resolve(process.argv[2] ?? '.');
   const archive = resolve(process.argv[3] ?? '.e2e/workflow-composition-candidate.tgz');
   const evidence = resolve(process.argv[4] ?? '.e2e/workflow-composition-evidence.json');
-  const packs = resolve(process.argv[5] ?? '../Paperclip-PolyForge-Graph-Packs');
+  const packs = resolve(process.argv[5] ?? '../PolyForge-Graph-Packs');
   // Operator config is outside the immutable runtime manifest. Place it in the
   // disposable extracted candidate so Kiri need not create a nested mount point
   // under an already read-only bind mount. Never replace an existing config.
@@ -91,6 +92,7 @@ async function main() {
     '--mount', `type=bind,source=${packs},target=/opt/polyforge/packs,readonly`,
     '--mount', `type=bind,source=${driver},target=/opt/v1/driver.mjs,readonly`,
     '--mount', `type=bind,source=${fixture},target=/opt/v1/fixture.mjs,readonly`,
+    '--mount', `type=bind,source=${guardrails},target=/opt/v1/e2e-guardrails.mjs,readonly`,
     '--mount', `type=bind,source=${helper},target=/opt/v1/e2e-minimal-helpers.mjs,readonly`,
     '-e', 'HOST=127.0.0.1', '-e', 'PAPERCLIP_BIND=loopback', '-e', 'PAPERCLIP_DEPLOYMENT_MODE=local_trusted',
     '-e', 'SERVE_UI=false', '-e', 'PAPERCLIP_TELEMETRY_DISABLED=1',

@@ -1,3 +1,4 @@
+import { verificationPolicy } from './verification-policy.mjs';
 import { contractPublicationError } from './contract-publication-causes.mjs';
 import { resolveAutomationMode } from './automation-mode.mjs';
 import { checkCompatibilityProof, checkModernizeBasis, modelSeatRules } from '../plugin/trusted-pack-adapters.mjs';
@@ -21,7 +22,10 @@ export function assertFreshImplementationEvidence(run, decision, manifest) {
       const state = run.nodeStates[name];
       return state?.status === 'completed' && fresh(state.attempts.at(-1));
     });
-  if (!fresh(decision) || !verification || !reviews) throw new Error('Implementation evidence predates the contract pin update');
+  const policy = verificationPolicy(run.graph);
+  const required = [...(policy.independentReview ? ['security-review'] : []), ...(policy.compatibilityProof ? ['modernize'] : [])];
+  const independent = required.every(id => run.nodeStates[id]?.status === 'completed' && fresh(run.nodeStates[id].attempts.at(-1)));
+  if (!fresh(decision) || !verification || !reviews || !independent) throw new Error('Implementation evidence predates the contract pin update');
 }
 
 export async function assertImplementationChecks(github, project, repository, headSha) {
@@ -103,7 +107,7 @@ function aggregatedReviewsPass(run, headSha) {
   const state = run.nodeStates['review-head'];
   const report = state?.status === 'completed' ? state.attempts.at(-1)?.output?.adlcProductMethods?.pr_reviews : null;
   if (!report || report.headSha !== headSha) return false;
-  if (['0.1.10', '0.1.11'].includes(run.graph.version)) {
+  if (verificationPolicy(run.graph).independentReview) {
     const security = run.nodeStates['security-review'];
     const independent = security?.attempts.at(-1)?.output?.adlcProductMethods?.head_security_review;
     if (security?.status !== 'completed' || independent?.headSha !== headSha ||
@@ -195,7 +199,7 @@ export async function mergeImplementation({
     throw new Error('Trusted ADLC Pack lacks contract layout v2 helpers');
   }
   if (!modelSeatRules.isContractsRoot(contractsRoot)) throw new Error('Invalid contracts root');
-  // The Pack folds compatibility forms and full case (ſ/s, ẞ/ss, ς/σ), so every case-insensitive spelling matches.
+  // Normalize and case-fold each path component using the Pack rules.
   const fold = modelSeatRules.foldContractPath;
   const root = fold(contractsRoot);
   const isContract = path => {
@@ -220,10 +224,10 @@ export async function mergeImplementation({
   async function authorizeCurrent() {
     const { current, decision } = await currentApproval();
     const { model, evidenceComplete } = gateEvidence(current, decision, subjects[0]);
-    if (['0.1.10', '0.1.11'].includes(current.graph.version) && !aggregatedReviewsPass(current, headSha)) {
+    if (verificationPolicy(current.graph).independentReview && !aggregatedReviewsPass(current, headSha)) {
       throw new Error('Independent security and integrated review must pass for the current head');
     }
-    if (current.graph.version === '0.1.11') {
+    if (verificationPolicy(current.graph).compatibilityProof) {
       const state = current.nodeStates.modernize;
       const plan = state?.attempts.at(-1)?.output?.adlcProductMethods?.modernize_report;
       if (!deterministic || state?.status !== 'completed' || !plan) throw new Error('Current compatibility assessment required');
@@ -256,7 +260,7 @@ export async function mergeImplementation({
     if (JSON.stringify(current) !== JSON.stringify(authorization)) throw new Error('Implementation authorization changed');
     await assertVerificationScope(validator, (await currentApproval()).current, project, contractsRoot, verification, await engine.getAudit());
     await assertImplementationChecks(github, project, repository, headSha);
-    if (['0.1.10', '0.1.11'].includes(run.graph.version)) {
+    if (verificationPolicy(run.graph).independentReview) {
       await github.assertRegressionCheck({ repository, headSha, name: verification.regressionCheck });
     }
   });

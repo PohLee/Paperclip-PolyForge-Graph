@@ -1,4 +1,26 @@
 import { projectWorkflowOutput } from './workflow-contracts.mjs';
+import { runValidationDigest } from './engine.mjs';
+
+export function reconcileWorkflowChild(engine, parent, nodeId, actor) {
+  return engine.reconcileChildWorkflow({ runId: parent.id, nodeId, actor, expectedRunDigest: runValidationDigest(parent) });
+}
+
+// A Host can fail to confirm an adapter binding after Core has committed a run.
+export class WorkflowBindingError extends Error {
+  constructor(run, cause) {
+    super('Graph run ' + run.id + ' was created. Host adapter binding could not be verified. ' +
+      (cause instanceof Error ? cause.message : String(cause)), { cause });
+    this.run = run;
+  }
+}
+
+export async function startRunReceipt(engine, args) {
+  try { return { run: await engine.startRun(args) }; }
+  catch (error) {
+    if (!(error instanceof WorkflowBindingError)) throw error;
+    return { run: error.run, bindingError: error.message };
+  }
+}
 
 /** A trusted embedding facade. Authentication and issue access remain Host responsibilities. */
 export function createWorkflowRuntime({ engine, dispatch } = {}) {
@@ -25,9 +47,11 @@ export function createWorkflowRuntime({ engine, dispatch } = {}) {
         descendant = parent;
       }
     }
+    if (run.workflowRetiredAt) return 'blocked';
     if (run.status === 'completed') return 'completed';
     if (run.status === 'stopped' || run.status === 'failed') return run.status;
     if (run.status === 'rework_required') return 'rework_required';
+    if (engine.isHostRunSupported && !await engine.isHostRunSupported(run)) return 'blocked';
     if (run.status === 'paused') {
       const work = await engine.getWorkItems(run.id);
       return work.some(item => item.kind === 'human') || run.graph.nodes.some(node => node.type === 'end' &&
@@ -53,21 +77,32 @@ export function createWorkflowRuntime({ engine, dispatch } = {}) {
     return 'running';
   }
 
-  async function result(run) {
-    const handle = { runId: run.id, status: await statusOf(run), workflow: {
+  function workflowHandle(run, status) {
+    const handle = { runId: run.id, status, workflow: {
       packId: run.packId, packVersion: run.packVersion, graphId: run.graph.id, graphVersion: run.graph.version,
     } };
     if (run.status === 'completed' && run.graph.workflowContract) {
       handle.output = projectWorkflowOutput(run);
     }
-    return { run, handle };
+    return handle;
+  }
+
+  async function result(run) {
+    return { run, handle: workflowHandle(run, await statusOf(run)) };
   }
 
   return {
     async start(args) {
-      const run = await engine.startRun(args);
-      if (dispatch) await dispatch(run);
-      return result(await engine.getRun(run.id));
+      const { run, bindingError } = await startRunReceipt(engine, args);
+      if (bindingError) return { run, handle: workflowHandle(run, 'blocked'), bindingError };
+      const errors = {};
+      try { if (dispatch) await dispatch(run); }
+      catch (error) { errors.dispatchError = error instanceof Error ? error.message : String(error); }
+      try { return { ...await result(await engine.getRun(run.id)), ...errors }; }
+      catch (error) {
+        errors.readbackError = error instanceof Error ? error.message : String(error);
+        return { run, handle: workflowHandle(run, run.status), ...errors };
+      }
     },
     async inspect(runId) {
       const run = await engine.getRun(runId);
@@ -83,7 +118,7 @@ export function createWorkflowRuntime({ engine, dispatch } = {}) {
         const ns = run.nodeStates[node.id];
         let child = null;
         if (ns?.status === 'pending' && (await engine.getReadyNodes(runId)).some(item => item.id === node.id)) {
-          child = await engine.startChildWorkflow({ runId, nodeId: node.id, actor });
+          child = await engine.startChildWorkflow({ runId, nodeId: node.id, actor, expectedRunDigest: runValidationDigest(run) });
         } else if (ns?.status === 'waiting_child') {
           child = await engine.getRun(ns.childRunId);
         }
@@ -92,7 +127,10 @@ export function createWorkflowRuntime({ engine, dispatch } = {}) {
         if (dispatch && child?.status === 'running' && await engine.isDispatchEligible(child.id)) {
           await dispatch(child);
         }
-        run = await engine.reconcileChildWorkflow({ runId, nodeId: node.id, actor });
+        run = await engine.getRun(runId);
+        if (run.status !== 'running') break;
+        if (!child || run.nodeStates[node.id].childRunId !== child.id) continue;
+        run = await reconcileWorkflowChild(engine, run, node.id, actor);
         if (run.status !== 'running') break;
       }
       return result(run);

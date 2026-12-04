@@ -10,7 +10,7 @@ function effectTable(db) {
 // Exact previous request forms may be recognized on readback after payload updates.
 // The current form is always the one inserted for a new operation.
 // Callers may pass one previous request or an array of previous requests.
-export async function beginEffect(db, companyId, operationId, request, previousRequest) {
+export async function beginEffect(db, companyId, operationId, request, previousRequest, sameStoredRequest) {
   const table = effectTable(db);
   const inserted = await db.execute(`INSERT INTO ${table} (company_id,operation_id,request,outcome)
     VALUES ($1,$2,$3::jsonb,'unknown') ON CONFLICT DO NOTHING`,
@@ -20,12 +20,15 @@ export async function beginEffect(db, companyId, operationId, request, previousR
   const row = rows[0];
   const stored = typeof row?.request === 'string' ? JSON.parse(row.request) : row?.request;
   const previousRequests = previousRequest === undefined ? [] : Array.isArray(previousRequest) ? previousRequest : [previousRequest];
-  const matches = row && (canonical(stored) === canonical(request) ||
-    (inserted.rowCount === 0 && previousRequests.some(candidate => canonical(stored) === canonical(candidate))));
+  const candidates = inserted.rowCount === 0 ? [request, ...previousRequests] : [request];
+  const storedFingerprint = canonical(stored);
+  const matches = row && (candidates.some(candidate => canonical(candidate) === storedFingerprint)
+    || (inserted.rowCount === 0 && sameStoredRequest &&
+      candidates.some(candidate => sameStoredRequest(stored, candidate))));
   if (!matches) {
     throw new Error('External effect operation ID reused with a different request');
   }
-  return { owner: inserted.rowCount === 1, outcome: row.outcome,
+  return { owner: inserted.rowCount === 1, ...(sameStoredRequest && { request: stored }), outcome: row.outcome,
     result: typeof row.result === 'string' ? JSON.parse(row.result) : row.result };
 }
 

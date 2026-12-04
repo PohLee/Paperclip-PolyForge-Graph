@@ -264,3 +264,70 @@ test('example requires the intrinsic composition capability from a compatible Co
   const oldRuntime = { ...CORE_RUNTIME, capabilities: oldCapabilities };
   assert.match(compatibilityIssues(compositionPack, null, { runtime: oldRuntime }).join(' '), /workflow-composition/);
 });
+
+test('pausing a parent suspends child time and replacing a child releases its delivery reservation', async () => {
+  let at = Date.parse('2026-11-01T12:00:00Z');
+  const engine = new GraphEngine({ now: () => new Date(at).toISOString() });
+  await engine.registerPack(pack());
+  const root = await start(engine);
+  const call = () => engine.startChildWorkflow({ runId: root.id, nodeId: 'call', actor: system });
+  let nested = await call();
+  at += 60_000;
+  await engine.pauseRun({ runId: root.id, actor: owner, reason: 'Wait for owner' });
+  at += 31 * 60_000;
+  assert.equal((await engine.getDeliveryStatus(nested.id)).activeMinutes, 1);
+  assert.equal((await engine.getRun(nested.id)).status, 'running');
+  await engine.resumeRun({ runId: root.id, actor: owner, reason: 'Continue' });
+  for (let i = 0; i < 3; i++) {
+    await engine.invalidateEvidence({ runId: root.id, nodeId: 'call', actor: owner, reason: 'Replace child input' });
+    assert.equal((await engine.getRun(nested.id)).status, 'stopped');
+    nested = await call();
+  }
+  const delivery = await engine.getDeliveryStatus(nested.id);
+  assert.equal(delivery.status, 'active');
+  assert.equal(delivery.noProgressRuns, 0);
+});
+
+test('opening a legacy child after a completed ancestor hold credits only active minutes', async () => {
+  let time = Date.parse('2026-11-18T08:00:00Z');
+  const store = new MemoryStore(), engine = new GraphEngine({ store, now: () => new Date(time).toISOString() });
+  await engine.registerPack(pack());
+  const root = await start(engine);
+  const child = await engine.startChildWorkflow({ runId: root.id, nodeId: 'call', actor: system });
+  time += 60_000;
+  await engine.pauseRun({ runId: root.id, actor: owner, reason: 'Review' });
+  time += 31 * 60_000;
+  await engine.resumeRun({ runId: root.id, actor: owner, reason: 'Continue' });
+  const state = await store.read();
+  // A legacy human gate may have been paused again by a contract freeze.
+  const paused = state.audit.find(event => event.kind === 'run.paused' && event.runId === root.id);
+  const resumed = state.audit.find(event => event.kind === 'run.resumed' && event.runId === root.id);
+  Object.assign(paused, { kind: 'decision.waiting_human', nodeId: 'approval' });
+  state.audit.splice(state.audit.indexOf(paused) + 1, 0, { kind: 'run.paused', runId: root.id, reason: 'Contract frozen',
+    at: new Date(Date.parse(paused.at) + 60_000).toISOString() });
+  Object.assign(resumed, { kind: 'node.completed', nodeId: 'approval' });
+  Object.assign(state.runs[child.id].deliveryClock, { activeSince: child.startedAt, activeMs: 0 });
+  delete state.runs[child.id].deliveryClock.ancestorHoldsAccounted;
+  await store.write({ ...state, revision: state.revision + 1 }, state.revision);
+  time += 60_000;
+  const recovered = await engine.getRun(child.id);
+  assert.equal(recovered.status, 'running');
+  assert.equal(await engine.isDispatchEligible(child.id), true);
+  assert.equal(recovered.deliveryClock.activeMs, 60_000);
+  assert.equal(Date.parse(recovered.deliveryClock.activeSince), time - 60_000);
+  await engine.submitNode({ runId: child.id, nodeId: 'work', actor: worker,
+    expectedRunDigest: runValidationDigest(recovered), output: { message: 'ok' } });
+});
+
+test('a start receipt retains its committed ID when dispatch or status readback fails', async t => {
+  const engine = new GraphEngine();
+  await engine.registerPack(pack());
+  const { createWorkflowRuntime } = await import('../../src/core/workflow-runtime.mjs');
+  const runtime = createWorkflowRuntime({ engine, dispatch: async () => { throw new Error('host unavailable'); } });
+  t.mock.method(engine, 'getRun', async () => { throw new Error('read failed'); }, { times: 1 });
+  const receipt = await runtime.start({ packId: 'p', packVersion: '1', graphId: 'parent', actor: owner,
+    input: { workflowInput: { message: 'hello' } } });
+  assert.equal(receipt.dispatchError, 'host unavailable');
+  assert.equal(receipt.readbackError, 'read failed');
+  assert.equal((await engine.getRun(receipt.handle.runId)).id, receipt.run.id);
+});

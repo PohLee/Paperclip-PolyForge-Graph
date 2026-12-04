@@ -1,3 +1,5 @@
+import { isRecoveryHeartbeat, provisionRecovery, recoverCompany, reportMissingRecovery } from './company-recovery.mjs';
+import { verificationPolicy } from '../host/verification-policy.mjs';
 import { githubAppConfigErrors } from './github-app-config.mjs';
 import { projectGitHubAccess } from './project-github.mjs';
 import { createAdlcContractVerify } from './adlc-contract-verify.mjs';
@@ -46,7 +48,7 @@ import {
   PaperclipStore, getDispatch, getGraphConfig, setGraphConfig, compareAndSetGraphConfig, patchGraphRoleBindings,
   getDispatchForRunIssue, hasDispatchForIssue,
   appendDispatchRequest, listDispatchRequests, getEvidenceProviders, setEvidenceProviders,
-  listGraphCompanies, getPackRuntime, recordPackRuntime, listMergeRequests,
+  companiesWithTemporaryWork, getPackRuntime, recordPackRuntime, listMergeRequests, listShadowAgentMetadata,
 } from './store.mjs';
 
 let host;
@@ -95,20 +97,18 @@ async function loadCompanyCapabilities(companyId) {
   const sessions = host.agents?.sessions;
   if (['create', 'sendMessage', 'close', 'list'].every((method) => typeof sessions?.[method] === 'function')) {
     const config = await getGraphConfig(host.db, companyId);
-    const state = await new PaperclipStore(host.db, companyId).read();
-    const ceoId = state?.control?.organization?.ceo?.id;
-    const policy = state?.control?.shadowPolicy;
+    const control = await new PaperclipStore(host.db, companyId).readControlMetadata();
+    const ceoId = control?.organization?.ceo?.id;
+    const policy = control?.shadowPolicy;
     if (policy?.enabled && ceoId && config.roleBindings?.ceo === ceoId) {
       const boundIds = [...new Set(Object.values(config.roleBindings ?? {}))]
         .filter((id) => typeof id === 'string' && id !== ceoId);
-      for (const id of boundIds) {
-        try {
-          const agent = await host.agents.get(id, companyId);
-          if (agent?.companyId === companyId && shadowAgentEligible(agent, policy)) {
-            capabilities['shadow-review-execution'] = '1.0.0';
-            break;
-          }
-        } catch { /* An unavailable native scope cannot advertise execution. */ }
+      // This load is shared by company requests and instance jobs. Read only
+      // the eligibility fields here. Native Shadow operations check the live
+      // agent and use the caller's company-scoped Host invocation.
+      const agents = await listShadowAgentMetadata(host.db, companyId, boundIds);
+      if (agents.some(agent => shadowAgentEligible(agent, policy))) {
+        capabilities['shadow-review-execution'] = '1.0.0';
       }
     }
   }
@@ -159,7 +159,7 @@ async function engineFor(companyId) {
 }
 
 async function dispatchOwnerOnce(companyId, engine, runId, config) {
-  return ownerDispatches.run(companyId, runId, () => dispatch.dispatchReady(companyId, engine, runId, config));
+  return ownerDispatches.run(companyId, runId, () => dispatch.dispatchAfterCommit(companyId, engine, runId, config));
 }
 
 async function humanMembership(companyId, userId) {
@@ -209,11 +209,12 @@ async function assertRunIssue(engine, companyId, issueId, runId, actor, nodeId, 
   const run = await engine.getRun(runId);
   if (!run) throw new Error('Graph run not found');
   if (actor.kind === 'agent') {
-    await dispatch.assertAgentCallback({ companyId, issueId, run, actor, nodeId, operation, idempotencyKey });
+    const expectedDispatch = await dispatch.assertAgentCallback({ companyId, issueId, run, actor, nodeId, operation, idempotencyKey });
+    return { run, expectedDispatch };
   } else if (run.input.paperclipIssueId !== issueId) {
     throw new AuthorizationError('Human Graph action must use its root Paperclip issue');
   }
-  return run;
+  return { run };
 }
 
 
@@ -331,7 +332,7 @@ async function command({ companyId, issueId, body, hostActor }) {
         { kind: 'managed_skills', ids: skills.map((item) => item.skillId) },
         { kind: 'pack', id: pack.id, version: pack.version, roleBindings }],
       idempotencyKey: string(payload.idempotencyKey) && `${payload.idempotencyKey}:result` });
-    return { agents, skills, roleBindings };
+    return { agents, skills, roleBindings, recoveryAgent: await provisionRecovery(host, companyId) };
   }
   if (operation === 'reload-pack') {
     if (!isAdministrator) throw new AuthorizationError('Only a company owner or admin may reload the Pack');
@@ -449,7 +450,7 @@ async function command({ companyId, issueId, body, hostActor }) {
       ? { workflowInput: payload.workflowInput } : object(payload.input);
     const parent = input.parentRunId ? await engine.getRun(input.parentRunId) : null;
     const deliveryId = parent?.input?.deliveryId ?? parent?.input?.paperclipIssueId ?? issueId;
-    const usesAutomationCeiling = (pack.id === 'adlc' && graphId === 'verification' && ['0.1.9', '0.1.10', '0.1.11'].includes(graph?.version))
+    const usesAutomationCeiling = (pack.id === 'adlc' && graphId === 'verification' && verificationPolicy(graph).automationCeiling)
       || (pack.id === 'creative-team' && graphId === 'g3-visual-contract' &&
         graph?.nodes.some(node => node.id === 'g3' && node.decisionType === 'g3-visual-auto-approval'));
     if (usesAutomationCeiling && projectId) {
@@ -459,23 +460,26 @@ async function command({ companyId, issueId, body, hostActor }) {
     }
     let actions = [];
     const runtime = createWorkflowRuntime({ engine, dispatch: async (run) => {
-      actions = await dispatch.dispatchReady(companyId, engine, run.id, config);
+      actions = await dispatch.dispatchAfterCommit(companyId, engine, run.id, config);
     } });
-    const { run, handle } = await runtime.start({
+    const { run, handle, ...errors } = await runtime.start({
       packId: pack.id, packVersion: pack.version, graphId, graphVersion, mode,
       input: { ...input, deliveryId, paperclipIssueId: issueId, paperclipCompanyId: companyId,
         projectId },
       actor: packActor, deliveryLimits: config.deliveryLimits, idempotencyKey: string(payload.idempotencyKey),
     });
-    return workflowTool ? { handle, dispatch: actions } : { run, dispatch: actions };
+    return { ...(workflowTool ? { handle } : { run }), dispatch: actions, ...errors };
   }
   const runId = string(payload.runId);
   if (!runId) throw new Error('runId is required');
   const nodeId = string(payload.nodeId);
-  let dispatchRun;
+  let dispatchRun, expectedDispatch;
   if (operation !== 'dispatch') {
-    const run = await assertRunIssue(engine, companyId, issueId, runId, actor, nodeId,
-      operation, string(payload.idempotencyKey));
+    const callbackOperation = operation === 'decide' && payload.outcome === 'human' ? 'escalate' : operation;
+    const checked = await assertRunIssue(engine, companyId, issueId, runId, actor, nodeId,
+      callbackOperation, string(payload.idempotencyKey));
+    const { run } = checked;
+    expectedDispatch = checked.expectedDispatch;
     if (actor.kind === 'human' && run.input?.projectId) {
       ({ actor } = await trustedActor(companyId, hostActor, config, run));
     }
@@ -494,7 +498,7 @@ async function command({ companyId, issueId, body, hostActor }) {
       throw new AuthorizationError('This gate requires the Paperclip approval manifest confirmation');
     }
   }
-  const common = { runId, nodeId, actor, idempotencyKey: string(payload.idempotencyKey) };
+  const common = { runId, nodeId, actor, expectedDispatch, idempotencyKey: string(payload.idempotencyKey) };
   let result;
   if (operation === 'submit') result = await engine.submitNode({
     ...common, output: object(payload.output), artifacts: list(payload.artifacts), evidence: list(payload.evidence),
@@ -582,7 +586,7 @@ async function command({ companyId, issueId, body, hostActor }) {
   else if (operation === 'product-decision') result = await engine.recordProductDecision({
     feature: payload.feature, actor, status: payload.status,
     outcome: payload.outcome, reason: payload.reason, evidence: list(payload.evidence),
-    supersedes: payload.supersedes, runId, nodeId, changeScope: list(payload.changeScope),
+    supersedes: payload.supersedes, runId, nodeId, expectedDispatch, changeScope: list(payload.changeScope),
     proposalId: payload.proposalId,
     idempotencyKey: common.idempotencyKey,
   });
@@ -605,15 +609,18 @@ async function command({ companyId, issueId, body, hostActor }) {
   }
   const dispatchId = operation === 'submit' ? result?.standardRoute?.targetRunId ?? runId : runId;
   const actions = operation === 'dispatch' ? await dispatchOwnerOnce(companyId, engine, runId, config)
-    : await dispatch.dispatchReady(companyId, engine, dispatchId, config);
-  const updatedRun = await engine.getRun(runId);
-  const agentDispatch = actor.kind === 'agent' ? await getDispatchForRunIssue(host.db, companyId, issueId, runId) : null;
-  const scopedRun = agentDispatch && isIndependentReview(updatedRun, nodeId, agentDispatch.phase)
-    ? projectReviewRun(updatedRun, nodeId, agentDispatch.phase, {
-      includeSupervisorRequirements: agentDispatch.attempt === updatedRun.nodeStates[nodeId]?.attempts?.length,
-    }) : updatedRun;
-  return { result, run: scopedRun, dispatch: actions,
-    productDecisions, productDecisionError };
+    : await dispatch.dispatchAfterCommit(companyId, engine, dispatchId, config);
+  const response = { result, run: null, dispatch: actions, productDecisions, productDecisionError };
+  try {
+    const updatedRun = await engine.getRun(runId);
+    const agentDispatch = actor.kind === 'agent' ? await getDispatchForRunIssue(host.db, companyId, issueId, runId) : null;
+    if (actor.kind === 'agent' && !agentDispatch) return response;
+    response.run = agentDispatch && isIndependentReview(updatedRun, nodeId, agentDispatch.phase)
+      ? projectReviewRun(updatedRun, nodeId, agentDispatch.phase, {
+        includeSupervisorRequirements: agentDispatch.attempt === updatedRun.nodeStates[nodeId]?.attempts?.length,
+      }) : updatedRun;
+  } catch (error) { response.readbackError = errorMessage(error); }
+  return response;
 }
 
 async function dashboard(companyId, issueId = null, runId = null, hostActor = null) {
@@ -645,7 +652,7 @@ async function dashboard(companyId, issueId = null, runId = null, hostActor = nu
   if (hostActor?.actorType === 'user') {
     try {
       if (run && !runHostError) nativeDecisions = await syncGraphDecision({ host, companyId, run, engine, control, config,
-        trustedActor, dispatchReady: (...args) => dispatch.dispatchReady(...args) });
+        trustedActor, dispatchReady: (...args) => dispatch.dispatchAfterCommit(...args) });
       const productIssueId = issueId ?? run?.input?.paperclipIssueId;
       if (productIssueId) nativeDecisions.push(...await syncProductDecisionCards({ host, companyId, engine, control,
         config, trustedActor, issueId: productIssueId }));
@@ -789,7 +796,7 @@ const plugin = definePlugin({
       getConfig: getGraphConfig, setConfig: async (...args) => { try { return await setGraphConfig(...args); } finally { invalidateCapabilities(args[1]); } },
       compareAndSetConfig: async (...args) => { try { return await compareAndSetGraphConfig(...args); } finally { invalidateCapabilities(args[1]); } },
       patchRoleBindings: async (...args) => { try { return await patchGraphRoleBindings(...args); } finally { invalidateCapabilities(args[1]); } }, trustedActor, invalidateCapabilities,
-      dispatchReady: (...args) => dispatch.dispatchReady(...args),
+      dispatchReady: (...args) => dispatch.dispatchAfterCommit(...args),
       capabilitiesFor: async (companyId) => (await companyCapabilities(companyId)).capabilities,
       getEvidenceProviders, setEvidenceProviders: async (...args) => { try { return await setEvidenceProviders(...args); } finally { invalidateCapabilities(args[1]); } }, shadowRuntime, temporaryAgentRuntime,
       packRegistry, githubPacks: createGithubPacks({ db: ctx.db, registry: packRegistry }) });
@@ -846,7 +853,26 @@ const plugin = definePlugin({
     for (const type of ['agent.run.finished', 'agent.run.failed', 'agent.run.cancelled']) {
       ctx.events.on(type, async event => {
         if (!event.companyId) return;
-        await temporaryAgentRuntime.reconcile({ companyId: event.companyId });
+        const companyId = event.companyId;
+        if (await isRecoveryHeartbeat(host, event)) {
+          const { engine, control } = await engineFor(companyId);
+          const config = await getGraphConfig(host.db, companyId);
+          const dispatchReady = (...args) => dispatch.dispatchAfterCommit(...args);
+          await recoverCompany({ db: host.db, companyId,
+            async dispatchRun(id) {
+              const run = await engine.getRun(id);
+              if (run?.status === 'paused') {
+                await syncGraphDecision({ host, companyId, run, engine, control, config, trustedActor, dispatchReady });
+              } else if (run?.status === 'running') await dispatchReady(companyId, engine, run.id, config);
+            },
+            reconcileProducts: () => syncProductDecisionCards({ host, companyId, engine, control, config, trustedActor }),
+            reconcileShadows: () => shadowRuntime.reconcile({ companyId }),
+            warn: (kind, error, runId) => host.logger.warn('Company Graph recovery deferred',
+              { companyId, runId, kind, error: errorMessage(error) }),
+          });
+          return;
+        }
+        await temporaryAgentRuntime.reconcile({ companyId });
         const { engine, store } = await engineFor(event.companyId);
         const state = await store.read();
         if (!state?.decisions?.some(item => item.type === 'model-seat-dispatch')) return;
@@ -854,6 +880,7 @@ const plugin = definePlugin({
           getDispatch: (...args) => getDispatch(host.db, ...args), config: await getGraphConfig(host.db, event.companyId) });
       });
     }
+    ctx.jobs.register('graph-recovery-health', () => reportMissingRecovery(ctx.db, (message, fields) => ctx.logger.warn(message, fields)));
     ctx.jobs.register('channel-delivery', async () => { await channelBridge.deliverPending(); });
     ctx.jobs.register('outcome-reminders', async () => { await channelBridge.outcomeReminders(); });
     ctx.jobs.register('strategy-review', async () => { await channelBridge.strategyReview(); });
@@ -861,62 +888,21 @@ const plugin = definePlugin({
       resolveAdapter: packHostAdapters.resolve, runtimeBindingError: packHostAdapters.runtimeBindingError }));
     const contractVerify = createAdlcContractVerify({ host: ctx, engineFor,
       resolveAdapter: packHostAdapters.resolve, runtimeBindingError: packHostAdapters.runtimeBindingError });
-    ctx.jobs.register('adlc-implementation-merge', () => executeImplementationRequests({ host: ctx, engineFor,
-      resolveAdapter: packHostAdapters.resolve, runtimeBindingError: packHostAdapters.runtimeBindingError }));
+    let implementationTick;
+    ctx.jobs.register('adlc-implementation-merge', () => {
+      implementationTick ??= executeImplementationRequests({ host: ctx, engineFor,
+        resolveAdapter: packHostAdapters.resolve, runtimeBindingError: packHostAdapters.runtimeBindingError })
+        .finally(() => { implementationTick = null; });
+      return implementationTick;
+    });
     ctx.jobs.register('adlc-contract-verify', contractVerify.tick);
-    ctx.jobs.register('product-decision-reconcile', async () => {
-      for (const companyId of await listGraphCompanies(ctx.db)) {
-        try {
-          const { engine, control, store } = await engineFor(companyId);
-          const config = await getGraphConfig(ctx.db, companyId);
-          await syncProductDecisionCards({ host, companyId, engine, control, config, trustedActor });
-          const state = await store.read();
-          for (const run of Object.values(state?.runs ?? {})) {
-            try {
-              if (run.status === 'paused' && run.pendingHuman?.kind === 'decision') {
-                const node = run.graph.nodes.find(item => item.id === run.pendingHuman.nodeId);
-                const confirmation = await confirmGate({ companyId, engine, run, node, config });
-                if (!confirmation?.consumed) continue;
-              } else if (run.status !== 'running') continue;
-              await dispatch.dispatchReady(companyId, engine, run.id, config);
-            }
-            catch (error) {
-              ctx.logger.warn('Product Decision Graph dispatch requires attention',
-                { companyId, runId: run.id, error: errorMessage(error) });
-            }
-          }
-        } catch (error) {
-          ctx.logger.warn('Product Decision reconciliation requires attention',
-            { companyId, error: errorMessage(error) });
-        }
-      }
-    });
-    ctx.jobs.register('shadow-reconcile', async () => {
-      for (const companyId of await listGraphCompanies(ctx.db)) {
-        try {
-          await shadowRuntime.reconcile({ companyId });
-          const { engine, store } = await engineFor(companyId);
-          const state = await store.read();
-          const config = await getGraphConfig(ctx.db, companyId);
-          for (const run of Object.values(state?.runs ?? {})) {
-            if (run.status === 'running' && run.graph?.nodes?.some(node => node.shadow)) {
-              await dispatch.dispatchReady(companyId, engine, run.id, config);
-            }
-          }
-        } catch (error) {
-          ctx.logger.warn('Company Shadow recovery requires attention', { companyId, error: errorMessage(error) });
-        }
-      }
-    });
     ctx.jobs.register('temporary-agent-reconcile', async () => {
-      for (const companyId of await listGraphCompanies(ctx.db)) {
+      for (const companyId of await companiesWithTemporaryWork(ctx.db)) {
         try { await temporaryAgentRuntime.reconcile({ companyId, allowNativeEffects: false }); }
         catch (error) { ctx.logger.warn('Temporary execution recovery requires attention',
           { companyId, error: errorMessage(error) }); }
       }
     });
-    // Recovery is explicit through an authorized Graph command. Setup timers
-    // inherit an expired invocation scope and can strand a wake claim.
   },
   async onWebhook(input) {
     await channelBridge.handleWebhook(input);

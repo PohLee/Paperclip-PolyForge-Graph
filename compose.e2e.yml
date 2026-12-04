@@ -44,7 +44,7 @@ services:
     volumes:
       - polyforge_data:/paperclip
       - ./:/opt/polyforge/plugin:ro
-      - ../Paperclip-PolyForge-Graph-Packs:/opt/polyforge/packs:ro
+      - ../PolyForge-Graph-Packs:/opt/polyforge/packs:ro
     pids_limit: 2048
     stop_grace_period: 90s
 

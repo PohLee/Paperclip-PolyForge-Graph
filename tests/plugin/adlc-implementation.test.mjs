@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { dispatchExecutionFinished } from '../../src/plugin/store.mjs';
 import { implementationServices } from '../../src/plugin/adlc-implementation.mjs';
+import { createPostgresShadowDatabase, postgresShadowAvailable } from '../helpers/postgres-shadow.mjs';
+import { validatePluginRuntimeQuery, graphCoreReadTables } from '../helpers/paperclip-sql-validator.mjs';
 import { githubInspectionPermissions } from '../../src/plugin/github-installation-token.mjs';
 
 const base = 'a'.repeat(40), red = 'b'.repeat(40), head = 'c'.repeat(40);
@@ -13,6 +16,45 @@ const project = { repository: pr.repository, githubRepositoryId: 42, evidenceApp
   defectCheck: 'defect', correctionReplayCheck: 'replay' };
 const app = { appId: 11, installationId: 12,
   privateKeyRef: { type: 'secret_ref', secretId: '12345678-1234-1234-1234-123456789abc' } };
+
+test('PostgreSQL binds council model and developer evidence to their dispatched agents and issues',
+  { skip: !postgresShadowAvailable }, async t => {
+    const { sql, namespace, companyId } = await createPostgresShadowDatabase(t, { full: true });
+    const [lead, dev, execution, childExecution, parentIssue, childIssue, project] = Array.from({ length: 7 }, () => randomUUID());
+    await sql.unsafe(`ALTER TABLE ${namespace}.issues ADD parent_id uuid, ADD company_id uuid, ADD assignee_agent_id uuid,
+      ADD project_id uuid, ADD status text, ADD title text`);
+    await sql.unsafe(`CREATE TABLE ${namespace}.heartbeat_runs (id uuid PRIMARY KEY, agent_id uuid, company_id uuid,
+      issue_id uuid, status text, finished_at timestamptz, context_snapshot jsonb, runner_profile_json jsonb)`);
+    await sql.unsafe(`INSERT INTO ${namespace}.agents VALUES ($1), ($2)`, [lead, dev]);
+    await sql.unsafe(`INSERT INTO ${namespace}.issues(id, parent_id, company_id, assignee_agent_id, project_id, status, title)
+      VALUES ($1,null,$3,$4,$6,'in_progress','Build'),($2,$1,$3,$5,$6,'done','[T1] Add report')`,
+      [parentIssue, childIssue, companyId, lead, dev, project]);
+    await sql.unsafe(`INSERT INTO ${namespace}.heartbeat_runs (id,agent_id,company_id,issue_id,status,runner_profile_json)
+      VALUES ($1,$2,$3,$4,'running','{"nativeExecutionInput":{"provider":{"model":"configured"}}}'),
+      ($5,$6,$3,$7,'succeeded',null)`, [execution, lead, companyId, parentIssue, childExecution, dev, childIssue]);
+    await sql.unsafe(`INSERT INTO ${namespace}.graph_dispatch(company_id,graph_run_id,node_id,attempt,phase,issue_id,agent_id,agent_run_id,state)
+      VALUES ($1,'run','build',1,'work',$2,$3,$4,'woken')`, [companyId, parentIssue, lead, execution]);
+    const db = { namespace, query(statement, parameters) {
+      validatePluginRuntimeQuery(statement, namespace, graphCoreReadTables);
+      return sql.unsafe(statement.replaceAll('public.heartbeat_runs', namespace + '.heartbeat_runs')
+        .replaceAll('public.issues', namespace + '.issues'), parameters);
+    } };
+    assert.equal(await dispatchExecutionFinished(db, companyId, lead, execution), false);
+    await sql.unsafe(`UPDATE ${namespace}.heartbeat_runs SET finished_at=now() WHERE id=$1`, [childExecution]);
+    assert.equal(await dispatchExecutionFinished(db, companyId, dev, childExecution), true);
+    assert.equal(await dispatchExecutionFinished(db, companyId, lead, childExecution), false);
+    assert.equal(await dispatchExecutionFinished(db, randomUUID(), dev, childExecution), false);
+    const scoped = { ...run, input: { projectId: project }, nodeStates: { build: { status: 'pending', attempts: [] } } };
+    const seat = { type: 'model-seat-dispatch', nodeId: 'build', actor: { kind: 'system' }, evidence: [{ attempt: 1,
+      selection: { agentId: lead, name: 'build', requested: { model: 'configured' }, vendor: 'vendor' } }] };
+    const services = implementationServices({ db }, { companyId, run: scoped }, async () => ({ engine: { listDecisions: () => [seat] } }));
+    assert.deepEqual(await services.getCouncilExecution({ nodeId: 'build', actor: { id: lead, executionId: execution } }),
+      { model: 'configured', vendor: 'vendor' });
+    assert.deepEqual(await services.getExecutionModelProfile(execution), { id: 'configured', model: 'configured' });
+    await services.confirmDeveloperExecutions({ nodeId: 'build', actor: { id: lead },
+      assignments: [{ id: 'T1', assignee: dev, executionId: childExecution }] });
+    assert.equal(await services.getExecutionModelProfile(childExecution), null);
+  });
 
 test('product council authenticates the dispatched execution and the two current document bodies', async () => {
   const nodeId = 'product-council-value';

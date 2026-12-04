@@ -103,7 +103,7 @@ A third review found six issues. They were fixed in two sequential work packages
 
 In Docker every PostgreSQL test passes, including the ledger tests for `inserted`, `cancelUnsentEffects` and `settleAbsentEffect`. The one failure is `tests/core/packs-packaging.test.mjs`, which cannot load esbuild inside the container; it passes locally and is unrelated to this change. The skip is the Docker-in-Docker MVP test.
 
-How the Docker run works: the database port is not published, so the repository (and the sibling `Paperclip-PolyForge-Graph-Packs` checkout) is copied into `/tmp` of `polyforge-graph-e2e-paperclip-1` and run there, with `POLYFORGE_TEST_POSTGRES_MODULE` pointing at the container's `postgres` package and the container's `DATABASE_URL`.
+How the Docker run works: the database port is not published, so the repository (and the sibling `PolyForge-Graph-Packs` checkout) is copied into `/tmp` of `polyforge-graph-e2e-paperclip-1` and run there, with `POLYFORGE_TEST_POSTGRES_MODULE` pointing at the container's `postgres` package and the container's `DATABASE_URL`.
 
 ### WP8 — Containing issues created during a conflict (round-3 findings 1, 5)
 
