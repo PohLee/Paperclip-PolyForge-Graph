@@ -1,7 +1,7 @@
 ﻿import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { pack } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
-import * as seatRules from '../../../PolyForge-Graph-Packs/packs/adlc/product-method-contracts.mjs';
+import { pack } from '../../../PolyForge-Stacks/shared/adlc/index.mjs';
+import * as seatRules from '../../../PolyForge-Stacks/shared/adlc/product-method-contracts.mjs';
 import { planModelSeats, seatUnavailable } from '../../src/plugin/model-seats.mjs';
 import { createSeatDispatch } from '../../src/plugin/seat-dispatch.mjs';
 import { reconcileSeatRuntime } from '../../src/plugin/seat-runtime.mjs';
@@ -200,4 +200,37 @@ test('the product council plans all three declared vendors together even with a 
   assert.deepEqual(vendors, ['anthropic', 'openai', 'google']);
   project.modelVendors['default-open'] = 'openai';
   assert.equal((await resolve({ ...args, node: members[0] })).status, 'waiting_seats');
+  project.modelIdentities = {
+    'default-codex': { family: 'astra', version: '6' },
+    'default-open': { family: 'astra', version: '6.2' },
+  };
+  const fallback = (await resolve({ ...args, node: members[0] })).selection;
+  assert.equal(fallback.diversity, 'family-or-version');
+  assert.equal(fallback.vendorCount, 2);
+  project.modelIdentities['default-open'].version = '6';
+  assert.equal((await resolve({ ...args, node: members[0] })).status, 'waiting_seats');
+});
+
+test('review planning searches all eligible assignments before relaxing vendor diversity', () => {
+  const agents = ['a','b','c','d','e'].map(id => ({ id, adapterType: 'opencode_local', adapterConfig: { model: id } }));
+  const seats = [['a'],['b','d'],['c','e']].map(ids => ({
+    name: ids[0], boundAgentId: ids[0], roleAgentIds: ids,
+    declaration: { name: ids[0], minSeats: 3, distinctVendor: true, onUnavailable: 'block' },
+    layers: { projectProfile: { harness: 'opencode_local' } },
+  }));
+  const project = { modelVendors: { a: 'one', b: 'one', c: 'one', d: 'two', e: 'three' }, modelIdentities: {
+    a: { family: 'Astra', version: '6.2' }, b: { family: 'Astra', version: '6' }, c: { family: 'Sol', version: '6.2' },
+  } };
+  const plan = () => planModelSeats({ seats, agents, project, rules: seatRules });
+  assert.deepEqual(plan().map(s => s.agentId), ['a','d','e']);
+  for (const seat of seats) seat.layers = {};
+  assert.deepEqual(plan().map(s => s.agentId), ['a','d','e']);
+  agents[4].status = 'paused';
+  assert.deepEqual(plan().map(s => s.agentId), ['a','d','c']);
+  agents[3].status = 'paused';
+  assert.ok(plan().every(s => s.diversity === 'family-or-version'));
+  project.modelIdentities.b = { family: 'astra', version: '6.2' };
+  assert.equal(plan(), null);
+  delete project.modelIdentities.b;
+  assert.equal(plan(), null);
 });

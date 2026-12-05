@@ -3,13 +3,13 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const modules = new Map([
-  ['../../../PolyForge-Graph-Packs/packs/adlc/merge-producers.mjs', 'packs/adlc/merge-producers.mjs'],
-  ['../../../PolyForge-Graph-Packs/packs/adlc/product-method-contracts.mjs', 'packs/adlc/product-method-contracts.mjs'],
-  ['../../../PolyForge-Graph-Packs/packs/adlc/runtime/technical-workflow.mjs', 'packs/adlc/runtime/technical-workflow.mjs'],
-  ['../../../PolyForge-Graph-Packs/packs/adlc/index.mjs', 'packs/adlc/index.mjs'],
-  ['../../../PolyForge-Graph-Packs/packs/adlc-creative-team/index.mjs', 'packs/adlc-creative-team/index.mjs'],
-  ['../../../PolyForge-Graph-Packs/packs/adlc/runtime/host-api.mjs', 'packs/adlc/runtime/host-api.mjs'],
-  ['../../../PolyForge-Graph-Packs/packs/adlc-creative-team/runtime/host-api.mjs', 'packs/adlc-creative-team/runtime/host-api.mjs'],
+  ['../../../PolyForge-Stacks/shared/adlc/merge-producers.mjs', 'shared/adlc/merge-producers.mjs'],
+  ['../../../PolyForge-Stacks/shared/adlc/product-method-contracts.mjs', 'shared/adlc/product-method-contracts.mjs'],
+  ['../../../PolyForge-Stacks/shared/adlc/runtime/technical-workflow.mjs', 'shared/adlc/runtime/technical-workflow.mjs'],
+  ['../../../PolyForge-Stacks/shared/adlc/index.mjs', 'shared/adlc/index.mjs'],
+  ['../../../PolyForge-Stacks/shared/adlc-creative-team/index.mjs', 'shared/adlc-creative-team/index.mjs'],
+  ['../../../PolyForge-Stacks/shared/adlc/runtime/host-api.mjs', 'shared/adlc/runtime/host-api.mjs'],
+  ['../../../PolyForge-Stacks/shared/adlc-creative-team/runtime/host-api.mjs', 'shared/adlc-creative-team/runtime/host-api.mjs'],
 ]);
 
 export function compiledTrustedPackImportPlugin(modulePath) {
@@ -23,14 +23,14 @@ export function compiledTrustedPackImportPlugin(modulePath) {
 export function trustedPackImportPlugin(packsDir, importer = fileURLToPath(new URL('../src/plugin/trusted-pack-adapters.mjs', import.meta.url))) {
   const root = realpathSync(packsDir), trustedImporter = realpathSync(importer);
   return { name: 'trusted-pack-source', setup(build) {
-    build.onResolve({ filter: /^\.\.\/\.\.\/\.\.\/PolyForge-Graph-Packs\/packs\// }, args => {
+    build.onResolve({ filter: /^\.\.\/\.\.\/\.\.\/PolyForge-Stacks\/shared\// }, args => {
       if (resolve(args.importer) !== trustedImporter || !modules.has(args.path)) {
         throw new Error('Unrecognized trusted Pack import: ' + args.path);
       }
       return { path: resolve(root, modules.get(args.path)) };
     });
     build.onResolve({ filter: /^\.\.\/index\.mjs$/ }, args => {
-      if (resolve(args.importer) !== resolve(root, 'packs/adlc/runtime/host-api.mjs')) return;
+      if (resolve(args.importer) !== resolve(root, 'shared/adlc/runtime/host-api.mjs')) return;
       return { path: 'adlc', namespace: 'embedded-adlc-pack' };
     });
     build.onLoad({ filter: /^adlc$/, namespace: 'embedded-adlc-pack' }, () => ({

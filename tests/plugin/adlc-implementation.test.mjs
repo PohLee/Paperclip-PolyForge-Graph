@@ -85,6 +85,9 @@ test('product council authenticates the dispatched execution and the two current
   assert.deepEqual(await services.getCouncilExecution({ nodeId, actor }), { model, vendor: 'vendor' });
   scoped.nodeStates[nodeId] = { status: 'completed', attempts: [{ actor }] };
   assert.deepEqual(await services.getCouncilExecution({ nodeId, actor }), { model, vendor: 'vendor' });
+  const identity = { family: 'astra', version: '6.2' };
+  Object.assign(dispatch.evidence[0].selection, { identity, diversity: 'family-or-version' });
+  assert.deepEqual(await services.getCouncilExecution({ nodeId, actor }), { model, vendor: 'vendor', identity, diversity: 'family-or-version' });
   model = 'different-runtime-model';
   assert.equal(await services.getCouncilExecution({ nodeId, actor }), null);
   const documents = ['prd', 'acceptance.feature'].map(key => ({ key, revisionId: key + '-revision',

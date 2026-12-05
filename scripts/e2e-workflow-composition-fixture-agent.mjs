@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { readFile, appendFile } from 'node:fs/promises';
 import { fixtureGuardrails } from './e2e-guardrails.mjs';
 
 const base = (env = process.env) => (env.PAPERCLIP_API_BASE || env.PAPERCLIP_API_URL || 'http://127.0.0.1:3100').replace(/\/$/, '');
@@ -54,7 +54,19 @@ export function creativePayload(node, run, envelopes, decisions = [], reviewerEx
   };
   for (const kind of node.produces ?? []) {
     const identity = { id: envelope(kind).id, version: envelope(kind).version };
-    if (kind === 'brand_evidence_ledger') generated[kind] = { ...identity,
+    const subjectRefs = run.input.reviewSubjectRefs;
+    const authors = ['synthetic-subject-author'];
+    if (kind === 'review_subject') generated[kind] = { ...identity, subjectRefs, subjectAuthorExecutionIds: authors, scope: 'Synthetic fixed candidate only' };
+    else if (kind === 'visual_review_findings' || kind === 'behavior_review_findings') generated[kind] = { ...identity, subjectRefs,
+      reviewerExecutionId, subjectAuthorExecutionIds: authors, findings: kind === 'visual_review_findings' && run.input.fixtureScenario === 'omitted-finding'
+        ? [{ id: 'fixture-p1', severity: 'P1', status: 'open', summary: 'Synthetic keyboard path is blocked' }] : [] };
+    else if (kind === 'design_review') {
+      const source = id => run.nodeStates[id].output.creativeArtifacts[id === 'visual-review' ? 'visual_review_findings' : 'behavior_review_findings'];
+      generated[kind] = { ...identity, subjectRefs, reviewerExecutionId, subjectAuthorExecutionIds: authors, scope: 'Synthetic fixed candidate only',
+        disposition: run.input.fixtureScenario === 'omitted-finding' ? 'revision-required' : run.input.fixtureScenario === 'incomplete' ? 'incomplete' : 'verified',
+        findings: [...source('visual-review').findings, ...source('behavior-review').findings] };
+    }
+    else if (kind === 'brand_evidence_ledger') generated[kind] = { ...identity,
       sources: [{ id: 'caller-input', version: 'v1' }], claims: [],
       unknowns: ['Independent audience and category research is unavailable in this synthetic fixture.'] };
     else if (kind === 'brand_strategy') generated[kind] = { ...identity,
@@ -90,6 +102,13 @@ export function creativePayload(node, run, envelopes, decisions = [], reviewerEx
         reviewRef: artifactRef('review-brand-foundation', 'brand_foundation_review'),
         acceptanceDecisionRef: { id: decision.id, version: decision.at } };
     } else throw new Error(`No Creative fixture payload is defined for ${kind}`);
+    if (run.input.fixtureScenario === 'coverage' && ['visual_review_findings', 'behavior_review_findings', 'design_review'].includes(kind)) {
+      const row = check => ({ check, required: true, relevant: true, status: 'pass', evidenceRefs: [run.input.fixtureEvidenceRef] });
+      generated[kind].coverage = kind === 'design_review' ? [
+        ...run.nodeStates['visual-review'].output.creativeArtifacts.visual_review_findings.coverage,
+        ...run.nodeStates['behavior-review'].output.creativeArtifacts.behavior_review_findings.coverage,
+      ] : [row(kind === 'visual_review_findings' ? 'synthetic visual scope' : 'synthetic behavior scope')];
+    }
   }
   return generated;
 }
@@ -168,6 +187,30 @@ export async function runWorkflowCompositionFixture(env = process.env) {
     const submission = command('submit', { output, payloads, artifacts, decisionIds,
       evidence: [{ kind: 'fixture_result', subjectRefs: artifacts.map(item => ({ artifactId: item.id, version: item.version })) },
         ...(run.packId === 'adlc' ? fixtureGuardrails(node, artifacts, runId) : [])] });
+    if (run.graph.id === 'design-assurance' && nodeId === 'disposition') {
+      const report = payloads.design_review;
+      const probes = [{ name: 'stale-subject', report: { ...report, subjectRefs: report.subjectRefs.map(ref => ({ ...ref, version: 'stale-v0' })) },
+        expected: /exact pinned subjects/i }];
+      if (run.input.fixtureScenario === 'omitted-finding') probes.push({ name: 'omitted-finding',
+        report: { ...report, disposition: 'verified', findings: [] }, expected: /preserve every finding/i });
+      if (run.input.fixtureScenario === 'coverage') {
+        probes.push({ name: 'omitted-coverage', report: { ...report, coverage: report.coverage.slice(0, 1) }, expected: /coverage must preserve source checks/i });
+        const { coverage: _removed, ...withoutCoverage } = report;
+        probes.push({ name: 'absent-coverage', report: withoutCoverage, expected: /coverage must preserve source checks/i });
+        probes.push({ name: 'changed-kind', report: { ...report, subjectRefs: report.subjectRefs.map(ref => ({ ...ref, kind: 'screenshot' })) }, expected: /exact pinned subjects/i });
+        probes.push({ name: 'missing-kind', report: { ...report, subjectRefs: report.subjectRefs.map(({ kind: _kind, ...ref }) => ref) }, expected: /exact pinned subjects/i });
+      }
+      for (const probe of probes) {
+        const before = await call('GET', `${path}?runId=${runId}`);
+        const rejected = await call('POST', path, { ...submission, payloads: { design_review: probe.report },
+          idempotencyKey: `${key}:probe:${probe.name}` }, { allowError: true });
+        const after = await call('GET', `${path}?runId=${runId}`);
+        const message = JSON.stringify(rejected.data);
+        assert.ok(rejected.status >= 400 && probe.expected.test(message), `${probe.name} was not rejected for the expected reason: ${rejected.status} ${message}`);
+        assert.deepEqual(after.data.run.nodeStates[nodeId], before.data.run.nodeStates[nodeId], `${probe.name} changed the disposition node`);
+        await appendFile('/paperclip/assurance-probes.jsonl', `${JSON.stringify({ scenario: run.input.fixtureScenario, probe: probe.name, status: rejected.status, unchanged: true, reason: message })}\n`);
+      }
+    }
     const wrong = JSON.parse(await readFile(env.POLYFORGE_COMPOSITION_WRONG_AGENT_FILE, 'utf8'));
     assert.notEqual(wrong.id, agentId);
     const before = await call('GET', `${path}?runId=${runId}`);

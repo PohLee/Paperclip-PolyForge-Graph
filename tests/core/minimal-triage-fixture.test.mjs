@@ -1,16 +1,18 @@
+import { validateGrillRecord } from '../../../PolyForge-Stacks/shared/adlc/backlog.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { triageSubmission } from '../../scripts/e2e-minimal-fixture-agent.mjs';
 import { validateRunContracts, validateOutputContract, validateDecisionContract } from '../../src/core/evidence-contracts.mjs';
-import { pack, validateRequestBrief } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
+import { pack, validateRequestBrief } from '../../../PolyForge-Stacks/shared/adlc/index.mjs';
 import { signerEnvironment, assertSignerArgv, buildStartInvocation, assertNegativeResult, assertActiveDispatch, assertDispatches, observeGraph } from '../../scripts/e2e-minimal-helpers.mjs';
 
 test('synthetic needs-info fixture satisfies pinned triage and request brief contracts', () => {
-  const graph = pack.graphs.find(x => x.id === 'request-triage');
-  assert.equal(graph.version, '0.2.1');
+  const graph = pack.graphs.find(x => x.id === 'request-triage' && x.version === '0.2.2');
+  assert.equal(graph.version, '0.2.2');
   const input = { source_request: { id: 'fixture-request', version: 'v1' } };
-  const data = triageSubmission({ graphRunId: 'run', requestId: input.source_request.id, issueId: 'company', decisionId: 'decision' });
+  const data = triageSubmission({ graphRunId: 'run', requestId: input.source_request.id, companyId: 'company', decisionId: 'decision' });
   const state = { runs: {} }, node = graph.nodes.find(x => x.id === 'assess-request');
+  validateGrillRecord(data.payloads.grill_record);
   validateRunContracts(state, graph, input);
   validateOutputContract(state, { input }, node, data.output, data.artifacts);
   assert.equal(validateRequestBrief(data.payloads.request_brief).id, data.artifacts[1].id);

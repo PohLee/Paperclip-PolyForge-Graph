@@ -55,18 +55,18 @@ const fixturePack = (id, marker) => ({ id, version: '1.0.0', graphs: [],
   skills: { skill: { id: 'skill', content: marker } } });
 async function fixture(root, marker, mergeProducers = []) {
   const adlc = fixturePack('adlc', marker), creative = fixturePack('creative-team', marker);
-  await write(join(root, 'packs/adlc/marker.txt'), marker);
-  await write(join(root, 'packs/adlc/runtime/technical-workflow.mjs'), `export const checkModernizeBasis = () => '${marker}', checkCompatibilityProof = () => '${marker}';`);
-  await write(join(root, 'packs/adlc/product-method-contracts.mjs'), `export const marker = '${marker}';`);
-  await write(join(root, 'packs/adlc/index.mjs'), `import { readFileSync } from 'node:fs';
+  await write(join(root, 'shared/adlc/marker.txt'), marker);
+  await write(join(root, 'shared/adlc/runtime/technical-workflow.mjs'), `export const checkModernizeBasis = () => '${marker}', checkCompatibilityProof = () => '${marker}';`);
+  await write(join(root, 'shared/adlc/product-method-contracts.mjs'), `export const marker = '${marker}';`);
+  await write(join(root, 'shared/adlc/index.mjs'), `import { readFileSync } from 'node:fs';
     const marker = readFileSync(new URL('./marker.txt', import.meta.url), 'utf8');
     export const pack = ${JSON.stringify(adlc)};
     pack.roles.maker.name = marker;`);
-  await write(join(root, 'packs/adlc-creative-team/index.mjs'), `export const pack=${JSON.stringify(creative)};`);
-  await write(join(root, 'packs/adlc/merge-producers.mjs'), `export const mergeProducers=${JSON.stringify(mergeProducers)};`);
-  await write(join(root, 'packs/adlc/runtime/host-api.mjs'), `import { pack } from '../index.mjs'; export function createAdlcHostApi(){return pack.roles.maker.name;} export function candidatePayload(){return null;}`);
-  await write(join(root, 'packs/adlc-creative-team/runtime/host-api.mjs'), `export function createCreativeHostApi(){return '${marker}';} export const creativeRequiredServicesByGraph={}; export function candidatePayload(){return null;}`);
-  await write(join(root, 'index.mjs'), `import {pack as a} from './packs/adlc/index.mjs'; import {pack as c} from './packs/adlc-creative-team/index.mjs'; export const packs=[a,c,${JSON.stringify(fixturePack('marketing', marker))}];`);
+  await write(join(root, 'shared/adlc-creative-team/index.mjs'), `export const pack=${JSON.stringify(creative)};`);
+  await write(join(root, 'shared/adlc/merge-producers.mjs'), `export const mergeProducers=${JSON.stringify(mergeProducers)};`);
+  await write(join(root, 'shared/adlc/runtime/host-api.mjs'), `import { pack } from '../index.mjs'; export function createAdlcHostApi(){return pack.roles.maker.name;} export function candidatePayload(){return null;}`);
+  await write(join(root, 'shared/adlc-creative-team/runtime/host-api.mjs'), `export function createCreativeHostApi(){return '${marker}';} export const creativeRequiredServicesByGraph={}; export function candidatePayload(){return null;}`);
+  await write(join(root, 'index.mjs'), `import {pack as a} from './shared/adlc/index.mjs'; import {pack as c} from './shared/adlc-creative-team/index.mjs'; export const packs=[a,c]; export function verifyStackSource() {}`);
 }
 
 test('selected Pack root supplies manifest, snapshot, digests and executable adapters', async t => {
@@ -79,7 +79,11 @@ test('selected Pack root supplies manifest, snapshot, digests and executable ada
   const extra = join(dir, 'extra');
   await fixture(extra, 'extra');
   await write(join(extra, 'index.mjs'), `export const packs=[${JSON.stringify(fixturePack('adlc', 'extra'))},${JSON.stringify(fixturePack('creative-team', 'extra'))},${JSON.stringify(fixturePack('marketing', 'extra'))},${JSON.stringify(fixturePack('experimental', 'extra'))}];`);
-  await assert.rejects(readBuildPackSource(extra), /exactly the main/);
+  await assert.rejects(readBuildPackSource(extra), /exactly the/);
+  const drift = join(dir, 'drift');
+  await fixture(drift, 'drift');
+  await write(join(drift, 'index.mjs'), `import {pack as a} from './shared/adlc/index.mjs'; import {pack as c} from './shared/adlc-creative-team/index.mjs'; export const packs=[a,c]; export function verifyStackSource() { throw new Error('Unreviewed definition change'); }`);
+  await assert.rejects(readBuildPackSource(drift), /Unreviewed definition change/);
   await write(join(out, 'package.json'), JSON.stringify({ name: '@pohlee/paperclip-polyforge-graph', type: 'module' }));
   const snapshotBytes = JSON.stringify(source.snapshot);
   const snapshotDigest = createHash('sha256').update(snapshotBytes).digest('hex');
@@ -106,17 +110,17 @@ test('selected Pack root supplies manifest, snapshot, digests and executable ada
   assert.equal(adapters[0].packDigest, source.snapshot.packs[0].digest);
   assert.equal(adapters[0].packDigest, packDigest(source.adlc));
   const catalog = await import(pathToFileURL(join(out, 'dist/catalog.js')).href);
-  assert.equal((await catalog.loadCatalog()).length, 3);
+  assert.equal((await catalog.loadCatalog()).length, 2);
   const ready = await workerHealth(join(out, 'dist/worker.js'));
   assert.equal(ready.status, 'ok');
-  assert.deepEqual(ready.details.catalog, ['adlc@1.0.0', 'creative-team@1.0.0', 'marketing@1.0.0']);
+  assert.deepEqual(ready.details.catalog, ['adlc@1.0.0', 'creative-team@1.0.0']);
   const probe = join(dir, 'probe.mjs');
   async function importFromSelectedPack(name) {
-    await write(probe, `import '../../../PolyForge-Graph-Packs/packs/adlc/${name}.mjs';`);
+    await write(probe, `import '../../../PolyForge-Stacks/shared/adlc/${name}.mjs';`);
     return build({ entryPoints: [probe], write: false, bundle: true, logLevel: 'silent', plugins: [trustedPackImportPlugin(b, probe)] });
   }
   await assert.rejects(importFromSelectedPack('unlisted-module'), /Unrecognized|Unapproved|Unmapped|Unexpected|Unknown/i);
-  await rm(join(b, 'packs/adlc/product-method-contracts.mjs'));
+  await rm(join(b, 'shared/adlc/product-method-contracts.mjs'));
   await assert.rejects(importFromSelectedPack('product-method-contracts'), /product-method-contracts/);
   const truncated = structuredClone(source.snapshot); truncated.packs.pop();
   await write(join(out, 'dist/packs-catalog.json'), JSON.stringify(truncated));

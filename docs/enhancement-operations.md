@@ -1,10 +1,12 @@
-# Core 0.8 enhancement operations
+# Historical Core 0.8 enhancement operations
+
+For current installation use the [Core README](../README.md). The original two-company enhancement fixture below targeted Core 0.8.0 and a retired Marketing Pack. Use the current workflow composition fixture for the Stacks catalog.
 
 This is an unpublished implementation candidate. The [scope and acceptance ledger](enhancement-2026-10-29.md) distinguishes implemented code, executed tests, and outstanding host approval. A passing unit suite does not establish Docker, model, or external service acceptance.
 
 ## Repositories and installation
 
-Core remains `Paperclip-PolyForge-Graph`. Official Pack sources are in [PolyForge-Graph-Packs](https://github.com/PohLee/PolyForge-Graph-Packs), with independently versioned `packs/adlc` and `packs/marketing`. The collection entry exports `packs`; its legacy `pack` export selects ADLC for existing consumers.
+Core remains `Paperclip-PolyForge-Graph`. Official Pack sources are in [PolyForge-Stacks](https://github.com/PohLee/PolyForge-Stacks). The collection entry exports ADLC and Creative through `packs`.
 
 Set `POLYFORGE_PACK_ENTRIES` to one or more deployed `index.mjs` entries, separated by the operating system's path delimiter (`;` on Windows, `:` inside the Linux container). A collection entry can provide several Packs. `POLYFORGE_PACKS_ENTRY` accepts a single collection entry. Explicit collection configuration takes precedence over the legacy `POLYFORGE_ADLC_PACK_ENTRY`.
 

@@ -64,7 +64,10 @@ const manifest = {
     properties: {
       githubApp: githubAppSchema,
       adlcProjects: { type: 'object', additionalProperties: {
-        type: 'object', properties: githubPublicationProjectProperties,
+        type: 'object', properties: { ...githubPublicationProjectProperties,
+          modelIdentities: { type: 'object', description: 'Trusted model IDs mapped to canonical family and optional version for independent review.',
+            additionalProperties: { type: 'object', required: ['family'], properties: { family: { type: 'string' }, version: { type: 'string' } } } },
+        },
       } },
       adlcProfiles: { type: 'object', additionalProperties: { type: 'object' } },
     },
