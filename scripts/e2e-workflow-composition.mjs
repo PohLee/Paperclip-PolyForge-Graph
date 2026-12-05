@@ -10,9 +10,10 @@ const evidencePath = '/paperclip/workflow-composition-evidence.json';
 const gatewayToken = process.env.POLYFORGE_CREATIVE_E2E_TOKEN;
 const gatewayPort = Number(process.env.POLYFORGE_CREATIVE_E2E_PORT || 3218);
 const selectedPack = process.env.POLYFORGE_COMPOSITION_PACK || null;
-assert.ok(selectedPack === null || ['adlc', 'creative-team', 'creative-assurance', 'creative-assurance-coverage'].includes(selectedPack), 'Unknown fixture Pack filter');
-const assurance = selectedPack?.startsWith('creative-assurance') ?? false;
-const coverage = selectedPack === 'creative-assurance-coverage';
+assert.ok(selectedPack === null || ['adlc', 'creative-team', 'creative-assurance', 'creative-assurance-coverage', 'cto-assurance'].includes(selectedPack), 'Unknown fixture Pack filter');
+const ctoAssurance = selectedPack === 'cto-assurance';
+const assurance = ctoAssurance || (selectedPack?.startsWith('creative-assurance') ?? false);
+const coverage = ctoAssurance || selectedPack === 'creative-assurance-coverage';
 const subject = { id: 'synthetic-assurance-subject', version: 'v1', objective: 'Review a fixed candidate', audience: 'Operators' };
 const stable = value => JSON.stringify(value, (key, item) => item && typeof item === 'object' && !Array.isArray(item)
   ? Object.fromEntries(Object.keys(item).sort().map(name => [name, item[name]])) : item);
@@ -298,6 +299,13 @@ async function main() {
     const installed = await call('POST', '/api/plugins/install', { packageName: '/opt/polyforge/plugin', isLocalPath: true });
     assert.equal(installed.data.version, identity.version); assert.equal(installed.data.status, 'ready');
     assert.equal(installed.data.manifestJson.minimumHostVersion, '2026.1106.0');
+    if (ctoAssurance) {
+      const ctoAgents = installed.data.manifestJson.agents.filter(item => item.agentKey === 'adlc:cto-caio');
+      assert.equal(ctoAgents.length, 1);
+      assert.equal(ctoAgents[0].displayName, 'Chief Technology Officer');
+      assert.equal(ctoAgents[0].title, 'Chief Technology Officer');
+      assert.ok(!installed.data.manifestJson.agents.some(item => item.agentKey === 'adlc:cto'));
+    }
     if (coverage) {
       const phrase = "Before opening checker reports, tool-annotated screenshots or other reviewers' findings, inspect the candidate yourself.";
       const skill = installed.data.manifestJson.skills?.find(item => item.skillKey === 'creative-team:interface-critique');
@@ -324,6 +332,56 @@ async function main() {
         reason: 'Provision isolated Process fixture roles for workflow composition.', idempotencyKey: `composition-provision:${pack.id}` });
       assert.ok(provision.data.roleBindings && Object.keys(provision.data.roleBindings).length, `No roles provisioned for ${pack.id}`);
       for (const agentId of Object.values(provision.data.roleBindings)) fixtureAgents.add(agentId);
+    }
+    if (ctoAssurance) {
+      const adlc = snapshot.packs.find(item => item.pack.id === 'adlc').pack;
+      assert.ok(adlc.roles['cto-caio']);
+      assert.equal(adlc.roles.cto, undefined, 'The installed ADLC Pack still declares a separate CTO role');
+      const g4 = adlc.graphs.filter(graph => graph.id === 'technical-design').flatMap(graph => graph.nodes.filter(node => node.id === 'g4'));
+      const g5 = adlc.graphs.filter(graph => graph.id === 'verification').flatMap(graph => graph.nodes.filter(node => node.id === 'g5'));
+      assert.ok(g4.length && g5.length);
+      assert.ok(g4.every(node => node.role === 'cto-caio' && node.decisionType === 'technical-contract-approval'));
+      assert.ok(g5.every(node => node.role === 'cto-caio' && node.decisionType === 'implementation-merge-approval'));
+      const g4Rules = adlc.decisionRules.filter(rule => rule.type === 'technical-contract-approval');
+      const g5Manual = adlc.decisionRules.find(rule => rule.type === 'implementation-merge-approval' && rule.mode === 'manual');
+      const g5Assisted = adlc.decisionRules.find(rule => rule.type === 'implementation-merge-approval' && rule.mode === 'assisted');
+      assert.ok(g4Rules.length && g4Rules.every(rule => rule.allowedRoles.includes('cto-caio') && !rule.allowedRoles.includes('cto')));
+      assert.ok(g5Manual?.allowedRoles.includes('human-owner') && !g5Manual.allowedKinds.includes('agent'));
+      assert.ok(g5Assisted?.allowedRoles.includes('cto-caio') && g5Assisted.allowedKinds.includes('agent'));
+      await record('cto-gate-policies-verified', { g4GraphCount: g4.length, g5GraphCount: g5.length,
+        g4Role: 'cto-caio', g5Role: 'cto-caio', g5ManualOwnerRequired: true, g5AssistedAllowsCto: true });
+      const ceo = (await call('POST', `/api/plugins/${pluginId}/api/company`, { companyId, operation: 'provision-pack',
+        packId: adlc.id, version: adlc.version, cursor: 0, reason: 'Provision the disposable company CEO.',
+        idempotencyKey: 'assurance-cto-provision-ceo' })).data.ceo;
+      assert.ok(ceo?.agentId);
+      await call('POST', `/api/plugins/${pluginId}/api/company`, { companyId, operation: 'configure-organization', derive: true,
+        reason: 'Configure disposable reporting roots.', idempotencyKey: 'assurance-cto-organization' });
+      const plan = (await call('POST', setupPath, { operation: 'org-reporting-plan', packId: adlc.id, packVersion: adlc.version,
+        reason: 'Align synthetic disposable ADLC reporting.', idempotencyKey: 'assurance-cto-reporting-plan' })).data;
+      assert.deepEqual(plan.conflicts, []);
+      const byRole = Object.fromEntries(plan.assignments.map(row => [row.roleId, row]));
+      assert.equal(byRole.cto, undefined);
+      const ctoId = byRole['cto-caio']?.agentId;
+      assert.ok(ctoId);
+      assert.equal(new Set(plan.assignments.map(row => row.agentId)).size, plan.assignments.length, 'Managed roles share an agent');
+      for (const change of plan.changes) {
+        assert.equal(change.fromReportsTo, null);
+        await call('PATCH', `/api/agents/${change.agentId}`, { reportsTo: change.toReportsTo });
+      }
+      const confirmation = (await call('POST', setupPath, { operation: 'org-reporting-confirm', packId: adlc.id, packVersion: adlc.version,
+        planDecisionId: plan.planDecisionId, idempotencyKey: 'assurance-cto-reporting-confirm' })).data;
+      assert.equal(confirmation.aligned, true);
+      const agents = (await call('GET', `/api/companies/${companyId}/agents`)).data;
+      const cto = agents.find(agent => agent.id === ctoId);
+      assert.equal(cto?.name, 'Chief Technology Officer');
+      assert.equal(cto?.title, 'Chief Technology Officer');
+      assert.equal(agents.filter(agent => agent.name === 'Chief Technology Officer').length, 1);
+      assert.equal(cto.reportsTo, ceo.agentId);
+      const reports = Object.entries(adlc.roles).filter(([, role]) => role.reportsToRole === 'cto-caio').map(([role]) => role);
+      assert.ok(reports.length > 0, 'The CTO has no declared engineering reports');
+      for (const role of reports) assert.equal(agents.find(agent => agent.id === byRole[role]?.agentId)?.reportsTo, ctoId, `${role} does not report to the CTO`);
+      await record('cto-provisioning-verified', { role: 'cto-caio', name: cto.name, title: cto.title,
+        separateCtoRole: false, engineeringReports: reports, reportingAligned: true });
     }
     for (const agentId of fixtureAgents) {
       const agent = (await call('GET', `/api/agents/${agentId}`)).data;

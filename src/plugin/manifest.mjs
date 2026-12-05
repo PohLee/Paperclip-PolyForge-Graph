@@ -21,7 +21,7 @@ const managedSkills = catalog.flatMap((pack) => Object.values(pack.skills ?? {})
 })));
 const managedAgents = catalog.flatMap((pack) => Object.values(pack.roles ?? {}).map((role) => ({
   agentKey: resourceKey(pack.id, role.id),
-  displayName: `${pack.id} · ${role.name}`,
+  displayName: pack.id === 'adlc' && role.id === 'cto-caio' ? role.name : `${pack.id} · ${role.name}`,
   role: role.id,
   title: role.name,
   capabilities: role.capabilityRequirements.join(', '),

@@ -35,9 +35,11 @@ Graph 中的人工接受节点依决策模式启用；执行者和上级的职�
 
 ## Agent 与角色配置
 
-ADLC 常驻角色由 CPO、内部产品分析师、外部产品分析师、Product Manager、Product Owner、CTO + CAIO、Principal Engineer、Lead Engineer、QA Engineer、Security Engineer 组成。UI/UX Designer Lead 已从后续 ADLC Pack 移除，UI/UX 设计职能归入 Creative Team Pack。
+The 2026-11-03 organization below is historical. The current ADLC Pack uses one `cto-caio` role displayed as Chief Technology Officer; it no longer provisions a separate `cto` role. See [organization validation](organization-validation.md) for existing-company migration guidance.
 
-**当前预设组织层级（2026-11-03）：** CEO 管理 CPO 与 CTO + CAIO；CPO 管理内部产品分析师、外部产品分析师、Product Manager 和 Product Owner；CTO + CAIO 管理 Principal Engineer、Lead Engineer、QA Engineer 和 Security Engineer。Creative Team Pack 单独启用时由 Head of Design 作为组织根；与兼容版本 ADLC 同时启用时，Head of Design 报告给 ADLC CPO。
+The current ADLC roles include CPO, product analysts, Product Manager, Product Owner, Chief Technology Officer, Principal Engineer, Lead Engineer, QA Engineer and Security Engineer. Design roles belong to Creative Team.
+
+**历史预设组织层级（2026-11-03）：** CEO 管理 CPO 与 CTO + CAIO；CPO 管理内部产品分析师、外部产品分析师、Product Manager 和 Product Owner；CTO + CAIO 管理 Principal Engineer、Lead Engineer、QA Engineer 和 Security Engineer。Creative Team Pack 单独启用时由 Head of Design 作为组织根；与兼容版本 ADLC 同时启用时，Head of Design 报告给 ADLC CPO。
 
 | 组织上级 | 直接下属 |
 | --- | --- |

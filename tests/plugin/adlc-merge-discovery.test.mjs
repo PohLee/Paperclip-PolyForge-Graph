@@ -244,7 +244,7 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
       { kind: 'visual_manifest', payload: candidate, subjectRefs },
       { kind: 'visual_audit', payload: audit, subjectRefs },
     ] } });
-  const args = { runId: id, nodeId: row.gateNodeId, actor: row.section === 'technical' ? agent('cto') : owner,
+  const args = { runId: id, nodeId: row.gateNodeId, actor: row.section === 'technical' ? { ...agent(evidence.role), id: 'cto' } : owner,
     outcome: row.section === 'design' ? 'approve' : 'accept', reason: 'Approve exact candidate',
     evidence: pack.decisionRules.find(rule => rule.type === evidence.decisionType && rule.mode === 'manual')
       .requiredEvidence.map(kind => ({ kind, subjectRefs })) };

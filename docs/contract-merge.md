@@ -20,7 +20,7 @@ Paperclip document approval, native PR authoring, and the repository's own GitHu
 | --- | --- | --- | --- |
 | G2 product | `contractPublication.g2` | `polyforge/contract-g2` | Configured owner approves the exact manifest revision through a Paperclip confirmation |
 | G3 design | `contractPublication.g3` | `polyforge/contract-g3` | Configured human owner, or a design director in assisted or enabled full-auto mode with a passing frozen audit |
-| G4 technical | `contractPublication.g4` | `polyforge/contract-g4` | Configured CTO agent set by `ctoId` |
+| G4 technical | `contractPublication.g4` | `polyforge/contract-g4` | Configured CTO agent set by `ctoId`, holding the role pinned by the run (`cto-caio` for the current Pack) |
 
 For G2, the reference profile checks the PRD, `acceptance.feature`, optional `interaction-design`, generated `product/criteria.json`, `contract.lock.json`, and `INDEX.json`. A replacement keeps the original ID and folder. Each Gherkin scenario needs a unique `@AC-<number>` tag. G3 and G4 pin the current product receipt via `run.input.contract_pins` and publish their approved manifest deliverables. G3 preserves the interaction design approved at G2.
 
@@ -36,7 +36,7 @@ The worker also verifies merged bytes on repositories without branch protection.
 
 ## G5 implementation merges
 
-G5 binds the implementation PR head and verification manifest revision to the current Decision Record. Core combines the trusted Pack risk floor with a head-bound `implementation-risk` evidence item and requires successful CI immediately before the merge. Manual mode requires the configured owner. Assisted agent approval requires an independent CTO/CAIO, low risk, and complete review evidence. The trusted Host supplies the implementation merge adapter, its own credentials, and the PR author identity. Required CI covers the project's named checks, or every reported check if the project has no named checks.
+G5 binds the implementation PR head and verification manifest revision to the current Decision Record. Core combines the trusted Pack risk floor with a head-bound `implementation-risk` evidence item and requires successful CI immediately before the merge. Manual mode requires the configured owner. Assisted agent approval requires an independent CTO (`cto-caio`), low risk, and complete review evidence. The trusted Host supplies the implementation merge adapter, its own credentials, and the PR author identity. Required CI covers the project's named checks, or every reported check if the project has no named checks.
 
 In verification 0.1.10, owner and agent approval require the independent Security Engineer's current head review to match the combined report. Agent approval uses the latest completed `interrogate`, `deep-review`, `edge-cases`, and `security-review` attempts for that head. The G5 graph can also provide the equivalent combined evidence from `review-head`. Each blocking review must pass. Core forwards configured `ciPaths`, `riskRules`, and `neverAutoMerge` to the Pack's risk assessment. A never-auto-merge hit requires the configured owner. The receipt records the effective mode, risk, matched rules, review completeness, and whether agent approval was used.
 
