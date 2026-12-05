@@ -10,8 +10,21 @@ function canonicalDigest(value) {
 }
 const gates = {
   design: { type: 'g3-visual-approval', kind: 'human', role: 'human-owner', outcome: 'approve', approver: 'ownerId' },
-  technical: { type: 'technical-contract-approval', kind: 'agent', role: 'cto', outcome: 'accept', approver: 'ctoId' },
+  technical: { type: 'technical-contract-approval', kind: 'agent', outcome: 'accept', approver: 'ctoId' },
 };
+
+// The pinned release, not a caller-provided alias, determines G4's role.
+// Historic runs may have a separate CTO; current runs bind the merged role.
+function technicalRole(run, node) {
+  if (run.packId !== 'adlc' || run.pack?.id !== run.packId || run.pack?.version !== run.packVersion ||
+      !['cto', 'cto-caio'].includes(node?.role)) return null;
+  const pinned = run.pack.graphs?.find(graph => graph.id === run.graph?.id && graph.version === run.graph?.version);
+  if (!pinned || canonical(pinned) !== canonical(run.graph)) return null;
+  const rule = run.pack.decisionRules?.find(item => item.type === node.decisionType && item.mode === run.mode);
+  if (!rule || !Array.isArray(rule.allowedRoles) || !rule.allowedRoles.includes(node.role) ||
+      !Array.isArray(rule.allowedKinds) || !rule.allowedKinds.includes('agent')) return null;
+  return node.role;
+}
 
 // Supplemental evidence, such as notes or conflict resolutions, may omit subject references.
 const references = (evidence, artifactId, version) => evidence.some(item => Array.isArray(item?.subjectRefs)
@@ -37,8 +50,9 @@ export function authorizedDecision(run, decisions, project, section, decisionId,
   if (!Array.isArray(actor?.roles) || !Array.isArray(evidence)) {
     throw contractPublicationError('publication-unauthorized');
   }
-  const configuredApprover = approverId && actor.id === approverId && actor.kind === gate.kind
-    && actor.roles.includes(gate.role);
+  const requiredRole = section === 'technical' ? technicalRole(run, node) : gate.role;
+  const configuredApprover = approverId && requiredRole && actor.id === approverId && actor.kind === gate.kind
+    && actor.roles.includes(requiredRole);
   const designDirector = autoDesign && ['assisted', 'full-auto'].includes(mode)
     && ['assisted', 'autonomous', 'full-auto'].includes(run.mode)
     && actor.kind === 'agent' && actor.roles.includes('design-director')

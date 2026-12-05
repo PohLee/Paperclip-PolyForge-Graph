@@ -21,7 +21,7 @@ A `workflow` node declares an exact `workflow: { packId, packVersion, graphId, g
       { id: 'plan', type: 'task', role: 'principal-engineer' },
       { id: 'build', type: 'task', role: 'lead-engineer',
         review: { supervisorRole: 'principal-engineer', maxSelfReviews: 5 } },
-    { id: 'gate', type: 'decision', role: 'cto', decisionType: 'implementation_acceptance',
+    { id: 'gate', type: 'decision', role: 'cto-caio', decisionType: 'implementation_acceptance',
         candidateNodes: ['build'], candidateKinds: ['implementation_candidate'],
         reworkTarget: 'plan', maxReworks: 3 },
       { id: 'done', type: 'end' }

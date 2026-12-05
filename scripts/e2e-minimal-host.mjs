@@ -6,7 +6,7 @@ import { writeFile } from 'node:fs/promises';
 import { buildStartInvocation } from './e2e-minimal-helpers.mjs';
 import { candidateMetadata } from './e2e-candidate-metadata.mjs';
 
-const name = 'polyforge-v1-triage-20261112';
+const name = process.env.POLYFORGE_TRIAGE_CONTAINER || 'polyforge-v1-triage-20261112';
 const image = 'ghcr.io/paperclipai/paperclip:2026.1117.0@sha256:bdf38d10544dc6c831e16dc027f23ad586353ef3be1a1b2c6979e63b956aceb1';
 async function docker(args, timeoutMs = 120000, env = process.env) {
   const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env });

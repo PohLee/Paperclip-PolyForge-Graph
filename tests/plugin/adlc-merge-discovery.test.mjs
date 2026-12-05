@@ -3,9 +3,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { createTestHarness } from '@paperclipai/plugin-sdk/testing';
 import { fileURLToPath } from 'node:url';
-import { pack as adlc } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
-import { productCouncilRoles } from '../../../PolyForge-Graph-Packs/packs/adlc/target-workflow-graphs.mjs';
-import { pack as creative } from '../../../PolyForge-Graph-Packs/packs/adlc-creative-team/index.mjs';
+import { pack as adlc } from '../../../PolyForge-Stacks/shared/adlc/index.mjs';
+import { productCouncilRoles } from '../../../PolyForge-Stacks/shared/adlc/target-workflow-graphs.mjs';
+import { pack as creative } from '../../../PolyForge-Stacks/shared/adlc-creative-team/index.mjs';
 import { canonical } from '../../src/core/canonical.mjs';
 import { canonicalPublicationJson, readApprovedContract } from '../../src/host/contract-publication.mjs';
 import { mergeImplementation } from '../../src/host/implementation-merge.mjs';
@@ -74,7 +74,7 @@ async function migratedHost(t) {
   };
   // Keep the worker catalog on the companion source at either point in the build lifecycle.
   const previous = process.env.POLYFORGE_PACKS_ENTRY;
-  process.env.POLYFORGE_PACKS_ENTRY = fileURLToPath(new URL('../../../PolyForge-Graph-Packs/index.mjs', import.meta.url));
+  process.env.POLYFORGE_PACKS_ENTRY = fileURLToPath(new URL('../../../PolyForge-Stacks/index.mjs', import.meta.url));
   t.after(() => {
     if (previous === undefined) delete process.env.POLYFORGE_PACKS_ENTRY;
     else process.env.POLYFORGE_PACKS_ENTRY = previous;
@@ -244,7 +244,7 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
       { kind: 'visual_manifest', payload: candidate, subjectRefs },
       { kind: 'visual_audit', payload: audit, subjectRefs },
     ] } });
-  const args = { runId: id, nodeId: row.gateNodeId, actor: row.section === 'technical' ? agent('cto') : owner,
+  const args = { runId: id, nodeId: row.gateNodeId, actor: row.section === 'technical' ? { ...agent(evidence.role), id: 'cto' } : owner,
     outcome: row.section === 'design' ? 'approve' : 'accept', reason: 'Approve exact candidate',
     evidence: pack.decisionRules.find(rule => rule.type === evidence.decisionType && rule.mode === 'manual')
       .requiredEvidence.map(kind => ({ kind, subjectRefs })) };

@@ -37,13 +37,21 @@ test('needs-info triage resumes only from the same request and a recorded needs-
 test('a ready triage report routes only to its named downstream Graph', () => {
   const old = { status: 'completed', graph: { id: 'request-triage' }, nodeStates: {
     'assess-request': { artifacts: [{ id: 'TRIAGE-2', version: 'v1' }], output: { brief: { nextGraph: 'implementation' } } },
-    'triage-disposition': { outcome: 'ready' }
+    'triage-disposition': { outcome: 'ready' }, 'triage-ready': { status: 'completed' }
   } };
   const input = { triage_handoff: { id: 'TRIAGE-2', version: 'v1' } };
   assert.doesNotThrow(() => validateRunContracts({ runs: { old } },
     { id: 'implementation', inputContracts: ['triage-handoff-optional'] }, input));
   assert.throws(() => validateRunContracts({ runs: { old } },
     { id: 'product-discovery', inputContracts: ['triage-handoff-optional'] }, input), /routed to this Graph/);
+  for (const id of ['implementation', 'product-discovery']) {
+    old.nodeStates['assess-request'].output.brief.nextGraph = id;
+    old.nodeStates['triage-ready'].status = 'skipped';
+    old.nodeStates.g1 = { outcome: 'hold' };
+    old.nodeStates['admission-held'] = { status: 'completed' };
+    assert.throws(() => validateRunContracts({ runs: { old } },
+      { id, inputContracts: ['triage-handoff-optional'] }, input), /routed to this Graph/);
+  }
 });
 
 test('work plan rejects unknown blockers, cycles and incomplete integrated proof', () => {

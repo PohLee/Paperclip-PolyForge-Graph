@@ -1,6 +1,7 @@
 // Runs inside the official isolated Host image. Every generated artifact is synthetic.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
@@ -9,7 +10,17 @@ const evidencePath = '/paperclip/workflow-composition-evidence.json';
 const gatewayToken = process.env.POLYFORGE_CREATIVE_E2E_TOKEN;
 const gatewayPort = Number(process.env.POLYFORGE_CREATIVE_E2E_PORT || 3218);
 const selectedPack = process.env.POLYFORGE_COMPOSITION_PACK || null;
-assert.ok(selectedPack === null || ['adlc', 'marketing', 'creative-team'].includes(selectedPack), 'Unknown fixture Pack filter');
+assert.ok(selectedPack === null || ['adlc', 'creative-team', 'creative-assurance', 'creative-assurance-coverage', 'cto-assurance'].includes(selectedPack), 'Unknown fixture Pack filter');
+const ctoAssurance = selectedPack === 'cto-assurance';
+const assurance = ctoAssurance || (selectedPack?.startsWith('creative-assurance') ?? false);
+const coverage = ctoAssurance || selectedPack === 'creative-assurance-coverage';
+const subject = { id: 'synthetic-assurance-subject', version: 'v1', objective: 'Review a fixed candidate', audience: 'Operators' };
+const stable = value => JSON.stringify(value, (key, item) => item && typeof item === 'object' && !Array.isArray(item)
+  ? Object.fromEntries(Object.keys(item).sort().map(name => [name, item[name]])) : item);
+const subjectRef = { id: subject.id, version: subject.version, kind: 'creative_brief', digest: createHash('sha256').update(stable(subject)).digest('hex') };
+const observation = { id: 'synthetic-assurance-observation', version: 'v1', description: 'Synthetic screenshot metadata only; no rendered image or real observation was captured.' };
+const observationRef = { id: observation.id, version: observation.version, kind: 'screenshot', digest: createHash('sha256').update(stable(observation)).digest('hex') };
+let fixtureCompanyId;
 const expected = [
   { id: 'adlc', graphs: [
     { id: 'system-architecture-workflow', version: '1.0.1', input: { system_id: 'synthetic-orders', architecture_brief: 'Synthetic example: isolate order writes behind one service and document its invariants.' }, manualGate: true },
@@ -18,9 +29,6 @@ const expected = [
       delivery_target: { repository: 'fixture/local', prUrl: 'https://example.invalid/fixture/1', headSha: 'a'.repeat(40) },
       required_checks: ['fixture-check'], required_approvals: 1 } },
   ] },
-  { id: 'marketing', graphs: [{ id: 'acquisition-readiness-review', input: {
-    product: 'Synthetic inventory forecasting for independent grocers', audience: 'Synthetic operations leads',
-    objective: 'Test qualified demo interest', constraints: ['No spend or public claims without owner approval'] }, child: true }] },
   { id: 'creative-team', graphs: [{ id: 'brand-foundation-composed', input: {
     brandName: 'Northstar Fixture', category: 'Team scheduling software', targetAudience: 'Operations leads at distributed service teams',
     brandPromise: 'Make shift changes clear and dependable', proofPoints: ['Synthetic point: review coverage before publishing', 'Synthetic point: retain a change history'] }, child: true }] },
@@ -88,7 +96,15 @@ async function createCreativeGateway() {
     const send = (status, body) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)); };
     if (request.headers.authorization !== `Bearer ${gatewayToken}`) return send(403, { protocol: 'polyforge-creative-host-v1', error: 'fixture gateway token rejected' });
     if (request.url === '/v1/creative/capabilities') return send(200, { protocol: 'polyforge-creative-host-v1', result: {
-      services: ['resolveDecisionEvidence'], imageProviderIds: [], imageDecoder: false } });
+      services: ['resolveDecisionEvidence', ...(assurance ? ['loadExternalArtifact', 'getArtifactProvenance'] : [])], imageProviderIds: [], imageDecoder: false } });
+    if (assurance && ['/v1/creative/artifacts/load', '/v1/creative/artifacts/provenance'].includes(request.url)) {
+      const row = [ { ref: subjectRef, payload: subject }, ...(coverage ? [{ ref: observationRef, payload: observation }] : []) ]
+        .find(item => stable(input.ref) === stable(item.ref));
+      if (!fixtureCompanyId || input.companyId !== fixtureCompanyId || !row || (request.url.endsWith('/load') && input.kind !== row.ref.kind)) return send(403, { protocol: 'polyforge-creative-host-v1', error: 'Unknown fixture subject or company' });
+      const result = request.url.endsWith('/load')
+        ? { ...row.ref, payload: row.payload } : [{ kind: 'agent', roles: ['product-designer'], executionId: 'synthetic-subject-author' }];
+      return send(200, { protocol: 'polyforge-creative-host-v1', companyId: input.companyId, result });
+    }
     if (request.url !== '/v1/creative/evidence/resolve') return send(404, { protocol: 'polyforge-creative-host-v1', error: 'unsupported fixture operation' });
     try {
       if (typeof input.companyId !== 'string' || typeof input.runId !== 'string' || !Array.isArray(input.requiredKinds)) throw new Error('Evidence request identity is incomplete');
@@ -101,7 +117,7 @@ async function createCreativeGateway() {
         brand_voice_system: 'brand_voice_system', evidence_quality: 'brand_evidence_ledger', review_findings: 'brand_foundation_review' };
       const actual = evidenceArtifacts(dashboard);
       const resolved = input.requiredKinds.map(kind => {
-        const expectedKind = sourceKind[kind] ?? kind;
+        const expectedKind = assurance ? 'design_review' : sourceKind[kind] ?? kind;
         const source = [...actual].reverse().find(item => item.artifact.kind === expectedKind);
         if (!source) throw new Error(`No persisted ${expectedKind} artifact can support required evidence ${kind}`);
         const ref = { id: source.artifact.id, version: source.artifact.version, kind: source.artifact.kind };
@@ -181,15 +197,40 @@ export async function resolvePendingHuman(companyId, issueId, runId, dashboard, 
   const evidenceRows = operation === 'review'
     ? ['artifact_version', 'review_findings', 'self_review_history'].map(kind => ({ kind, subjectRefs: refs }))
     : (rule?.requiredEvidence ?? []).map(kind => ({ kind, subjectRefs: refs }));
+  const scenario = target.run.input.fixtureScenario;
+  const desired = scenario === 'omitted-finding' ? 'revision-required' : scenario === 'incomplete' ? 'incomplete' : 'verified';
+  if (assurance && item.nodeId === 'assurance-disposition' && scenario === 'incomplete') {
+    const before = await readRun(issueId, runId);
+    const rejection = await call('POST', pluginIssuePath(issueId), { operation, runId, nodeId: item.nodeId,
+      outcome: 'verified', reason: 'Synthetic mismatch probe', evidence: evidenceRows,
+      idempotencyKey: `assurance-incomplete-verified:${runId}` }, { allowError: true });
+    const after = await readRun(issueId, runId);
+    assert.ok(rejection.status >= 400 && /matching review disposition/i.test(JSON.stringify(rejection.data)),
+      `Incomplete disposition mismatch was not rejected: ${rejection.status} ${JSON.stringify(rejection.data)}`);
+    assert.deepEqual(after.run.nodeStates[item.nodeId], before.run.nodeStates[item.nodeId]);
+    assert.deepEqual(after.decisions, before.decisions);
+    await recordStage('assurance-probe-rejected', { scenario, probe: 'incomplete-verified', status: rejection.status, unchanged: true, reason: JSON.stringify(rejection.data) });
+  }
   const authorized = await call('POST', pluginIssuePath(issueId), { operation, runId, nodeId: item.nodeId,
     ...(operation === 'resolve-human-gate' ? { expectedDecisionId: target.run.pendingHuman.escalationDecisionId,
       expectedRunDigest: target.runDigest } : {}),
-    outcome: item.outcomes.includes('accept') ? 'accept' : item.outcomes[0],
+    outcome: assurance && item.nodeId === 'assurance-disposition' ? desired : item.outcomes.includes('accept') ? 'accept' : item.outcomes[0],
     reason: 'Authenticated local owner reviewed the synthetic proposal and its persisted fixture artifact references.', evidence: evidenceRows,
     idempotencyKey: `composition-local-owner-human-gate:${runId}:${item.nodeId}` });
   await recordStage(operation === 'review' ? 'local-owner-review-resolved' : 'local-owner-human-gate-resolved', { runId, nodeId: item.nodeId,
     result: authorized.data.result?.status ?? 'accepted', operation: 'official-local-owner-command' });
   return true;
+}
+
+export async function revalidateAssurance(issueId, runId, scenario, callHost = call, recordStage = record) {
+  const result = (await callHost('POST', pluginIssuePath(issueId), { operation: 'revalidate-run', runId,
+    reason: 'Revalidate the completed synthetic assurance fixture.', idempotencyKey: `assurance-revalidate:${scenario}:${runId}` })).data;
+  assert.equal(result.valid, true, `Completed ${scenario} failed host revalidation: ${JSON.stringify(result.issues)}`);
+  assert.equal(result.status, 'valid');
+  assert.deepEqual(result.issues, []);
+  await recordStage('assurance-revalidated', { scenario, runId, status: result.status, valid: result.valid,
+    issueCount: result.issues.length, validatedSubjectCount: result.validatedSubjectRefs?.length ?? 0 });
+  return result;
 }
 
 async function waitForWorkflow(companyId, issueId, reference, initialHandle, wrongAgent) {
@@ -208,6 +249,7 @@ async function waitForWorkflow(companyId, issueId, reference, initialHandle, wro
     }
     const root = lastTree[0].dashboard;
     if (root.run.status === 'completed') {
+      if (assurance) return { dashboard: root, tree: lastTree, handle: { status: root.run.status } };
       const inspected = (await call('POST', pluginIssuePath(issueId), { operation: 'workflow-inspect', runId: initialHandle.runId })).data.handle;
       assert.equal(inspected.status, 'completed'); assert.deepEqual(inspected.workflow, reference);
       assert.ok(inspected.output && Object.keys(inspected.output).length, 'completed workflow returned no validated output');
@@ -257,10 +299,23 @@ async function main() {
     const installed = await call('POST', '/api/plugins/install', { packageName: '/opt/polyforge/plugin', isLocalPath: true });
     assert.equal(installed.data.version, identity.version); assert.equal(installed.data.status, 'ready');
     assert.equal(installed.data.manifestJson.minimumHostVersion, '2026.1106.0');
-    await record('plugin-installed', { version: installed.data.version, status: installed.data.status, creativeGateway: 'loopback resolveDecisionEvidence only' });
+    if (ctoAssurance) {
+      const ctoAgents = installed.data.manifestJson.agents.filter(item => item.agentKey === 'adlc:cto-caio');
+      assert.equal(ctoAgents.length, 1);
+      assert.equal(ctoAgents[0].displayName, 'Chief Technology Officer');
+      assert.equal(ctoAgents[0].title, 'Chief Technology Officer');
+      assert.ok(!installed.data.manifestJson.agents.some(item => item.agentKey === 'adlc:cto'));
+    }
+    if (coverage) {
+      const phrase = "Before opening checker reports, tool-annotated screenshots or other reviewers' findings, inspect the candidate yourself.";
+      const skill = installed.data.manifestJson.skills?.find(item => item.skillKey === 'creative-team:interface-critique');
+      assert.ok(skill?.markdown?.includes(phrase), 'Installed manifest does not contain the updated interface-critique method');
+      await record('installed-method-verified', { skillKey: skill.skillKey, phrase, source: 'installed Paperclip plugin manifest' });
+    }
+    await record('plugin-installed', { version: installed.data.version, status: installed.data.status, creativeGateway: assurance ? 'loopback fixture evidence, subject and provenance' : 'loopback resolveDecisionEvidence only' });
     const company = await call('POST', '/api/companies', { name: 'Workflow composition synthetic E2E',
       description: 'Disposable isolated company; Agent outputs, gateway decisions, and all artifacts are synthetic.' });
-    const companyId = company.data.id; assert.ok(companyId);
+    const companyId = company.data.id; assert.ok(companyId); fixtureCompanyId = companyId;
     const setupIssue = await call('POST', `/api/companies/${companyId}/issues`, { title: 'Synthetic composition provisioning',
       description: 'Disposable fixture setup issue.', status: 'todo', priority: 'medium' });
     const setupIssueId = setupIssue.data.id;
@@ -278,6 +333,56 @@ async function main() {
       assert.ok(provision.data.roleBindings && Object.keys(provision.data.roleBindings).length, `No roles provisioned for ${pack.id}`);
       for (const agentId of Object.values(provision.data.roleBindings)) fixtureAgents.add(agentId);
     }
+    if (ctoAssurance) {
+      const adlc = snapshot.packs.find(item => item.pack.id === 'adlc').pack;
+      assert.ok(adlc.roles['cto-caio']);
+      assert.equal(adlc.roles.cto, undefined, 'The installed ADLC Pack still declares a separate CTO role');
+      const g4 = adlc.graphs.filter(graph => graph.id === 'technical-design').flatMap(graph => graph.nodes.filter(node => node.id === 'g4'));
+      const g5 = adlc.graphs.filter(graph => graph.id === 'verification').flatMap(graph => graph.nodes.filter(node => node.id === 'g5'));
+      assert.ok(g4.length && g5.length);
+      assert.ok(g4.every(node => node.role === 'cto-caio' && node.decisionType === 'technical-contract-approval'));
+      assert.ok(g5.every(node => node.role === 'cto-caio' && node.decisionType === 'implementation-merge-approval'));
+      const g4Rules = adlc.decisionRules.filter(rule => rule.type === 'technical-contract-approval');
+      const g5Manual = adlc.decisionRules.find(rule => rule.type === 'implementation-merge-approval' && rule.mode === 'manual');
+      const g5Assisted = adlc.decisionRules.find(rule => rule.type === 'implementation-merge-approval' && rule.mode === 'assisted');
+      assert.ok(g4Rules.length && g4Rules.every(rule => rule.allowedRoles.includes('cto-caio') && !rule.allowedRoles.includes('cto')));
+      assert.ok(g5Manual?.allowedRoles.includes('human-owner') && !g5Manual.allowedKinds.includes('agent'));
+      assert.ok(g5Assisted?.allowedRoles.includes('cto-caio') && g5Assisted.allowedKinds.includes('agent'));
+      await record('cto-gate-policies-verified', { g4GraphCount: g4.length, g5GraphCount: g5.length,
+        g4Role: 'cto-caio', g5Role: 'cto-caio', g5ManualOwnerRequired: true, g5AssistedAllowsCto: true });
+      const ceo = (await call('POST', `/api/plugins/${pluginId}/api/company`, { companyId, operation: 'provision-pack',
+        packId: adlc.id, version: adlc.version, cursor: 0, reason: 'Provision the disposable company CEO.',
+        idempotencyKey: 'assurance-cto-provision-ceo' })).data.ceo;
+      assert.ok(ceo?.agentId);
+      await call('POST', `/api/plugins/${pluginId}/api/company`, { companyId, operation: 'configure-organization', derive: true,
+        reason: 'Configure disposable reporting roots.', idempotencyKey: 'assurance-cto-organization' });
+      const plan = (await call('POST', setupPath, { operation: 'org-reporting-plan', packId: adlc.id, packVersion: adlc.version,
+        reason: 'Align synthetic disposable ADLC reporting.', idempotencyKey: 'assurance-cto-reporting-plan' })).data;
+      assert.deepEqual(plan.conflicts, []);
+      const byRole = Object.fromEntries(plan.assignments.map(row => [row.roleId, row]));
+      assert.equal(byRole.cto, undefined);
+      const ctoId = byRole['cto-caio']?.agentId;
+      assert.ok(ctoId);
+      assert.equal(new Set(plan.assignments.map(row => row.agentId)).size, plan.assignments.length, 'Managed roles share an agent');
+      for (const change of plan.changes) {
+        assert.equal(change.fromReportsTo, null);
+        await call('PATCH', `/api/agents/${change.agentId}`, { reportsTo: change.toReportsTo });
+      }
+      const confirmation = (await call('POST', setupPath, { operation: 'org-reporting-confirm', packId: adlc.id, packVersion: adlc.version,
+        planDecisionId: plan.planDecisionId, idempotencyKey: 'assurance-cto-reporting-confirm' })).data;
+      assert.equal(confirmation.aligned, true);
+      const agents = (await call('GET', `/api/companies/${companyId}/agents`)).data;
+      const cto = agents.find(agent => agent.id === ctoId);
+      assert.equal(cto?.name, 'Chief Technology Officer');
+      assert.equal(cto?.title, 'Chief Technology Officer');
+      assert.equal(agents.filter(agent => agent.name === 'Chief Technology Officer').length, 1);
+      assert.equal(cto.reportsTo, ceo.agentId);
+      const reports = Object.entries(adlc.roles).filter(([, role]) => role.reportsToRole === 'cto-caio').map(([role]) => role);
+      assert.ok(reports.length > 0, 'The CTO has no declared engineering reports');
+      for (const role of reports) assert.equal(agents.find(agent => agent.id === byRole[role]?.agentId)?.reportsTo, ctoId, `${role} does not report to the CTO`);
+      await record('cto-provisioning-verified', { role: 'cto-caio', name: cto.name, title: cto.title,
+        separateCtoRole: false, engineeringReports: reports, reportingAligned: true });
+    }
     for (const agentId of fixtureAgents) {
       const agent = (await call('GET', `/api/agents/${agentId}`)).data;
       assert.equal(agent.adapterType, 'process', 'E2E must not invoke a paid model adapter');
@@ -286,10 +391,10 @@ async function main() {
     const session = (await call('GET', '/api/auth/get-session')).data;
     assert.ok(session?.user?.id, 'Official Host did not identify the local owner');
     await call('POST', setupPath, { operation: 'configure',
-      userRoles: { [session.user.id]: ['cto-caio', 'creative-team:creative-director'] },
+      userRoles: { [session.user.id]: ['cto-caio', 'creative-team:creative-director', ...(assurance ? ['creative-team:design-director'] : [])] },
       reason: 'Assign explicit domain review roles to the authenticated owner in this disposable synthetic company.',
       idempotencyKey: 'composition-owner-role-configuration' });
-    await record('owner-domain-roles-configured', { userId: session.user.id, roles: ['cto-caio', 'creative-team:creative-director'] });
+    await record('owner-domain-roles-configured', { userId: session.user.id, roles: ['cto-caio', 'creative-team:creative-director', ...(assurance ? ['creative-team:design-director'] : [])] });
     const wrong = await call('POST', `/api/companies/${companyId}/agents`, { name: 'Composition unauthorized fixture', role: 'general', adapterType: 'process',
       adapterConfig: { command: 'node', args: ['-e', 'process.exit(0)'], timeoutSec: 10 }, budgetMonthlyCents: 0 });
     const key = await call('POST', `/api/agents/${wrong.data.id}/keys`, { name: 'composition-wrong-agent' });
@@ -301,6 +406,42 @@ async function main() {
     await writeFile('/paperclip/workflow-composition-wrong-agent.json', JSON.stringify(wrongAgent), { mode: 0o600 });
     await record('company-ready', { companyId, setupIssueId, wrongAgentId: wrongAgent.id });
 
+    if (assurance) {
+      const pack = expected.find(item => item.id === 'creative-team');
+      const graph = snapshot.packs.find(item => item.pack.id === pack.id).pack.graphs.find(item => item.id === 'design-assurance');
+      assert.ok(graph);
+      for (const scenario of ['clean', 'omitted-finding', 'incomplete', ...(coverage ? ['coverage'] : [])]) {
+        const issue = (await call('POST', `/api/companies/${companyId}/issues`, { title: `Synthetic design assurance ${scenario}`, status: 'todo', priority: 'medium' })).data;
+        const reference = { packId: pack.id, packVersion: pack.version, graphId: graph.id, graphVersion: graph.version };
+        const started = (await call('POST', pluginIssuePath(issue.id), { operation: 'start', ...reference, mode: 'manual',
+          input: { reviewSubjectRefs: [subjectRef], fixtureScenario: scenario, ...(scenario === 'coverage' ? { fixtureEvidenceRef: observationRef } : {}) }, idempotencyKey: `assurance-start:${scenario}` })).data;
+        const handle = { runId: started.run.id };
+        runToIssue.set(handle.runId, issue.id);
+        if (!companyRoots.has(companyId)) companyRoots.set(companyId, new Map());
+        companyRoots.get(companyId).set(handle.runId, issue.id);
+        await record('assurance-started', { scenario, workflow: reference, runId: handle.runId });
+        const result = await waitForWorkflow(companyId, issue.id, reference, handle, wrongAgent);
+        const outcome = scenario === 'omitted-finding' ? 'revision-required' : scenario === 'incomplete' ? 'incomplete' : 'verified';
+        assert.equal(result.dashboard.run.nodeStates['assurance-disposition'].outcome, outcome);
+        if (scenario === 'coverage') {
+          const check = name => ({ check: name, required: true, relevant: true, status: 'pass', evidenceRefs: [observationRef] });
+          for (const [id, kind] of [['visual-review', 'visual_review_findings'], ['behavior-review', 'behavior_review_findings'], ['disposition', 'design_review']]) {
+            const payload = result.dashboard.run.nodeStates[id].output.creativeArtifacts[kind];
+            assert.deepEqual(payload.coverage, id === 'visual-review' ? [check('synthetic visual scope')] : id === 'behavior-review'
+              ? [check('synthetic behavior scope')] : [check('synthetic visual scope'), check('synthetic behavior scope')]);
+          }
+        }
+        await revalidateAssurance(issue.id, handle.runId, scenario);
+        await record('assurance-completed', { scenario, outcome, runId: handle.runId, status: result.dashboard.run.status });
+      }
+      const probes = (await readFile('/paperclip/assurance-probes.jsonl', 'utf8')).trim().split('\n').map(JSON.parse);
+      assert.ok(probes.some(row => row.probe === 'stale-subject' && row.unchanged));
+      assert.ok(probes.some(row => row.probe === 'omitted-finding' && row.unchanged));
+      if (coverage) for (const name of ['omitted-coverage', 'absent-coverage', 'changed-kind', 'missing-kind'])
+        assert.ok(probes.some(row => row.probe === name && row.unchanged), `Missing rejected probe: ${name}`);
+      for (const probe of probes) await record('assurance-probe-rejected', probe);
+      return;
+    }
     const actualRuns = [];
     const selected = expected.filter(pack => !selectedPack || pack.id === selectedPack)
       .toSorted((left, right) => Number(right.id === 'creative-team') - Number(left.id === 'creative-team'));

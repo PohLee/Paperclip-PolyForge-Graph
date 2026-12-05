@@ -3,8 +3,25 @@ import assert from 'node:assert/strict';
 import { GraphEngine, runValidationDigest, createWorkflowRuntime } from '../../src/core/index.mjs';
 import { projectReviewRun } from '../../src/plugin/review-context.mjs';
 import { creativePayload } from '../../scripts/e2e-workflow-composition-fixture-agent.mjs';
-import { pack } from '../../../PolyForge-Graph-Packs/packs/adlc-creative-team/index.mjs';
-import { createCreativeHostApi } from '../../../PolyForge-Graph-Packs/packs/adlc-creative-team/runtime/host-api.mjs';
+import { pack } from '../../../PolyForge-Stacks/shared/adlc-creative-team/index.mjs';
+import { createCreativeHostApi } from '../../../PolyForge-Stacks/shared/adlc-creative-team/runtime/host-api.mjs';
+
+test('assurance coverage preserves a separate typed and digest-pinned evidence reference', () => {
+  const subject = { id: 'subject', version: 'v1', kind: 'creative_brief', digest: 'a'.repeat(64) };
+  const evidence = { id: 'synthetic-observation', version: 'v2', kind: 'screenshot', digest: 'b'.repeat(64) };
+  const row = check => ({ check, required: true, relevant: true, status: 'pass', evidenceRefs: [evidence] });
+  const run = { input: { fixtureScenario: 'coverage', reviewSubjectRefs: [subject], fixtureEvidenceRef: evidence }, nodeStates: {
+    'visual-review': { output: { creativeArtifacts: { visual_review_findings: { findings: [], coverage: [row('synthetic visual scope')] } } } },
+    'behavior-review': { output: { creativeArtifacts: { behavior_review_findings: { findings: [], coverage: [row('synthetic behavior scope')] } } } },
+  } };
+  for (const kind of ['visual_review_findings', 'behavior_review_findings', 'design_review']) {
+    const payload = creativePayload({ produces: [kind] }, run, [{ kind, id: kind, version: 'v1' }], [], 'reviewer')[kind];
+    assert.deepEqual(payload.subjectRefs, [subject]);
+    assert.deepEqual(payload.coverage[0].evidenceRefs, [evidence]);
+    assert.notEqual(payload.coverage[0].evidenceRefs[0].id, payload.subjectRefs[0].id);
+    if (kind === 'design_review') assert.deepEqual(payload.coverage, [row('synthetic visual scope'), row('synthetic behavior scope')]);
+  }
+});
 
 test('Creative fixture completes through the trusted adapter and independent review projection', async () => {
   const engine = new GraphEngine(); await engine.registerPack(pack);

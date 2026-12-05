@@ -37,7 +37,8 @@ export function createSeatDispatch(host, rules) {
     });
     const decisions = await engine.listDecisions({ runId: run.id });
     const pinned = Object.fromEntries(declarations.flatMap(([nodeId, declaration]) => {
-      const record = decisions.findLast(item => item.type === 'model-seat-dispatch' && item.nodeId === nodeId && (nodeId !== node.id || item.evidence?.[0]?.attempt === attempt));
+      const record = decisions.findLast(item => item.type === 'model-seat-dispatch' && item.actor?.kind === 'system' &&
+        item.nodeId === nodeId && (nodeId !== node.id || item.evidence?.[0]?.attempt === attempt));
       const selection = record?.evidence?.[0]?.selection;
       return selection ? [[declaration.name, selection]] : [];
     }));

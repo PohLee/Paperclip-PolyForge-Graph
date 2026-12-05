@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { pack } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
+import { pack } from '../../../PolyForge-Stacks/shared/adlc/index.mjs';
 
 test('Docker MVP fixture enables its company Pack and checks exact managed roles', async t => {
   const stateDir = await mkdtemp(resolve(tmpdir(), 'polyforge-docker-setup-'));

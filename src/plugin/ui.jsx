@@ -189,7 +189,7 @@ function ConflictDossier({ conflict }) {
   const dimensions = { scope: 'Scope', timeline: 'Timeline', resources: 'Resources', risk: 'Risk', successCriteria: 'Success criteria' };
   return <div style={{ margin: '14px 0 18px', overflowWrap: 'anywhere' }}>
     <h4 style={{ margin: '0 0 10px' }}>Why this needs your decision</h4>
-    <div className="pfg-form-grid">{[['cpo', 'CPO'], ['cto', 'CTO + CAIO']].map(([key, name]) => {
+    <div className="pfg-form-grid">{[['cpo', 'CPO'], ['cto', 'CTO']].map(([key, name]) => {
       const position = conflict.positions?.[key];
       if (!position) return null;
       return <section key={key} style={{ border: '1px solid var(--border, #d5dce5)', borderRadius: 8, padding: 12, minWidth: 0 }} aria-label={`${name} position`}>

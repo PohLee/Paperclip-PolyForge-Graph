@@ -12,8 +12,8 @@ import { trustedPackAdapters, adapterBundleDigest, adapterBuildMode } from '../.
 import { createCreativeHostServices } from '../../src/plugin/creative-host-services.mjs';
 import { createPackRuntimeRecovery } from '../../src/plugin/pack-runtime-recovery.mjs';
 import { packDigest } from '../../src/plugin/pack-snapshot.mjs';
-import { pack as installedAdlc } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
-import { pack as installedCreative } from '../../../PolyForge-Graph-Packs/packs/adlc-creative-team/index.mjs';
+import { pack as installedAdlc } from '../../../PolyForge-Stacks/shared/adlc/index.mjs';
+import { pack as installedCreative } from '../../../PolyForge-Stacks/shared/adlc-creative-team/index.mjs';
 
 const legacy = { id: 'legacy', version: '1', graphs: [{ id: 'ordinary', nodes: [{ id: 'task', type: 'task' }] }] };
 const creative = { id: 'creative-team', version: '1', runtimeRequirements: {
@@ -88,13 +88,17 @@ test('installed ADLC adapter validates output before real Core mutation and pins
   await assert.rejects(guarded.resolveConflict({ runId: run.id, conflictId: 'missing-displayed-conflict',
     actor, outcome: 'stop', reason: 'Owner decision without a displayed snapshot' }), /Missing conflict decision run digest/);
   const bad = { id: 'brief-1', version: '1', literalAsk: 'Please add a setting' };
+  const grill = { id: 'grill', version: '1', itemId: 'request-1', itemVersion: '1', humanQuestions: [],
+    factualAnswers: [], sentAt: '2026-01-01T00:00Z', asOf: '2026-01-01T00:00Z', status: 'answered' };
+  const artifacts = [{ kind: 'request_brief', id: bad.id, version: bad.version },
+    { kind: 'grill_record', id: grill.id, version: grill.version }];
   await assert.rejects(guarded.submitNode({ runId: run.id, nodeId: 'assess-request', actor,
-    output: { triage_report: 'Ready' }, artifacts: [{ kind: 'request_brief', id: bad.id, version: bad.version }],
-    payloads: { request_brief: bad } }), /sourceRef is required/);
+    output: { triage_report: 'Ready' }, artifacts,
+    payloads: { grill_record: grill, request_brief: bad } }), /sourceRef is required/);
   assert.equal((await coreStore.read()).revision, before.revision);
   await assert.rejects(guarded.submitNode({ runId: run.id, nodeId: 'assess-request', actor,
-    output: { triage_report: 'Ready' }, artifacts: [{ kind: 'request_brief', id: bad.id, version: bad.version }],
-    payloads: { request_brief: { ...bad, sourceRef: 'issue:1', underlyingProblem: 'unclear', affectedUser: 'user',
+    output: { triage_report: 'Ready' }, artifacts,
+    payloads: { grill_record: grill, request_brief: { ...bad, sourceRef: 'issue:1', underlyingProblem: 'unclear', affectedUser: 'user',
       desiredOutcome: 'setting', acceptanceBoundary: 'one setting', owner: 'cpo', mustHaves: [], hardConstraints: [],
       exclusions: [], unknowns: [], problemStatus: 'reported' } } }), /(input|Output|contract|source request|Decision Records)/i);
   assert.deepEqual(await engine.getRun(run.id), beforeRun);

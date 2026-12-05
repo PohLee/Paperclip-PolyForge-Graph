@@ -2,7 +2,13 @@
 
 ## Superseding preset correction — 2026-11-03
 
-The historical validation below records the former 11-role layout and remains evidence for that earlier Pack version. The current preset has 10 ADLC roles: CPO and CTO + CAIO report to CEO; four product roles report to CPO; four engineering roles report to CTO + CAIO. UI/UX Designer Lead was removed from subsequent ADLC source releases and its UI/UX workflows now belong to Creative Team Pack. When compatible ADLC and Creative Team releases are both enabled, Creative Team's declared conditional line places Head of Design under ADLC CPO. The host reporting planner now resolves namespaced cross-Pack managers to the managed agent in the same company.
+The historical validation below records an earlier layout and remains evidence for that Pack version. The current ADLC preset has one `cto-caio` engineering executive, displayed as **Chief Technology Officer**. The separate `cto` role is no longer provisioned. G4 technical approval and G5 implementation approval remain separate decisions with their own evidence and authority rules. The host reporting planner resolves namespaced cross-Pack managers to managed agents in the same company.
+
+**Upgrade boundary:** This unpublished ADLC `1.0.0` candidate has a different release digest from earlier `1.0.0` builds. The Pack registry rejects replacing registered content at the same version, including after a worker restart. Use a new isolated store to test this candidate. An existing deployment needs a distinct versioned migration and the original runtime and artifacts retained for its pinned runs. Never wipe an existing store to install this candidate.
+
+For an existing company, provisioning reconciles resources declared by the installed Pack; it does not delete an older `adlc:cto` agent, reassign its history, or automatically transfer a project’s `ctoId`. A company owner should inspect existing bindings, active runs, configured project approvals and reporting links before choosing the managed `adlc:cto-caio` agent as `ctoId` and reviewing any obsolete agent. Preserve old pinned runs and their original identities. Use Paperclip’s normal owner controls to handle an obsolete agent only after that review; do not delete or reassign historical records as part of provisioning. Reconciliation may leave a custom agent name unchanged, so verify its actual name and title in Paperclip and correct them with the owner’s normal controls if needed.
+
+Manual `architecture-improvement` review still requires an authenticated human owner with the relevant supervisor role: `cto-caio` for `select-candidates` and `principal-engineer` for `prioritize-tech-debt`. Existing companies should review and grant those roles to an appropriate owner when manual review is required. An agent cannot substitute for the human in manual mode. These grants do not transfer G4 or G5 approval authority.
 
 ## Requirement and fix
 

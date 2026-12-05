@@ -37,14 +37,14 @@ services:
       PAPERCLIP_AGENT_JWT_SECRET: ${POLYFORGE_REAL_AGENT_JWT_SECRET:?Run node scripts/prepare-real-env.mjs first}
       PAPERCLIP_TOOL_ACTION_SIGNING_SECRET: ${POLYFORGE_REAL_TOOL_ACTION_SIGNING_SECRET:?Run node scripts/prepare-real-env.mjs first}
       POLYFORGE_PACK_ENTRIES: /opt/polyforge/packs/index.mjs
-      POLYFORGE_ADLC_PACK_ENTRY: /opt/polyforge/packs/packs/adlc/index.mjs
+      POLYFORGE_ADLC_PACK_ENTRY: /opt/polyforge/packs/shared/adlc/index.mjs
     depends_on:
       db:
         condition: service_healthy
     volumes:
       - polyforge_real_data:/paperclip
       - ./:/opt/polyforge/plugin:ro
-      - ../PolyForge-Graph-Packs:/opt/polyforge/packs:ro
+      - ../PolyForge-Stacks:/opt/polyforge/packs:ro
       - ./examples/decision-register:/workspace/decision-register
       # Preserve future Codex session evidence across container restarts while
       # keeping the copied authentication file in the private parent tmpfs.

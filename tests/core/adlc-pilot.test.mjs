@@ -9,7 +9,7 @@ import { createSmallChangeGitInspector } from '../../src/host/small-change-git.m
 import { createPackHostAdapterRegistry } from '../../src/plugin/pack-host-support.mjs';
 import { loadSmallChangePilotHost } from '../../src/plugin/small-change-pilot-host.mjs';
 import { packDigest } from '../../src/plugin/pack-snapshot.mjs';
-import { pack, createAdlcHostApi } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
+import { pack, createAdlcHostApi } from '../../../PolyForge-Stacks/shared/adlc/index.mjs';
 
 const owner = { id: 'owner', kind: 'human', roles: ['human-owner', 'cto-caio'], executionId: null };
 const planner = { id: 'planner', kind: 'agent', roles: ['principal-engineer'], executionId: 'plan' };
