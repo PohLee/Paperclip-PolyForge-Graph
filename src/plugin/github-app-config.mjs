@@ -31,6 +31,7 @@ export const githubPublicationProjectProperties = {
   githubAccess: { type: 'string', enum: ['paperclip', 'github-app'], description: 'Use the project GitHub connection for native tasks, or retain a configured GitHub App for background jobs.' },
   githubRepositoryId: idSchema,
   implementationMergeEnabled: gateSchema,
+  defectCaseEvidence: { ...gateSchema, description: 'Show case-level reports from the trusted defect CI check.' },
   evidenceAppId: idSchema,
   regressionCheck: labelSchema, defectCheck: labelSchema, correctionReplayCheck: labelSchema,
   githubAuthors: { type: 'object', additionalProperties: labelSchema },
@@ -92,6 +93,7 @@ export function githubAppConfigErrors(config) {
         !validGitHubId(project.githubRepositoryId) || !repositoryName.test(project.repository ?? ''))) {
       errors.add('github-implementation-binding-incomplete');
     }
+    if (project.defectCaseEvidence !== undefined && typeof project.defectCaseEvidence !== 'boolean') errors.add('github-defect-case-evidence-invalid');
     if (project.evidenceAppId !== undefined && !validGitHubId(project.evidenceAppId)) errors.add('github-evidence-app-invalid');
     if (project.contractPublication !== undefined && !validPublication(project.contractPublication)) {
       errors.add('github-publication-config-invalid');

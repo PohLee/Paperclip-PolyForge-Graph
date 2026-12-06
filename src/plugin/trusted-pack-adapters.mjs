@@ -9,6 +9,7 @@ import { createAdlcHostApi, candidatePayload as adlcCandidatePayload } from '../
 import { createCreativeHostApi, candidatePayload as creativeCandidatePayload, creativeRequiredServicesByGraph } from '../../../PolyForge-Stacks/shared/adlc-creative-team/runtime/host-api.mjs';
 
 export { mergeProducers } from '../../../PolyForge-Stacks/shared/adlc/merge-producers.mjs';
+export { triageSummary, defectCaseReview } from '../../../PolyForge-Stacks/shared/adlc/review-summaries.mjs';
 
 const embeddedPack = typeof __TRUSTED_ADLC_PACK__ === 'string';
 export const adapterBuildMode = embeddedPack ? 'compiled-bundle' : 'source-test';

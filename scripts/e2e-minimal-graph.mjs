@@ -75,6 +75,7 @@ try {
   assert.equal(latest.run.status, 'completed');
   assert.equal(latest.run.nodeStates['triage-disposition'].outcome, 'needs-info');
   assert.equal(latest.run.nodeStates['triage-needs-info'].status, 'completed');
+  assert.deepEqual(latest.triageSummary, { disposition: 'needs-info', questions: ['Which user is affected and what behavior is needed?'] });
   const attempts = Object.entries(latest.run.nodeStates).flatMap(([nodeId, state]) => state.attempts.filter(x => x.actor?.kind === 'agent')
     .map(x => ({ nodeId, agentId: x.actor.id, hostRunId: x.actor.executionId })));
   assert.ok(attempts.length && attempts.every(x => x.hostRunId));

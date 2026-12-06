@@ -21,6 +21,7 @@ import { createGithubPacks, importedPacks } from './github-packs.mjs';
 import { createPackRegistry } from './pack-registry.mjs';
 import { createPackHostAdapterRegistry } from './pack-host-support.mjs';
 import { trustedPackAdapters, adapterBundleDigest, modelSeatRules, mergeProducers } from './trusted-pack-adapters.mjs';
+import { runReviewSummary } from './run-review-summary.mjs';
 import { createCreativeHostServices, findPackageRoot } from './creative-host-services.mjs';
 import { loadSmallChangePilotHost } from './small-change-pilot-host.mjs';
 import { finalizePackRuntimeValidation, getLatestPackRuntimeValidation } from './pack-runtime-recovery-store.mjs';
@@ -682,6 +683,7 @@ async function dashboard(companyId, issueId = null, runId = null, hostActor = nu
       item.nodeId === issueDispatch.node_id && item.phase === 'supervisor' &&
       item.selfReviewRef?.attempt === issueDispatch.attempt)) : [];
   const runDecisions = run && !reviewScope ? await engine.listDecisions({ runId }) : [];
+  const summaries = runReviewSummary(run, runDecisions, reviewScope);
   let github;
   if (run?.input.projectId && !reviewScope && ['adlc', 'creative-team'].includes(run.packId)) {
     try {
@@ -702,6 +704,7 @@ async function dashboard(companyId, issueId = null, runId = null, hostActor = nu
     enabledPacks: (await control.getSetup()).enabledPacks,
     viewer,
     runHostSupport: runHostStatus,
+    ...summaries,
     runDigest: run && !reviewScope ? runValidationDigest(run) : undefined,
     nativeDecisions,
     nativeDecisionError,

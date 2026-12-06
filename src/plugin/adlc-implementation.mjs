@@ -9,7 +9,12 @@ import { createInstallationTokenProvider, githubInspectionPermissions, githubMer
 import { validGitHubId } from './github-app-config.mjs';
 import { createHostGitHubTransport, readGitHubBlob } from './github-http-transport.mjs';
 import { PaperclipStore, table } from './store.mjs';
-import { modelSeatRules } from './trusted-pack-adapters.mjs';
+import { modelSeatRules, defectCaseReview } from './trusted-pack-adapters.mjs';
+
+function checkCaseReport(check) {
+  try { return JSON.parse(check.output?.summary); }
+  catch { return null; }
+}
 
 export function pullPins(body) {
   const blocks = [...body.matchAll(/^\x60{3}polyforge-contract-pins\r?\n([\s\S]*?)^\x60{3}[ \t]*\r?$/gm)];
@@ -222,8 +227,11 @@ export function implementationServices(host, { companyId, run }, engineFor) {
         throw new Error('Fix diff does not match the red-test proof');
       }
       if (red.checkName !== project.defectCheck) throw new Error('Red check must match the project defect check');
-      await trustedCheck(red.redCommit, red.checkName, 'failure');
-      await trustedCheck(headSha, red.checkName, 'success');
+      const failed = await trustedCheck(red.redCommit, red.checkName, 'failure');
+      const passed = await trustedCheck(headSha, red.checkName, 'success');
+      if (project.defectCaseEvidence === true) {
+        return defectCaseReview({ pr, red, proof }, { red: checkCaseReport(failed), green: checkCaseReport(passed) }, 'github-check');
+      }
     },
     async inspectCorrectionPull({ repository, pullNumber, headSha }) {
       const { project, snapshot, trustedCheck } = await connect(repository, pullNumber);

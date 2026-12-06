@@ -332,6 +332,34 @@ function RunLesson({ run, companyId }) {
   </div></details>;
 }
 
+function TriageSummary({ summary }) {
+  if (!summary) return null;
+  return <section className="pfg-section" aria-label="Triage handoff">
+    <h3>Triage · {title(summary.disposition)}</h3>
+    {summary.disposition === 'needs-info' ? <ul>{summary.questions?.map((q, i) => <li key={i}>{q}</li>)}</ul>
+      : summary.disposition === 'closed' ? <p>{summary.reason}</p> : <dl>
+        <dt>Problem</dt><dd>{summary.problem}</dd>
+        <dt>Proposed workflow</dt><dd>{summary.nextGraph}</dd>
+        {summary.rationale && <><dt>Decision reason</dt><dd>{summary.rationale}</dd></>}
+        {summary.deliveryStatus && <><dt>Delivery status</dt><dd>{title(summary.deliveryStatus)}</dd></>}
+        <dt>{summary.deliveryStatus ? 'Proposed owner' : 'Next owner'}</dt><dd>{summary.owner}</dd>
+        <dt>Acceptance</dt><dd>{summary.acceptanceBoundary}</dd>
+        <dt>Evidence</dt><dd>{summary.evidenceRef}</dd>
+      </dl>}
+  </section>;
+}
+
+function DefectCaseReview({ review }) {
+  if (!review) return null;
+  return <section className="pfg-section" aria-label="Defect test evidence">
+    <h3>Defect test evidence · Advisory</h3>
+    <p>{[review.acceptanceId, review.checkName, 'GitHub CI'].filter(Boolean).join(' · ')}</p>
+    {review.status === 'matched' ? <><p>{review.caseId} · {review.assertion}</p>
+      <p>Failed at <code>{review.redCommit}</code><br/>Passed at <code>{review.headSha}</code></p></>
+      : <p>Unverified · {review.reason}</p>}
+  </section>;
+}
+
 function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleReview, onStaleReview }) {
   const navigation = useHostNavigation();
   const action = usePluginAction('graph-command');
@@ -485,6 +513,8 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
     </div><Status value={run.status} /></header>
 
     <Message kind="error">{validationError}</Message>
+    <TriageSummary summary={data.triageSummary} />
+    <DefectCaseReview review={data.defectCaseReview} />
 
     {run.standardRoute ? <section className="pfg-section" aria-label="Standard workflow handoff">
       <h3>{run.standardRoute.targetRunId ? 'Moved to standard implementation' : 'Standard implementation needs attention'}</h3>
