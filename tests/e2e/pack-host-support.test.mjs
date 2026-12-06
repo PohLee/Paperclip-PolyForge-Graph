@@ -12,6 +12,7 @@ import { trustedPackAdapters, adapterBundleDigest, adapterBuildMode } from '../.
 import { createCreativeHostServices } from '../../src/plugin/creative-host-services.mjs';
 import { createPackRuntimeRecovery } from '../../src/plugin/pack-runtime-recovery.mjs';
 import { packDigest } from '../../src/plugin/pack-snapshot.mjs';
+import { projectReviewRun } from '../../src/plugin/review-context.mjs';
 import { pack as installedAdlc } from '../../../PolyForge-Stacks/shared/adlc/index.mjs';
 import { pack as installedCreative } from '../../../PolyForge-Stacks/shared/adlc-creative-team/index.mjs';
 
@@ -113,13 +114,13 @@ test('a defect submission replays its first CI observation and a revised PR gets
     nodes: [{ id: nodeId, type: 'task', role: 'developer', produces: [kind], review: { supervisorRole: 'reviewer' } },
       { id: 'end', type: 'end' }], edges: [{ from: nodeId, to: 'end' }],
   }] };
-  let enabled = true, inspections = 0;
+  let evidenceEnabled = () => true, inspections = 0;
   const binding = runtimeStore();
   const adapters = createPackHostAdapterRegistry({ trustedAdapters: [{ ...trustedPackAdapters[0], packDigest: packDigest(pack) }],
     adapterBundleDigest, runtimeStore: binding, runValidationDigest, systemActorId: 'test.graph',
     hostServices: { services: { async inspectDefectFix({ pr }) {
       inspections++;
-      return enabled ? { status: 'matched', source: 'github-check', headSha: pr.headSha, caseId: 'case-' + inspections } : undefined;
+      return evidenceEnabled() ? { status: 'matched', source: 'github-check', headSha: pr.headSha, caseId: 'case-' + inspections } : undefined;
     } } } });
   const engine = new GraphEngine();
   await engine.registerPack(pack);
@@ -140,21 +141,39 @@ test('a defect submission replays its first CI observation and a revised PR gets
   const [first, concurrent] = await Promise.all([guarded.submitNode(command), guarded.submitNode(command)]);
   assert.deepEqual(concurrent, first);
   assert.equal(first.output.adlcProductMethods.defectCaseReview.headSha, pr.headSha);
-  enabled = false;
+  const current = await guarded.getRun(run.id);
+  const independent = projectReviewRun(current, nodeId, 'supervisor');
+  const candidate = independent.reviewPacket.candidates[0].output.adlcProductMethods;
+  assert.deepEqual(candidate[kind], pr);
+  assert.equal(Object.hasOwn(candidate, 'defectCaseReview'), false);
+  assert.ok(current.nodeStates[nodeId].attempts.at(-1).output.adlcProductMethods.defectCaseReview);
+  evidenceEnabled = () => false;
   assert.deepEqual(await guarded.submitNode(command), first);
   assert.equal(inspections, 2);
   for (const different of [{ output: { edited: true } }, { actor: { ...actor, executionId: 'another' } },
     { expectedDispatch: { runId: run.id, nodeId, attempt: 2, phase: 'produce' } }]) {
     await assert.rejects(guarded.submitNode({ ...command, ...different }), /different Pack request/);
   }
-  const revised = await guarded.recordSelfReview({ runId: run.id, nodeId, actor, artifactVersion: '2',
-    revisedArtifact: { ...artifact, version: '2' }, revisedPayload: { ...pr, version: '2', headSha: 'b'.repeat(40) } });
+  const revision = { runId: run.id, nodeId, actor, artifactVersion: '2', idempotencyKey: 'revise-v2',
+    revisedArtifact: { ...artifact, version: '2' }, revisedPayload: { ...pr, version: '2', headSha: 'b'.repeat(40) } };
+  // The project enables evidence between the two observations on the same revised head.
+  evidenceEnabled = () => inspections > 3;
+  const [revised, concurrentRevision] = await Promise.all([guarded.recordSelfReview(revision), guarded.recordSelfReview(revision)]);
+  assert.deepEqual(concurrentRevision, revised);
+  assert.deepEqual(await guarded.recordSelfReview(revision), revised);
+  for (const change of [{ fixes: ['other fix'] }, { actor: { ...actor, executionId: 'other' } },
+    { expectedDispatch: { runId: run.id, nodeId, attempt: 2, phase: 'self' } }]) {
+    await assert.rejects(guarded.recordSelfReview({ ...revision, ...change }), /different Pack request/);
+  }
   assert.equal(revised.output.adlcProductMethods[kind].headSha, 'b'.repeat(40));
   assert.equal(Object.hasOwn(revised.output.adlcProductMethods, 'defectCaseReview'), false);
-  assert.equal(inspections, 3);
+  assert.equal(inspections, 4);
   const legacyState = await engine.store.read();
   delete legacyState.idempotency[`node:${run.id}:${nodeId}:submit-v1`].hostRequestDigest;
+  delete legacyState.idempotency[`self:${run.id}:${nodeId}:revise-v2`].hostRequestDigest;
   await engine.store.write(legacyState, legacyState.revision);
+  assert.deepEqual(await guarded.recordSelfReview(revision), revised);
+  await assert.rejects(guarded.recordSelfReview({ ...revision, fixes: ['other fix'] }), /different request/);
   assert.deepEqual(await guarded.submitNode(command), first);
   await assert.rejects(guarded.submitNode({ ...command, output: { edited: true } }), /different request/);
 });

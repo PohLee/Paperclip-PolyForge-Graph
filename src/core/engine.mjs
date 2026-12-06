@@ -746,10 +746,10 @@ export class GraphEngine {
           if (saved.dispatch && fingerprint(saved.dispatch) !== fingerprint(request?.expectedDispatch)) {
             throw new Error('Idempotency key belongs to a different Graph dispatch');
           }
-          // Accept old insertion-order fingerprints written before canonicalization.
-          // Concurrent defect submissions can observe two CI reruns for one identical caller request.
-          const sameHostSubmission = key.startsWith('node:') && hostRequestDigest && saved.hostRequestDigest === hostRequestDigest;
-          if (!sameHostSubmission && fingerprint(JSON.parse(saved.fingerprint)) !== requestFingerprint) throw new Error('Idempotency key reused with different request or actor');
+          // A retry can observe a different CI result for the same authenticated Pack command.
+          // Receipts without a host digest still require the full validated command to match.
+          const sameHostRequest = hostRequestDigest && saved.hostRequestDigest === hostRequestDigest;
+          if (!sameHostRequest && fingerprint(JSON.parse(saved.fingerprint)) !== requestFingerprint) throw new Error('Idempotency key reused with different request or actor');
           if (key.startsWith('child-start:') && state.runs[request.runId]?.nodeStates?.[request.nodeId]?.childRunId !== saved.runId) {
             throw new Error('Child workflow attempt was invalidated');
           }

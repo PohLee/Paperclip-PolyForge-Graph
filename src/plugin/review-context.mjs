@@ -17,10 +17,14 @@ export function reviewPacket(run, nodeId, phase = 'work', { includeSupervisorReq
   const candidates = candidateIds.map(id => {
     const state = run.nodeStates[id];
     const attempt = state?.attempts?.at(-1);
+    const output = copy(attempt?.output ?? state?.output ?? null);
+    if (run.packId === 'adlc' && run.graph.id === 'bug-fast-lane' && id === 'integrate-candidate') {
+      delete output?.adlcProductMethods?.defectCaseReview;
+    }
     return {
       nodeId: id, status: state?.status ?? 'pending',
       artifacts: copy(state?.artifacts ?? attempt?.artifacts ?? []),
-      output: copy(attempt?.output ?? state?.output ?? null),
+      output,
       evidence: copy(attempt?.evidence ?? state?.evidence ?? []),
     };
   });

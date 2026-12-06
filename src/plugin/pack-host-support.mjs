@@ -224,8 +224,9 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
       // whose expectedRunDigest precondition rejects a concurrent change.
       const capturedRun = structuredClone(run);
       let hostRequestDigest, legacyDefectReceipt;
-      const defectSubmission = methodName === 'submitNode' && run.packId === 'adlc' &&
+      const defectIntegration = run.packId === 'adlc' &&
         run.graph.id === 'bug-fast-lane' && run.graph.version === '0.1.1' && args.nodeId === 'integrate-candidate';
+      const defectSubmission = methodName === 'submitNode' && defectIntegration;
       if ((methodName === 'recordSelfReview' || defectSubmission) && args.idempotencyKey) {
         hostRequestDigest = packRequestDigest(args);
         const key = defectSubmission ? `node:${args.runId}:${args.nodeId}:${args.idempotencyKey}`
@@ -235,8 +236,8 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
           if (receipt.hostRequestDigest !== hostRequestDigest) throw new Error('Idempotency key reused with different Pack request or actor');
           return structuredClone(receipt.result);
         }
-        if (receipt && defectSubmission) legacyDefectReceipt = receipt;
-        else if (receipt) {
+        if (defectIntegration) legacyDefectReceipt = receipt;
+        if (receipt && methodName === 'recordSelfReview') {
           const previous = previousSelfReviewNode(receipt);
           if (previous) capturedRun.nodeStates[args.nodeId] = previous;
         }
@@ -250,10 +251,11 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
         if (property === methodName && hostRequestDigest) return checked => {
           // Older receipts only fingerprint the validated command. Restore its recorded advisory
           // after validation so Core still compares all caller-controlled fields on replay.
-          if (legacyDefectReceipt && checked.output?.adlcProductMethods) {
+          const methods = (defectSubmission ? checked.output : checked.revisedOutput)?.adlcProductMethods;
+          if (legacyDefectReceipt && methods) {
             const recorded = legacyDefectReceipt.result?.output?.adlcProductMethods?.defectCaseReview;
-            if (recorded) checked.output.adlcProductMethods.defectCaseReview = recorded;
-            else delete checked.output.adlcProductMethods.defectCaseReview;
+            if (recorded) methods.defectCaseReview = recorded;
+            else delete methods.defectCaseReview;
           }
           return target[property]({ ...checked, ...(preserveDigest ? { expectedRunDigest } : {}),
             expectedDispatch: args.expectedDispatch }, { hostRequestDigest });
