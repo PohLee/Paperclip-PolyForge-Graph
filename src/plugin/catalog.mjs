@@ -34,9 +34,7 @@ async function configuredEntries(root) {
   return entries.map(entry => resolve(root, entry));
 };
 const fallbackEntries = (root) => [
-  resolve(root, '../PolyForge-Graph-Packs/index.mjs'),
-  resolve(root, '../Paperclip-PolyForge-Graph-ADLC/index.mjs'),
-  resolve(root, '../packs/index.mjs'),
+  resolve(root, '../PolyForge-Stacks/index.mjs'),
 ];
 
 export const resourceKey = (packId, localId) => `${packId}:${localId}`;

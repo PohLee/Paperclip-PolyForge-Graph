@@ -1,7 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { GraphEngine, runValidationDigest } from '../../src/core/index.mjs';
-import { resolvePendingHuman, rejectHumanGateAsWrongAgent } from '../../scripts/e2e-workflow-composition.mjs';
+import { resolvePendingHuman, rejectHumanGateAsWrongAgent, revalidateAssurance } from '../../scripts/e2e-workflow-composition.mjs';
+
+test('assurance recovery submits the completed run and records only a valid result', async () => {
+  const calls = [], stages = [];
+  const invoke = async (...args) => { calls.push(args); return { data: { valid: true, status: 'valid', issues: [],
+    validatedSubjectRefs: [{ id: 'subject', version: 'v1' }], validationToken: 'private-token' } }; };
+  await revalidateAssurance('root-issue', 'run-1', 'coverage', invoke, async (stage, details) => stages.push({ stage, ...details }));
+  assert.equal(calls[0][0], 'POST');
+  assert.match(calls[0][1], /issues\/root-issue\/graph$/);
+  assert.equal(calls[0][2].operation, 'revalidate-run');
+  assert.equal(calls[0][2].runId, 'run-1');
+  assert.equal(stages[0].validatedSubjectCount, 1);
+  assert.equal(JSON.stringify(stages).includes('private-token'), false);
+  await assert.rejects(revalidateAssurance('root-issue', 'run-1', 'coverage', async () => ({ data: {
+    valid: false, status: 'invalid', issues: [{ code: 'bad-evidence' }] } }), async () => assert.fail('Invalid recovery must not be recorded as valid')),
+  /failed host revalidation.*bad-evidence/);
+});
 
 const owner = { id: 'owner', kind: 'human', roles: ['owner', 'human-owner'] };
 const worker = { id: 'worker', kind: 'agent', roles: ['maker'], executionId: 'host-execution' };

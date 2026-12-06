@@ -9,7 +9,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
-const localPack = (await import(pathToFileURL(resolve(root, '..', 'PolyForge-Graph-Packs', 'packs', 'adlc', 'index.mjs')).href)).pack;
+const localPack = (await import(pathToFileURL(resolve(root, '..', 'PolyForge-Stacks', 'shared', 'adlc', 'index.mjs')).href)).pack;
 const stateDir = resolve(root, process.env.POLYFORGE_E2E_STATE_DIR || '.e2e');
 const base = (process.env.POLYFORGE_E2E_BASE_URL || 'http://localhost:3310').replace(/\/$/, '');
 const authOrigin = process.env.POLYFORGE_E2E_AUTH_ORIGIN || 'http://localhost:3100';

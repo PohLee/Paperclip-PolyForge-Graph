@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { GraphEngine, runValidationDigest } from '../../src/core/index.mjs';
-import { pack } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
+import { pack } from '../../../PolyForge-Stacks/shared/adlc/index.mjs';
 
 const owner = { id: 'owner', kind: 'human', roles: ['human-owner', 'cpo'] };
 const system = { id: 'graph', kind: 'system', roles: [] };

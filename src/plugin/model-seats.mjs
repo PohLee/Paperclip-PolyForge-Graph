@@ -22,9 +22,9 @@ function choices({ seat, layers, boundAgent, agents, project, rules, pinned, fai
     .map((profile, index) => ({ ...requested, ...profile, fallbackIndex: (pinned?.fallbackIndex ?? -1) + index + 1 })) : [requested];
   return configurations.flatMap(profile => {
     const available = agent => agent && !['paused', 'terminated', 'error'].includes(agent.status);
-    const matching = profile.harness
-      ? [boundAgent, ...agents.filter(agent => agent.id !== boundAgent?.id)].filter(agent => available(agent) && agent.adapterType === profile.harness)
-      : [boundAgent].filter(available);
+    const eligible = profile.harness || seat.declaration.distinctVendor
+      ? [boundAgent, ...agents.filter(agent => agent.id !== boundAgent?.id)] : [boundAgent];
+    const matching = eligible.filter(agent => available(agent) && (!profile.harness || agent.adapterType === profile.harness));
     return matching.map(agent => {
       const resolved = rules.resolveSeatOrder({ paperclipAgent: agentSettings(agent), ...layers,
         ...(failure ? { runOverride: profile } : {}) });
@@ -37,7 +37,9 @@ function choices({ seat, layers, boundAgent, agents, project, rules, pinned, fai
         ...(profile.model !== undefined ? { model } : {}),
         ...(resolved.reasoning !== undefined ? { [effortField]: resolved.reasoning } : {}),
       };
+      const identity = project.modelIdentities?.[model];
       return { name: seat.name, vendor, agentId: agent.id, requested: resolved, adapterConfig,
+        ...(identity && { identity: { family: identity.family, version: identity.version } }),
         fallbackIndex: profile.fallbackIndex, fallbackReason, actual: { harness: 'unverified', model: 'unverified' } };
     }).filter(Boolean);
   });
@@ -48,26 +50,32 @@ export function planModelSeats({ seats, agents, project = {}, rules, pinned = {}
     agents: agents.filter(agent => (seat.roleAgentIds ?? [seat.boundAgentId]).includes(agent.id)), project, rules,
     boundAgent: agents.find(agent => agent.id === seat.boundAgentId),
     pinned: pinned[seat.name], failure: failureBySeat[seat.name] }));
-  function assign(index, selected) {
+  function* assignments(index, selected) {
     if (index === seats.length) {
-      try {
-        for (const { declaration } of seats) {
-          const constraintNeedsVendor = declaration.distinctVendor || declaration.judgeVendorNotIn?.length;
-          if (constraintNeedsVendor && selected.some(seat => !seat.vendor)) return null;
-          rules.checkSeatConstraints(selected.map(seat => ({ ...seat, vendor: seat.vendor ?? 'unverified' })), declaration);
-        }
-        return selected;
-      } catch {
-        return null;
-      }
+      yield selected;
+      return;
     }
-    for (const option of options[index]) {
-      const result = assign(index + 1, [...selected, option]);
-      if (result) return result;
-    }
-    return null;
+    for (const option of options[index]) yield* assignments(index + 1, [...selected, option]);
   }
-  return assign(0, []);
+  function valid(selected, relaxVendor = false) {
+    try {
+      for (const { declaration } of seats) {
+        if ((declaration.distinctVendor || declaration.judgeVendorNotIn?.length) &&
+            selected.some(seat => !seat.vendor || seat.vendor.trim().toLowerCase() === 'unverified')) return false;
+        rules.checkSeatConstraints(selected.map(seat => ({ ...seat, vendor: seat.vendor ?? 'unverified' })),
+          relaxVendor && declaration.distinctVendor ? { ...declaration, distinctVendor: false } : declaration);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  const teams = assignments(0, []);
+  if (seats.some(seat => seat.declaration.distinctVendor) && rules.selectReviewTeam) {
+    return rules.selectReviewTeam(teams, valid);
+  }
+  for (const team of teams) if (valid(team)) return team;
+  return null;
 }
 
 export function seatUnavailable(declaration, firstWaitAt, now) {

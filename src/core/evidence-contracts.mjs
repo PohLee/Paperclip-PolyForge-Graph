@@ -178,6 +178,7 @@ function triageHandoff(state, graph, input) {
   const source = Object.values(state.runs).find(run => run.graph.id === 'request-triage' &&
     run.nodeStates['assess-request']?.artifacts?.some(item => item.id === ref.artifactId && item.version === ref.version));
   if (!source || source.status !== 'completed' || source.nodeStates['triage-disposition']?.outcome !== 'ready' ||
+      source.nodeStates['triage-ready']?.status !== 'completed' || source.nodeStates.g1?.outcome === 'hold' ||
       source.nodeStates['assess-request'].output?.brief?.nextGraph !== graph.id) {
     throw new Error('Triage handoff needs a ready report routed to this Graph');
   }

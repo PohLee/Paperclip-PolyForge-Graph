@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { assertNegativeResult, assertActiveDispatch } from './e2e-minimal-helpers.mjs';
 
 export function triageSubmission({ graphRunId, requestId, companyId, decisionId }) {
-  const artifacts = ['triage_report', 'request_brief'].map(kind => ({ kind, id: `${graphRunId}-${kind}`, version: 'v1' }));
+  const artifacts = ['triage_report', 'request_brief', 'grill_record'].map(kind => ({ kind, id: `${graphRunId}-${kind}`, version: 'v1' }));
   const brief = { id: artifacts[1].id, version: 'v1', sourceRef: `paperclip://issue/${requestId}`,
     literalAsk: 'Clarify an unspecified dashboard request', underlyingProblem: 'The request does not identify its user',
     problemStatus: 'reported', affectedUser: 'unknown', desiredOutcome: 'Clarify the requested dashboard',
@@ -16,7 +16,10 @@ export function triageSubmission({ graphRunId, requestId, companyId, decisionId 
     disposition: 'needs-info', duplicateCheck: { result: 'none', sourceRef: `paperclip://company-issues/${companyId}` },
     priorDecisionCheck: { result: 'none', sourceRef: `paperclip://graph-run/${graphRunId}` },
     claimCheck: { result: 'not-applicable', sourceRef: `paperclip://issue/${requestId}` },
-    questions: ['Which user is affected and what behavior is needed?'] }, artifacts, payloads: { request_brief: brief },
+    questions: ['Which user is affected and what behavior is needed?'] }, artifacts, payloads: { request_brief: brief,
+      grill_record: { id: artifacts[2].id, version: 'v1', itemId: requestId, itemVersion: 'v1',
+        sentAt: '2026-01-01T00:00:00Z', asOf: '2026-01-04T00:00:00Z', status: 'needs-info', factualAnswers: [],
+        humanQuestions: [{ question: 'Which user is affected?', suggestedAnswer: 'Confirm with reporter', productDirection: true, answered: false }] } },
     decisionIds: [decisionId], evidence: [{ kind: 'fixture_result', subjectRefs: artifacts.map(x => ({ artifactId: x.id, version: x.version })) }] };
 }
 
@@ -44,10 +47,16 @@ export async function runFixture(env = process.env) {
   const checkedOut = (await call('GET', `/api/issues/${issueId}`)).data;
   assert.equal(checkedOut.assigneeAgentId, agentId);
   assert.equal(checkedOut.checkoutRunId, hostRunId);
+  // The isolated host requests a follow-up heartbeat when a process exits
+  // without an issue update. Record the synthetic checkout before submission
+  // can close the issue. Keep the exact three-dispatch assertion in the driver.
+  await call('POST', `/api/issues/${issueId}/comments`, {
+    body: `Synthetic triage fixture checked out ${nodeId}, attempt ${attempt}. Graph evidence follows in the signed callback.`,
+  });
   const path = `/api/plugins/pohlee.polyforge-graph/api/issues/${issueId}/graph`;
   const read = async () => (await call('GET', `${path}?runId=${graphRunId}`)).data;
   const dashboard = await read(), node = dashboard.run.graph.nodes.find(item => item.id === nodeId);
-  if (dashboard.run.graph.id !== 'request-triage' || dashboard.run.graph.version !== '0.2.0' || dashboard.run.packVersion !== '0.3.2') throw new Error('Unexpected Graph or Pack version');
+  if (dashboard.run.graph.id !== 'request-triage' || dashboard.run.graph.version !== '0.2.2' || dashboard.run.packVersion !== '1.0.0') throw new Error('Unexpected Graph or Pack version');
   const phase = issue.title?.endsWith(' review') ? 'supervisor' : 'work';
   const command = (operation, fields, suffix = '') => ({ operation, runId: graphRunId, nodeId, ...fields,
     idempotencyKey: `v1:${graphRunId}:${nodeId}:${attempt}:${phase}:${operation}:${suffix}` });

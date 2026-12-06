@@ -36,7 +36,7 @@ services:
       PAPERCLIP_AGENT_JWT_SECRET: ${POLYFORGE_AGENT_JWT_SECRET:?Run node scripts/prepare-e2e-env.mjs first}
       PAPERCLIP_TOOL_ACTION_SIGNING_SECRET: ${POLYFORGE_TOOL_ACTION_SIGNING_SECRET:?Run node scripts/prepare-e2e-env.mjs first}
       POLYFORGE_PACK_ENTRIES: /opt/polyforge/packs/index.mjs
-      POLYFORGE_ADLC_PACK_ENTRY: /opt/polyforge/packs/packs/adlc/index.mjs
+      POLYFORGE_ADLC_PACK_ENTRY: /opt/polyforge/packs/shared/adlc/index.mjs
       POLYFORGE_FIXTURE_AGENT_SCRIPT: /opt/polyforge/plugin/scripts/e2e-fixture-agent.mjs
     depends_on:
       db:
@@ -44,7 +44,7 @@ services:
     volumes:
       - polyforge_data:/paperclip
       - ./:/opt/polyforge/plugin:ro
-      - ../PolyForge-Graph-Packs:/opt/polyforge/packs:ro
+      - ../PolyForge-Stacks:/opt/polyforge/packs:ro
     pids_limit: 2048
     stop_grace_period: 90s
 

@@ -70,7 +70,7 @@ async function main() {
   const candidate = resolve(process.argv[2] ?? '.');
   const archive = resolve(process.argv[3] ?? '.e2e/workflow-composition-candidate.tgz');
   const evidence = resolve(process.argv[4] ?? '.e2e/workflow-composition-evidence.json');
-  const packs = resolve(process.argv[5] ?? '../PolyForge-Graph-Packs');
+  const packs = resolve(process.argv[5] ?? '../PolyForge-Stacks');
   // Operator config is outside the immutable runtime manifest. Place it in the
   // disposable extracted candidate so Kiri need not create a nested mount point
   // under an already read-only bind mount. Never replace an existing config.

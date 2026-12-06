@@ -8,7 +8,7 @@ import { selectableRunPacks } from '../../src/core/pack-activation.mjs';
 import manifest from '../../src/plugin/manifest.mjs';
 import plugin from '../../src/plugin/worker.mjs';
 import { createSeatDispatch } from '../../src/plugin/seat-dispatch.mjs';
-import * as seatRules from '../../../PolyForge-Graph-Packs/packs/adlc/product-method-contracts.mjs';
+import * as seatRules from '../../../PolyForge-Stacks/shared/adlc/product-method-contracts.mjs';
 
 test('New run preserves catalog and single-Pack fallbacks when the legacy response omits activation', () => {
   const current = { id: 'planning', version: '2.0.0' };

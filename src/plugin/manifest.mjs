@@ -21,7 +21,7 @@ const managedSkills = catalog.flatMap((pack) => Object.values(pack.skills ?? {})
 })));
 const managedAgents = catalog.flatMap((pack) => Object.values(pack.roles ?? {}).map((role) => ({
   agentKey: resourceKey(pack.id, role.id),
-  displayName: `${pack.id} · ${role.name}`,
+  displayName: pack.id === 'adlc' && role.id === 'cto-caio' ? role.name : `${pack.id} · ${role.name}`,
   role: role.id,
   title: role.name,
   capabilities: role.capabilityRequirements.join(', '),
@@ -64,7 +64,10 @@ const manifest = {
     properties: {
       githubApp: githubAppSchema,
       adlcProjects: { type: 'object', additionalProperties: {
-        type: 'object', properties: githubPublicationProjectProperties,
+        type: 'object', properties: { ...githubPublicationProjectProperties,
+          modelIdentities: { type: 'object', description: 'Trusted model IDs mapped to canonical family and optional version for independent review.',
+            additionalProperties: { type: 'object', required: ['family'], properties: { family: { type: 'string' }, version: { type: 'string' } } } },
+        },
       } },
       adlcProfiles: { type: 'object', additionalProperties: { type: 'object' } },
     },

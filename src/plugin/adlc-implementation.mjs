@@ -156,7 +156,9 @@ export function implementationServices(host, { companyId, run }, engineFor) {
         "AND d.attempt=$4 AND h.id=$5 AND h.agent_id=$6 AND d.agent_id=h.agent_id",
         [companyId, run.id, nodeId, attempt, actor.executionId, actor.id]);
       const model = rows[0]?.model;
-      return model && model === selection.requested?.model ? { model, vendor: selection.vendor } : null;
+      return model && model === selection.requested?.model ? { model, vendor: selection.vendor,
+        ...(selection.identity && { identity: selection.identity }),
+        ...(selection.diversity && { diversity: selection.diversity }) } : null;
     },
     async confirmDeveloperExecutions({ nodeId, assignments, actor }) {
       const children = await host.db.query('SELECT h.id AS execution_id, h.agent_id, i.id AS issue_id, i.title FROM ' +

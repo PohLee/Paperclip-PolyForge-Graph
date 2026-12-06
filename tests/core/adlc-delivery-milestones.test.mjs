@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { GraphEngine } from '../../src/core/index.mjs';
-import { pack } from '../../../PolyForge-Graph-Packs/packs/adlc/index.mjs';
+import { pack } from '../../../PolyForge-Stacks/shared/adlc/index.mjs';
 import { triageSubmission } from '../../scripts/e2e-minimal-fixture-agent.mjs';
 
 const owner = { kind: 'human', id: 'owner', roles: ['human-owner'] };
@@ -73,6 +73,7 @@ test('accepted ADLC intake refreshes the same issue across runs only for fresh a
       requestId: input.source_request.id, decisionId: decision.id });
     for (const artifact of submission.artifacts) artifact.version = version;
     submission.payloads.request_brief.version = version;
+    submission.payloads.grill_record.version = version;
     for (const ref of submission.evidence[0].subjectRefs) ref.version = version;
     await engine.submitNode({ ...scope, actor: productOwner, ...submission });
     await engine.recordSelfReview({ ...scope, actor: productOwner, artifactVersion: version });
@@ -95,7 +96,7 @@ test('accepted ADLC intake refreshes the same issue across runs only for fresh a
   await assess(triage.id, 'accept', 'v2');
   const original = await engine.getDeliveryStatus(triage.id);
   assert.deepEqual(original.acceptedMilestones.map(item => item.nodeId), ['assess-request']);
-  assert.deepEqual(original.acceptedMilestones[0].artifacts.map(item => item.kind), ['triage_report', 'request_brief']);
+  assert.deepEqual(original.acceptedMilestones[0].artifacts.map(item => item.kind), ['triage_report', 'request_brief', 'grill_record']);
 
   const requirements = await start('requirements-baseline');
   time += 1_133_220; // Total active time on this issue now matches the reported 1,805,220 ms.

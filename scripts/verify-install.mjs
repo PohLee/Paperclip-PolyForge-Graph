@@ -89,7 +89,7 @@ for (const entry of reporting.assignments) {
 }
 const organization = snapshot.setup.organization;
 assert.equal(organization.ceo.id, snapshot.config.roleBindings.ceo);
-assert.deepEqual(organization.domainHeads.map(head => head.domain).sort(), ['engineering', 'marketing', 'product']);
+assert.deepEqual(organization.domainHeads.map(head => head.domain).sort(), ['engineering', 'product']);
 const fixture = { companyId, projectId: project.id, issueId: issue.id,
   agentId: snapshot.config.roleBindings['adlc:product-owner'], ceoId: organization.ceo.id,
   reportingAssignments: reporting.assignments.length, domainHeads: organization.domainHeads.map(head => head.domain),
