@@ -64,6 +64,7 @@ async function fixture(root, marker, mergeProducers = []) {
     pack.roles.maker.name = marker;`);
   await write(join(root, 'shared/adlc-creative-team/index.mjs'), `export const pack=${JSON.stringify(creative)};`);
   await write(join(root, 'shared/adlc/merge-producers.mjs'), `export const mergeProducers=${JSON.stringify(mergeProducers)};`);
+  await write(join(root, 'shared/adlc/review-summaries.mjs'), 'export const triageSummary = () => "from-B", defectCaseReview = () => "from-B";');
   await write(join(root, 'shared/adlc/runtime/host-api.mjs'), `import { pack } from '../index.mjs'; export function createAdlcHostApi(){return pack.roles.maker.name;} export function candidatePayload(){return null;}`);
   await write(join(root, 'shared/adlc-creative-team/runtime/host-api.mjs'), `export function createCreativeHostApi(){return '${marker}';} export const creativeRequiredServicesByGraph={}; export function candidatePayload(){return null;}`);
   await write(join(root, 'index.mjs'), `import {pack as a} from './shared/adlc/index.mjs'; import {pack as c} from './shared/adlc-creative-team/index.mjs'; export const packs=[a,c]; export function verifyStackSource() {}`);

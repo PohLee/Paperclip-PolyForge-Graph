@@ -103,11 +103,11 @@ test('choosing Paperclip for a project never falls back to a company verifier cr
   await assert.rejects(implementationServices(host, { companyId, run }).inspectCorrectionPull(pr), /does not expose project GitHub API/);
 });
 
-function inspector() {
+function inspector(options = {}) {
   const observation = { appId: project.evidenceAppId, redResult: 'failure', changed: [fixPath], replayHead: head };
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const host = { db: { namespace: 'plugin_test' }, secrets: { resolve: async () => privateKey.export({ type: 'pkcs8', format: 'pem' }) },
-    config: { get: async () => ({ githubApp: app, adlcProjects: { p: project } }) }, http: { fetch: async (url, options) => {
+    config: { get: async () => ({ githubApp: app, adlcProjects: { p: { ...project, ...options } } }) }, http: { fetch: async (url, options) => {
       const { pathname } = new URL(url);
       if (pathname.endsWith('/access_tokens')) {
         assert.deepEqual(JSON.parse(options.body), { repository_ids: [42], permissions: githubInspectionPermissions });
@@ -132,7 +132,8 @@ function inspector() {
         const sha = path.split('/')[1];
         const common = { head_sha: sha, app: { id: observation.appId }, status: 'completed' };
         return Response.json({ total_count: 2, check_runs: [
-          { ...common, id: 123, name: 'defect', conclusion: sha === red ? observation.redResult : 'success' },
+          { ...common, id: 123, name: 'defect', conclusion: sha === red ? observation.redResult : 'success',
+            output: { summary: observation.summaries?.[sha] } },
           { ...common, name: 'replay', conclusion: 'success', output: { summary: JSON.stringify({
             headSha: observation.replayHead, touchesGovernance: false, historicalChecks: [{ result: 'fail' }],
           }) } },
@@ -146,12 +147,34 @@ function inspector() {
 test('bug fix proof binds failed and passing trusted checks to the actual commits and immutable test paths', async () => {
   const { services, observation } = inspector();
   const input = { pr, red: { redCommit: red, testPaths: [testPath], checkName: 'defect' }, proof: { changedPaths: [fixPath] } };
-  await services.inspectDefectFix(input);
+  assert.equal(await services.inspectDefectFix(input), undefined);
   observation.redResult = 'success';
   await assert.rejects(services.inspectDefectFix(input), /trusted CI result/);
   observation.redResult = 'failure';
   observation.changed.push(testPath);
   await assert.rejects(services.inspectDefectFix(input), /red-test proof/);
+});
+
+test('defect case evidence is advisory and bound to both publisher checks and their assertion', async () => {
+  const { services, observation } = inspector({ defectCaseEvidence: true });
+  const input = { pr, red: { redCommit: red, testPaths: [testPath], checkName: 'defect' },
+    proof: { changedPaths: [fixPath], redCommit: red, defectAcceptanceId: 'DEFECT-1' } };
+  const report = { acceptanceId: 'DEFECT-1', caseId: 'export-large', assertion: 'export completes',
+    checkName: 'defect', executed: true };
+  const green = { ...report, headSha: head, result: 'passed' };
+  observation.summaries = { [red]: JSON.stringify({ ...report, headSha: red, result: 'failed' }), [head]: JSON.stringify(green) };
+  const result = await services.inspectDefectFix(input);
+  assert.deepEqual([result.status, result.source, result.assertion, result.redCommit, result.headSha],
+    ['matched', 'github-check', report.assertion, red, head]);
+  for (const change of [{ caseId: 'another' }, { assertion: 'another' }, { executed: false },
+    { headSha: red }, { result: 'skipped' }, { acceptanceId: 'other' }, { checkName: 'other' }]) {
+    observation.summaries[head] = JSON.stringify({ ...green, ...change });
+    assert.equal((await services.inspectDefectFix(input)).status, 'unverified');
+  }
+  observation.summaries[head] = 'ordinary human-readable CI output';
+  assert.equal((await services.inspectDefectFix(input)).status, 'unverified');
+  observation.redResult = 'success';
+  await assert.rejects(services.inspectDefectFix(input), /trusted CI result/);
 });
 
 test('compatibility proof must be the named successful check on the exact head from the project CI app', async () => {

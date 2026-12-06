@@ -26,6 +26,18 @@ For G2, the reference profile checks the PRD, `acceptance.feature`, optional `in
 
 Start G3 with `g3-visual-contract@0.1.2` and supply exactly one product pin in `contract_pins`. Copy the run's pins into the design publication request. Merge discovery rejects missing or different request pins with `contract-pins-mismatch`. G3 verification requires a valid product receipt and reports `contract-product-missing` when it cannot resolve one.
 
+## Optional defect case evidence
+
+For a project with a trusted `defectCheck` and `evidenceAppId`, enable `adlcProjects.<projectId>.defectCaseEvidence` to display assertion-level evidence in the bug fast lane run details. This uses the existing CI results and has no effect on gate or merge policy. Leave the option unset for other projects.
+
+Publish one JSON object as the GitHub check run's `output.summary` on each commit. For example:
+
+```json
+{"headSha":"<full commit SHA>","checkName":"defect","acceptanceId":"DEFECT-42","caseId":"export.large","executed":true,"assertion":"all requested rows are exported","result":"failed"}
+```
+
+Generate these fields from the actual test report. On the green commit use its SHA and `passed` for the same case and assertion. Use the fix proof's BDD ID when present, otherwise its DEFECT acceptance ID. A missing case, setup error, skipped assertion, or mismatched report yields unverified case evidence. Existing requirements for trusted CI, frozen tests and the current PR still apply.
+
 ## Optional required check
 
 After the App posts its first status, add or edit a ruleset or branch protection for `main`. Under **Require status checks to pass**, select the context for the gate from the table and set the expected source to the PolyForge GitHub App. Require a context directly when every PR covered by the rule is a proposal for that gate. [GitHub ruleset status checks](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets) · [GitHub branch protection](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)

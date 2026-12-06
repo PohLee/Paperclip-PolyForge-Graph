@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const modules = new Map([
+  ['../../../PolyForge-Stacks/shared/adlc/review-summaries.mjs', 'shared/adlc/review-summaries.mjs'],
   ['../../../PolyForge-Stacks/shared/adlc/merge-producers.mjs', 'shared/adlc/merge-producers.mjs'],
   ['../../../PolyForge-Stacks/shared/adlc/product-method-contracts.mjs', 'shared/adlc/product-method-contracts.mjs'],
   ['../../../PolyForge-Stacks/shared/adlc/runtime/technical-workflow.mjs', 'shared/adlc/runtime/technical-workflow.mjs'],
