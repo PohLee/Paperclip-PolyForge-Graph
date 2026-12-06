@@ -105,6 +105,60 @@ test('installed ADLC adapter validates output before real Core mutation and pins
   assert.equal((await coreStore.read()).revision, before.revision);
 });
 
+test('a defect submission replays its first CI observation and a revised PR gets a fresh observation', async () => {
+  const nodeId = 'integrate-candidate', kind = 'implementation_pr';
+  const pack = { id: 'adlc', version: installedAdlc.version,
+    decisionRules: [{ type: 'review', mode: 'manual', allowedKinds: ['human'], allowedRoles: ['reviewer'] }], graphs: [{
+    id: 'bug-fast-lane', version: '0.1.1', start: nodeId,
+    nodes: [{ id: nodeId, type: 'task', role: 'developer', produces: [kind], review: { supervisorRole: 'reviewer' } },
+      { id: 'end', type: 'end' }], edges: [{ from: nodeId, to: 'end' }],
+  }] };
+  let enabled = true, inspections = 0;
+  const binding = runtimeStore();
+  const adapters = createPackHostAdapterRegistry({ trustedAdapters: [{ ...trustedPackAdapters[0], packDigest: packDigest(pack) }],
+    adapterBundleDigest, runtimeStore: binding, runValidationDigest, systemActorId: 'test.graph',
+    hostServices: { services: { async inspectDefectFix({ pr }) {
+      inspections++;
+      return enabled ? { status: 'matched', source: 'github-check', headSha: pr.headSha, caseId: 'case-' + inspections } : undefined;
+    } } } });
+  const engine = new GraphEngine();
+  await engine.registerPack(pack);
+  const pins = [{ section: 'product', contractId: 'C1', commit: 'f'.repeat(40) }];
+  const state = await engine.store.read();
+  state.audit.push({ kind: 'contract.merged', projectId: 'project', section: 'product', contractId: 'C1',
+    mergeCommitSha: pins[0].commit, supersedes: null });
+  await engine.store.write(state, state.revision);
+  const actor = { id: 'developer', kind: 'agent', roles: ['developer'], executionId: 'dev-1' };
+  const run = await engine.startRun({ packId: pack.id, packVersion: pack.version, graphId: pack.graphs[0].id,
+    input: { projectId: 'project', contract_pins: pins }, actor: { kind: 'human', id: 'owner', roles: ['human-owner'] } });
+  await binding.record('company', run.id, adapters.resolve(pack).identity);
+  const guarded = adapters.withEngine(engine, 'company', [pack]);
+  const artifact = { kind, id: 'pr-1', version: '1' };
+  const pr = { id: artifact.id, version: artifact.version, repository: 'team/app', pullNumber: 1,
+    headSha: 'a'.repeat(40), contract_pins: pins };
+  const command = { runId: run.id, nodeId, actor, idempotencyKey: 'submit-v1', payloads: { [kind]: pr }, artifacts: [artifact] };
+  const [first, concurrent] = await Promise.all([guarded.submitNode(command), guarded.submitNode(command)]);
+  assert.deepEqual(concurrent, first);
+  assert.equal(first.output.adlcProductMethods.defectCaseReview.headSha, pr.headSha);
+  enabled = false;
+  assert.deepEqual(await guarded.submitNode(command), first);
+  assert.equal(inspections, 2);
+  for (const different of [{ output: { edited: true } }, { actor: { ...actor, executionId: 'another' } },
+    { expectedDispatch: { runId: run.id, nodeId, attempt: 2, phase: 'produce' } }]) {
+    await assert.rejects(guarded.submitNode({ ...command, ...different }), /different Pack request/);
+  }
+  const revised = await guarded.recordSelfReview({ runId: run.id, nodeId, actor, artifactVersion: '2',
+    revisedArtifact: { ...artifact, version: '2' }, revisedPayload: { ...pr, version: '2', headSha: 'b'.repeat(40) } });
+  assert.equal(revised.output.adlcProductMethods[kind].headSha, 'b'.repeat(40));
+  assert.equal(Object.hasOwn(revised.output.adlcProductMethods, 'defectCaseReview'), false);
+  assert.equal(inspections, 3);
+  const legacyState = await engine.store.read();
+  delete legacyState.idempotency[`node:${run.id}:${nodeId}:submit-v1`].hostRequestDigest;
+  await engine.store.write(legacyState, legacyState.revision);
+  assert.deepEqual(await guarded.submitNode(command), first);
+  await assert.rejects(guarded.submitNode({ ...command, output: { edited: true } }), /different request/);
+});
+
 test('installed ADLC facade completes a reviewed experiment through revised payload, native gate, and automatic end', async () => {
   const store = runtimeStore();
   const adapters = registry(trustedPackAdapters, store);

@@ -2,7 +2,7 @@ import { WorkflowBindingError } from '../core/workflow-runtime.mjs';
 import { canonical } from '../core/canonical.mjs';
 import { createHash } from 'node:crypto';
 import { workflowChildInput } from '../core/workflow-child-input.mjs';
-import { previousSelfReviewNode, readSelfReviewReceipt, selfReviewRequestDigest } from '../core/self-review-receipt.mjs';
+import { previousSelfReviewNode, readPackReceipt, packRequestDigest, selfReviewKey } from '../core/self-review-receipt.mjs';
 
 
 const digest = value => `sha256:${createHash('sha256').update(value).digest('hex')}`;
@@ -223,15 +223,20 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
       // Pack identity was resolved above. Writes still reach the real engine,
       // whose expectedRunDigest precondition rejects a concurrent change.
       const capturedRun = structuredClone(run);
-      let hostRequestDigest;
-      if (methodName === 'recordSelfReview' && args.idempotencyKey) {
-        hostRequestDigest = selfReviewRequestDigest(args);
-        const receipt = await readSelfReviewReceipt(engine.store, args);
+      let hostRequestDigest, legacyDefectReceipt;
+      const defectSubmission = methodName === 'submitNode' && run.packId === 'adlc' &&
+        run.graph.id === 'bug-fast-lane' && run.graph.version === '0.1.1' && args.nodeId === 'integrate-candidate';
+      if ((methodName === 'recordSelfReview' || defectSubmission) && args.idempotencyKey) {
+        hostRequestDigest = packRequestDigest(args);
+        const key = defectSubmission ? `node:${args.runId}:${args.nodeId}:${args.idempotencyKey}`
+          : selfReviewKey(args.runId, args.nodeId, args.idempotencyKey);
+        const receipt = await readPackReceipt(engine.store, key);
         if (receipt?.hostRequestDigest) {
           if (receipt.hostRequestDigest !== hostRequestDigest) throw new Error('Idempotency key reused with different Pack request or actor');
           return structuredClone(receipt.result);
         }
-        if (receipt) {
+        if (receipt && defectSubmission) legacyDefectReceipt = receipt;
+        else if (receipt) {
           const previous = previousSelfReviewNode(receipt);
           if (previous) capturedRun.nodeStates[args.nodeId] = previous;
         }
@@ -242,8 +247,17 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
       const expectedRunDigest = preserveDigest ? args.expectedRunDigest : runValidationDigest(run);
       const validationEngine = new Proxy(engine, { get(target, property) {
         if (property === 'getRun') return async id => id === capturedRun.id ? structuredClone(capturedRun) : target.getRun(id);
-        if (property === 'recordSelfReview' && hostRequestDigest) return checked =>
-          target.recordSelfReview({ ...checked, expectedDispatch: args.expectedDispatch }, { hostRequestDigest });
+        if (property === methodName && hostRequestDigest) return checked => {
+          // Older receipts only fingerprint the validated command. Restore its recorded advisory
+          // after validation so Core still compares all caller-controlled fields on replay.
+          if (legacyDefectReceipt && checked.output?.adlcProductMethods) {
+            const recorded = legacyDefectReceipt.result?.output?.adlcProductMethods?.defectCaseReview;
+            if (recorded) checked.output.adlcProductMethods.defectCaseReview = recorded;
+            else delete checked.output.adlcProductMethods.defectCaseReview;
+          }
+          return target[property]({ ...checked, ...(preserveDigest ? { expectedRunDigest } : {}),
+            expectedDispatch: args.expectedDispatch }, { hostRequestDigest });
+        };
         // Adapters compute their own validation digest. Preserve the owner's displayed
         // snapshot through that boundary; Core performs the final atomic check.
         if ((preserveDigest || methodName === 'decideNode') && property === methodName)

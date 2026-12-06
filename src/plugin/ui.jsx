@@ -341,7 +341,8 @@ function TriageSummary({ summary }) {
         <dt>Problem</dt><dd>{summary.problem}</dd>
         <dt>Proposed workflow</dt><dd>{summary.nextGraph}</dd>
         {summary.rationale && <><dt>Decision reason</dt><dd>{summary.rationale}</dd></>}
-        <dt>Next owner</dt><dd>{summary.owner}</dd>
+        {summary.deliveryStatus && <><dt>Delivery status</dt><dd>{title(summary.deliveryStatus)}</dd></>}
+        <dt>{summary.deliveryStatus ? 'Proposed owner' : 'Next owner'}</dt><dd>{summary.owner}</dd>
         <dt>Acceptance</dt><dd>{summary.acceptanceBoundary}</dd>
         <dt>Evidence</dt><dd>{summary.evidenceRef}</dd>
       </dl>}
@@ -351,8 +352,8 @@ function TriageSummary({ summary }) {
 function DefectCaseReview({ review }) {
   if (!review) return null;
   return <section className="pfg-section" aria-label="Defect test evidence">
-    <h3>Defect test evidence</h3>
-    <p>{review.acceptanceId} · {review.checkName} · GitHub CI</p>
+    <h3>Defect test evidence · Advisory</h3>
+    <p>{[review.acceptanceId, review.checkName, 'GitHub CI'].filter(Boolean).join(' · ')}</p>
     {review.status === 'matched' ? <><p>{review.caseId} · {review.assertion}</p>
       <p>Failed at <code>{review.redCommit}</code><br/>Passed at <code>{review.headSha}</code></p></>
       : <p>Unverified · {review.reason}</p>}

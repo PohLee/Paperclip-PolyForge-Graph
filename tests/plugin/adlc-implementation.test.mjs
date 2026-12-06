@@ -158,7 +158,8 @@ test('bug fix proof binds failed and passing trusted checks to the actual commit
 test('defect case evidence is advisory and bound to both publisher checks and their assertion', async () => {
   const { services, observation } = inspector({ defectCaseEvidence: true });
   const input = { pr, red: { redCommit: red, testPaths: [testPath], checkName: 'defect' },
-    proof: { changedPaths: [fixPath], redCommit: red, defectAcceptanceId: 'DEFECT-1' } };
+    proof: { testPaths: [testPath], changedPaths: [fixPath], redCommit: red,
+      bddId: {}, defectAcceptanceId: 'DEFECT-1', violatedCommitment: 'export completes', redTest: testPath } };
   const report = { acceptanceId: 'DEFECT-1', caseId: 'export-large', assertion: 'export completes',
     checkName: 'defect', executed: true };
   const green = { ...report, headSha: head, result: 'passed' };
@@ -169,7 +170,8 @@ test('defect case evidence is advisory and bound to both publisher checks and th
   for (const change of [{ caseId: 'another' }, { assertion: 'another' }, { executed: false },
     { headSha: red }, { result: 'skipped' }, { acceptanceId: 'other' }, { checkName: 'other' }]) {
     observation.summaries[head] = JSON.stringify({ ...green, ...change });
-    assert.equal((await services.inspectDefectFix(input)).status, 'unverified');
+    const review = await services.inspectDefectFix(input);
+    assert.deepEqual([review.status, review.acceptanceId, review.advisory], ['unverified', 'DEFECT-1', true]);
   }
   observation.summaries[head] = 'ordinary human-readable CI output';
   assert.equal((await services.inspectDefectFix(input)).status, 'unverified');

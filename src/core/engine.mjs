@@ -747,7 +747,9 @@ export class GraphEngine {
             throw new Error('Idempotency key belongs to a different Graph dispatch');
           }
           // Accept old insertion-order fingerprints written before canonicalization.
-          if (fingerprint(JSON.parse(saved.fingerprint)) !== requestFingerprint) throw new Error('Idempotency key reused with different request or actor');
+          // Concurrent defect submissions can observe two CI reruns for one identical caller request.
+          const sameHostSubmission = key.startsWith('node:') && hostRequestDigest && saved.hostRequestDigest === hostRequestDigest;
+          if (!sameHostSubmission && fingerprint(JSON.parse(saved.fingerprint)) !== requestFingerprint) throw new Error('Idempotency key reused with different request or actor');
           if (key.startsWith('child-start:') && state.runs[request.runId]?.nodeStates?.[request.nodeId]?.childRunId !== saved.runId) {
             throw new Error('Child workflow attempt was invalidated');
           }
@@ -1408,7 +1410,7 @@ export class GraphEngine {
       return record;
     }, { runId, nodeId, actor: identity, category, question, options, outcome, reason, evidence, ruleRef, productDecisionRefs, behaviorImpact, changeScope, expectedDispatch, expectedRunDigest });
   }
-  async submitNode({ runId, nodeId, actor, output = {}, artifacts = [], evidence = [], decisionIds = [], productDecisionRefs, approvedChangeDecisionId, changeScope, expectedDispatch, expectedRunDigest, idempotencyKey, submissionReview }) {
+  async submitNode({ runId, nodeId, actor, output = {}, artifacts = [], evidence = [], decisionIds = [], productDecisionRefs, approvedChangeDecisionId, changeScope, expectedDispatch, expectedRunDigest, idempotencyKey, submissionReview }, { hostRequestDigest } = {}) {
     const identity = trustedActor(actor);
     return this.#change(idempotencyKey && `node:${runId}:${nodeId}:${idempotencyKey}`, (state) => {
       const { run, node, nodeState } = this.#node(state, runId, nodeId, identity);
@@ -1512,7 +1514,7 @@ export class GraphEngine {
       } else this.#finish(state, run, nodeId, this.now);
       return copy(nodeState);
     }, { runId, nodeId, actor: identity, output, artifacts, evidence, decisionIds, productDecisionRefs,
-      approvedChangeDecisionId, changeScope, expectedDispatch, expectedRunDigest, submissionReview });
+      approvedChangeDecisionId, changeScope, expectedDispatch, expectedRunDigest, submissionReview }, { hostRequestDigest });
   }
   async recordSelfReview({ runId, nodeId, actor, findings = [], fixes = [], artifactVersion, revisedArtifact = null, revisedOutput, expectedDispatch, expectedRunDigest, evidence = [], idempotencyKey }, { hostRequestDigest } = {}) {
     const identity = trustedActor(actor);

@@ -6,12 +6,12 @@ export function selfReviewKey(runId, nodeId, idempotencyKey) {
   return idempotencyKey && `self:${runId}:${nodeId}:${idempotencyKey}`;
 }
 
-export async function readSelfReviewReceipt(store, { runId, nodeId, idempotencyKey }) {
+export async function readPackReceipt(store, key) {
   const state = await store.read();
-  return state?.idempotency?.[selfReviewKey(runId, nodeId, idempotencyKey)];
+  return state?.idempotency?.[key];
 }
 
-export function selfReviewRequestDigest({ expectedRunDigest, ...command }) {
+export function packRequestDigest({ expectedRunDigest, ...command }) {
   return createHash('sha256').update(canonical(command)).digest('hex');
 }
 
