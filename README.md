@@ -10,6 +10,30 @@ Core 0.6.0 adds validated request triage and follow-up links, acyclic ticket pla
 
 Core 0.7.0 adds optional technical design, comprehension, multi-axis audit and pinned-code drift contracts. The design gate requires each finding's disposition; implementation can reference the accepted design version. The host authenticates fresh review sessions, source reads, the repository SHA and code observations. See the [ADLC evidence contracts](https://github.com/PohLee/PolyForge-Stacks/blob/main/shared/adlc/policies/evidence.md).
 
+## Install into an existing Paperclip instance
+
+Run this from the plugin checkout using Node.js 24.11 or newer and npm. On Windows, use Git Bash. The Paperclip server must be able to read the checkout, and its CLI profile must have permission to install plugins.
+
+```sh
+sh ./install.sh
+```
+
+The script installs the locked dependencies, builds the plugin, and calls the Paperclip `2026.1117.0` CLI to register the local directory. It builds with `POLYFORGE_PACKS_SOURCE_DIR` if set, otherwise with the adjacent `PolyForge-Stacks` checkout if present. If neither is available, it uses Git to fetch the pinned Stacks revision into a temporary directory. Keep the Graph checkout at its installed path. In Paperclip, confirm the plugin is **Ready**, then enable the Packs you need under **Company operations → Packs**.
+
+Pass Paperclip CLI options after `--` to select a different profile or API base, for example `sh ./install.sh -- --profile local`. For a container or remote server, run `sh ./install.sh --build-only`, make the built package visible to the server, and enter the server-side directory in Paperclip's Plugin Manager. The included Compose demo uses `/opt/polyforge/plugin`.
+
+## Package for npm distribution
+
+From a Graph checkout with the matching Stacks source, run `npm ci` and `npm pack`. The `prepack` hook builds the plugin and its embedded catalog. The archive includes `dist/`, SQL migrations, and the license. End users of the published package will not need a Stacks checkout.
+
+After the Docker acceptance and distribution review are complete, remove `"private": true` from `package.json` in the release checkout. Rebuild and inspect the archive with `npm pack --dry-run`. Log in with an npm account authorized to publish under `@pohlee` and run `npm publish --access public`. See [npm's scoped publishing guide](https://docs.npmjs.com/creating-and-publishing-scoped-public-packages/).
+
+Once the package is published, install the version from Paperclip's Plugin Manager or run the [Paperclip CLI](https://docs.paperclip.ing/reference/cli/plugin/):
+
+```sh
+paperclipai plugin install @pohlee/paperclip-polyforge-graph --version 0.8.12
+```
+
 ## First access to the local demo
 
 The Docker demo at [http://localhost:3310/auth](http://localhost:3310/auth) requires a Paperclip login. If you ran the E2E harness, its synthetic owner login is saved locally in ignored `.e2e/auth.json` (`email` and `password`); read that file on your own machine and do not share its contents. After signing in, open [Graph runs](http://localhost:3310/POLAAAA/graph-runs) for the validated demo company. The latest harness company and root issue IDs are in ignored `.e2e/result.json`.
