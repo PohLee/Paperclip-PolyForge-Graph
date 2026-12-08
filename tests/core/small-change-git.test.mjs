@@ -6,12 +6,12 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { createSmallChangeGitInspector } from '../../src/host/small-change-git.mjs';
 
-async function fixture(t, check) {
+async function fixture(t, check, objectFormat = 'sha1') {
   const repo = await mkdtemp(join(tmpdir(), 'polyforge-inspector-test-'));
   t.after(() => rm(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-C', repo, ...args],
     { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  git('init', '--quiet');
+  git('init', '--quiet', `--object-format=${objectFormat}`);
   git('config', 'user.name', 'Inspector test');
   git('config', 'user.email', 'inspector@example.invalid');
   await writeFile(join(repo, '.gitignore'), 'stale-output.txt\n');
@@ -35,6 +35,21 @@ async function fixture(t, check) {
   } };
   return { repo, git, head, inspect, request, checkout };
 }
+
+for (const packed of [false, true]) test(`inspection verifies a SHA-256 candidate with ${packed ? 'packed' : 'loose'} objects`, async t => {
+  const f = await fixture(t, async ({ cwd, head, checkId }) => {
+    const data = await readFile(join(cwd, 'README.md'), 'utf8');
+    return { id: checkId, headSha: head, result: data.trim() === 'after' ? 'pass' : 'fail', evidenceRef: 'fixture://check' };
+  }, 'sha256');
+  const base = f.request.input.pilot_scope.baseSha;
+  if (packed) f.git('gc', '--quiet');
+  else f.git('checkout', '--quiet', '--detach', f.head);
+  await assert.rejects(f.inspect({ ...f.request, candidate: { version: f.head.slice(0, 40) } }), /actual checkout commit/);
+  const result = await f.inspect(f.request);
+  assert.equal(result.base, base);
+  assert.equal(result.head, f.head);
+  assert.equal(result.check?.result, 'pass');
+});
 
 async function assertCleaned(cwd, source) {
   assert.notEqual(cwd, source);

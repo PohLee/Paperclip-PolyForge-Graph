@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
-const fullSha = /^[a-f0-9]{40}$/;
+const fullSha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const regularMode = /^(000000|100644)$/;
 const maxSnapshotBytes = 256 * 1024 * 1024;
 const maxSnapshotFiles = 50_000;
@@ -107,7 +107,9 @@ async function sourceHead({ gitDirectory, commonDirectory }, budget) {
   return sha;
 }
 
-async function copyObjects(source, target, budget) {
+async function copyObjects(source, target, budget, hashLength) {
+  const looseObject = new RegExp(`^[a-f0-9]{${hashLength - 2}}$`);
+  const packObject = new RegExp(`^pack-[a-f0-9]{${hashLength}}\\.(pack|idx|rev|bitmap|keep)$`);
   await directory(source);
   for await (const { name: entry } of await opendir(source)) {
     if (entry === 'info') {
@@ -122,14 +124,14 @@ async function copyObjects(source, target, budget) {
     await directory(join(source, entry));
     await mkdir(join(target, entry), { recursive: true });
     for await (const { name: file } of await opendir(join(source, entry))) {
-      const supported = entry === 'pack' ? /^pack-[a-f0-9]{40}\.(pack|idx)$/.test(file) : /^[a-f0-9]{38}$/.test(file);
-      if (entry === 'pack' && (/^pack-[a-f0-9]{40}\.(rev|bitmap|keep)$/.test(file) || file === 'multi-pack-index')) {
-        await regularFile(join(source, entry, file), budget);
-        continue;
-      }
+      const extension = entry === 'pack' ? packObject.exec(file)?.[1] : undefined;
+      const supported = entry === 'pack' ? extension || file === 'multi-pack-index' : looseObject.test(file);
       // Promisor stores and unknown extensions require standard implementation.
       if (!supported) throw new Error('Unsupported Git object metadata');
-      await writeFile(join(target, entry, file), await regularFile(join(source, entry, file), budget));
+      const bytes = await regularFile(join(source, entry, file), budget);
+      if (entry !== 'pack' || extension === 'pack' || extension === 'idx') {
+        await writeFile(join(target, entry, file), bytes);
+      }
     }
   }
 }
@@ -148,10 +150,11 @@ async function inspectSource(checkout, root, visit) {
   const budget = { bytes: 0, files: 0 };
   const metadata = await sourceMetadata(checkout, cwd, budget);
   const head = await sourceHead(metadata, budget);
+  const objectFormat = head.length === 64 ? 'sha256' : 'sha1';
   await mkdir(root);
-  await gitAt(root, 'init', '--quiet', '--template=', '--object-format=sha1', '.');
+  await gitAt(root, 'init', '--quiet', '--template=', `--object-format=${objectFormat}`, '.');
   const git = (...args) => gitAt(root, ...args);
-  await copyObjects(join(metadata.commonDirectory, 'objects'), join(root, '.git', 'objects'), budget);
+  await copyObjects(join(metadata.commonDirectory, 'objects'), join(root, '.git', 'objects'), budget, head.length);
   // Only bytes needed by Git's object/index parsers cross the boundary. Never config, hooks,
   // alternates, grafts, replacement refs, source metadata in a Git command, or upload-pack.
   await writeFile(join(root, '.git', 'HEAD'), head + '\n');
@@ -164,7 +167,7 @@ async function inspectSource(checkout, root, visit) {
     throw new Error('Checkout must have a clean, identifiable commit');
   }
   await cleanWorktree(git, cwd, head);
-  const result = await visit({ cwd, git, head, root });
+  const result = await visit({ cwd, git, head, root, objectFormat });
   if (await sourceHead(await sourceMetadata(checkout, cwd, budget), budget) !== head) {
     throw new Error('Checkout changed during candidate verification');
   }
@@ -180,7 +183,7 @@ async function inspectSource(checkout, root, visit) {
 async function checkIsolated(checkout, snapshot, base, head, temporaryRoot) {
   const cwd = join(temporaryRoot, 'checkout');
   await mkdir(cwd);
-  await gitAt(cwd, 'init', '--quiet', '--template=', '--object-format=sha1', '.');
+  await gitAt(cwd, 'init', '--quiet', '--template=', `--object-format=${snapshot.objectFormat}`, '.');
   const git = (...args) => gitAt(cwd, ...args);
   // The only transport source is the worker-owned, validated metadata snapshot.
   // A depth-two fetch excludes unrelated objects even when the producer used packed storage.
@@ -237,7 +240,8 @@ export function createSmallChangeGitInspector({ lookup }) {
         if (phase === 'admission') return { key: checkout.key, head, allowedPaths: checkout.allowedPaths,
           checkId: checkout.checkId, reviewerId: checkout.reviewerId, reproductionRef: checkout.reproductionRef };
         const base = input.pilot_scope.baseSha;
-        if (phase !== 'submission' || !fullSha.test(base) || !fullSha.test(candidate?.version ?? '') || candidate.version !== head) {
+        if (phase !== 'submission' || typeof base !== 'string' || base.length !== head.length ||
+            !fullSha.test(base) || candidate?.version !== head) {
           throw new Error('Candidate must name the actual checkout commit');
         }
         const parents = (await git('rev-list', '--parents', '-n', '1', head)).trim().split(' ');

@@ -119,7 +119,8 @@ function completed(namespace, artifacts, outcome = null) {
 }
 
 async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion = row.versions.at(-1), missing = false,
-  preparing = false, document, supersedes = null, productBody, now, contractPins, sectionDeliverables, implementationPr = pr, verification, requirementRef, mode = 'manual', findings = [] } = {}) {
+  preparing = false, document, supersedes = null, productBody, productContents = contents, now, contractPins,
+  sectionDeliverables, implementationPr = pr, verification, requirementRef, mode = 'manual', findings = [] } = {}) {
   const pack = row.packId === 'adlc' ? adlc : creative;
   const descriptor = trustedPackAdapters.find(adapter => adapter.packId === pack.id);
   const graph = pack.graphs.find(graph => graph.id === row.graphId && graph.version === graphVersion);
@@ -153,7 +154,7 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
           nodeStates: { 'interaction-ready': completed('creativeArtifacts', {}), 'design-interaction': completed('creativeArtifacts', { interaction_design: {
             id: 'interaction', version: interaction.revisionId, intentRef: { id: 'intent', version: '1' },
             states: ['confirmed'], scenarioRefs: [{ id: 'AC-7', version: '1' }], suppliedDesigns: [],
-            interactionDocument: contents.get(interaction.key).toString('utf8'),
+            interactionDocument: productContents.get(interaction.key).toString('utf8'),
           } }) } };
       }
     }
@@ -238,7 +239,7 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
   const api = descriptor.createHostApi({ engine, runValidationDigest, resolveActor: ({ claimedActor }) => claimedActor,
     services: { getProjectConfig: async () => ({ ...project, automationMode: mode }), confirmProductDocuments: async rows => {
       for (const row of rows.filter(row => ['prd', 'acceptance.feature'].includes(row.key))) {
-        assert.equal(row.digest, sha256(contents.get(row.key)));
+        assert.equal(row.digest, sha256(productContents.get(row.key)));
       }
     }, resolveDecisionEvidence: async () => [
       { kind: 'visual_manifest', payload: candidate, subjectRefs },
@@ -926,13 +927,16 @@ test('prepare-g5 holds when the project lacks a bound GitHub repository', {
 });
 
 
-async function verifiedProposal(h, { id = 'verify-g2', supersedes, contractPins, pullNumber } = {}) {
+async function verifiedProposal(h, { id = 'verify-g2', supersedes, contractPins, pullNumber, approvedContents = contents } = {}) {
   h.config.githubApp = app;
   const configured = h.config.adlcProjects.project;
   h.config.adlcProjects.project = { ...configured, githubRepositoryId: repositoryId,
     contractPublication: { ...configured.contractPublication, g2: true, validatorId: 'adlc-g2-reference-v1' } };
   const row = mergeProducers.find(row => row.section === 'product');
-  const f = await readyGate(h.db, h.companyId, row, { id, supersedes, contractPins, productBody: approvalBody(), now: () => approvalTime });
+  const f = await readyGate(h.db, h.companyId, row, {
+    id, supersedes, contractPins, productBody: approvalBody(approvedContents), productContents: approvedContents,
+    now: () => approvalTime,
+  });
   await bindRuntime(h.db, h.companyId, f);
   const { decision } = await f.api.decideNode({ ...f.args, confirmation: true, confirmationDocument: {
     issueId: f.run.input.paperclipIssueId, key: 'approval-manifest', documentId: f.candidate.id,
@@ -947,7 +951,7 @@ async function verifiedProposal(h, { id = 'verify-g2', supersedes, contractPins,
   const receipts = async () => (await f.engine.getRun(f.run.id)).contractMerges ?? [];
   return { ...f, decision, requests, receipts, proposal: authoredProposal(decision, approved, supersedes &&
     { contractId: contractPins.find(pin => pin.section === 'product' && pin.commit === supersedes).contractId,
-      folder: h.priorFolder, commit: supersedes }) };
+      folder: h.priorFolder, commit: supersedes }, approvedContents) };
 }
 
 function connectGitHub(h, proposal) {
@@ -957,9 +961,12 @@ function connectGitHub(h, proposal) {
   return github;
 }
 
-test('G2 worker verifies with four App permissions and posts once per head and result', postgresOnly, async t => {
+test('G2 worker verifies multilingual acceptance with four App permissions and posts once per head and result', postgresOnly, async t => {
   const h = await migratedHost(t);
-  const { proposal, requests } = await verifiedProposal(h);
+  const feature = contents.get('acceptance.feature').toString('utf8')
+    .replace('available product', 'available product labeled "\u4e2d\u6587 \u65e5\u672c\u8a9e \u0e44\u0e17\u0e22"');
+  const approvedContents = new Map(contents).set('acceptance.feature', Buffer.from(feature));
+  const { proposal, requests } = await verifiedProposal(h, { approvedContents });
   const github = connectGitHub(h, proposal);
   const success = { sha: head, state: 'success', description: 'Contract verified', context: 'polyforge/contract-g2' };
   await Promise.all([h.verify(), h.verify()]);

@@ -14,7 +14,7 @@ Paperclip document approval, native PR authoring, and the repository's own GitHu
 2. Store the App's private key in Paperclip Secrets. Set `githubApp.appId`, `githubApp.installationId`, and `githubApp.privateKeyRef` in the company's plugin configuration.
 3. Under `adlcProjects.<projectId>`, set `repository` to `owner/repo`, `githubRepositoryId` to the numeric GitHub repository ID, and `ownerId` to the Paperclip project owner's user ID.
 4. All three gates are disabled by default. Set `contractPublication.validatorId` to `adlc-g2-reference-v1` and set each gate you use to `true`. The G2 contract ID prefix defaults to `PRC-`. Override it with `contractPublication.contractIdPrefix` using an uppercase letter, up to nine additional uppercase letters or digits, and a trailing hyphen.
-5. Seed the contracts root with `INDEX.json` containing an empty JSON array for a new repository. Set `contractsRoot` or `contracts_root` if the repository uses a custom root. Use the Pack's contract directory layout and English text for published paths and files.
+5. Seed the contracts root with `INDEX.json` containing an empty JSON array for a new repository. Set `contractsRoot` or `contracts_root` if the repository uses a custom root. Use the Pack's ASCII contract paths and UTF-8 files. PRDs must use Latin letters. Acceptance files may contain localized text, including literal values in Gherkin steps and example tables.
 
 | Gate | Enable flag | Commit status | Approval |
 | --- | --- | --- | --- |

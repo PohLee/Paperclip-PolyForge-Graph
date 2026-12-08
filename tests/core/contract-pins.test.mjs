@@ -41,10 +41,10 @@ test('publication and emergency freeze hold pinned runs until the owner unfreeze
   await engine.assertCurrentContractPins('work');
 });
 
-test('shared commits preserve unrelated pins and ambiguous cross-ID predecessors', async () => {
+test('shared SHA-256 commits preserve unrelated pins and ambiguous cross-ID predecessors', async () => {
   const store = new MemoryStore(), engine = new GraphEngine({ store });
   const graph = { start: 'task', nodes: [{ id: 'task', type: 'task' }], edges: [] };
-  const shared = 'a'.repeat(40), next = 'b'.repeat(40), other = 'c'.repeat(40);
+  const shared = 'a'.repeat(64), next = 'b'.repeat(64), other = 'c'.repeat(64);
   const pin = (contractId, commit) => ({ contractId, commit, section: 'product' });
   const work = id => ({ id, status: 'running', input: { projectId: 'project' }, graph, pack: {}, conflicts: [],
     nodeStates: { task: { status: 'pending', attempts: [] } }, contract_pins: [pin(id, shared)] });

@@ -14,7 +14,7 @@ export function normalizedPins(pins) {
   if (!Array.isArray(pins) || !pins.length || pins.some(pin =>
     typeof pin?.contractId !== 'string' || !pin.contractId.trim() ||
     !['product', 'design', 'technical'].includes(pin.section) ||
-    typeof pin.commit !== 'string' || !/^[a-f0-9]{40}$/.test(pin.commit))) return null;
+    typeof pin.commit !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(pin.commit))) return null;
   const keys = new Set(pins.map(({ contractId, section }) => canonical([contractId, section])));
   if (keys.size !== pins.length) return null;
   return pins.map(({ contractId, section, commit }) => canonical([contractId, section, commit])).sort();

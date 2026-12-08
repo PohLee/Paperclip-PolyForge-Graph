@@ -12,21 +12,21 @@ export const contents = new Map([
   ['interaction-design', Buffer.from('# Order confirmation\n')],
 ]);
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-export const approvalBody = () => ({
+export const approvalBody = (approvedContents = contents) => ({
   contract: { type: 'feat', slug: 'orders' }, supersedes: null, egmReportRef: 'egm', assumptions: [], unresolvedEscalations: [],
-  deliverables: Array.from(contents, ([key, bytes]) => ({ key, revisionId: key + '-v1', digest: sha256(bytes) })),
+  deliverables: Array.from(approvedContents, ([key, bytes]) => ({ key, revisionId: key + '-v1', digest: sha256(bytes) })),
 });
 
-export function authoredProposal(decision, manifest, prior) {
+export function authoredProposal(decision, manifest, prior, approvedContents = contents) {
   const idHash = sha256(decision.id).slice(0, 16);
   const contractId = prior?.contractId ?? 'PRC-' + String(BigInt('0x' + idHash) % 1000000000000n).padStart(12, '0');
   const folder = prior?.folder ?? '2026/09/26091007_feat-orders_' + contractId;
   const approvalManifest = { digest: sha256(manifest.bytes), id: manifest.id, revisionId: manifest.revisionId };
   const files = new Map([
-    ['design/interaction.md', contents.get('interaction-design')],
-    ['product/acceptance.feature', contents.get('acceptance.feature')],
+    ['design/interaction.md', approvedContents.get('interaction-design')],
+    ['product/acceptance.feature', approvedContents.get('acceptance.feature')],
     ['product/criteria.json', Buffer.from('[\n  {\n    "id": "AC-7"\n  }\n]\n')],
-    ['product/prd.md', contents.get('prd')],
+    ['product/prd.md', approvedContents.get('prd')],
   ]);
   const approvedAt = '2026-09-10T07:42:00.000Z';
   const metadata = {
