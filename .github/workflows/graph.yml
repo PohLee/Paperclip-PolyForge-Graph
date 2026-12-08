@@ -1,0 +1,30 @@
+name: Graph build and tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Paperclip-PolyForge-Graph
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: Paperclip-PolyForge-Graph
+      - uses: actions/checkout@v4
+        with:
+          repository: PohLee/PolyForge-Stacks
+          ref: f5ebc3f610b5148f783595f116e8271e0ad7c33c
+          path: PolyForge-Stacks
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: sh ./install.sh --build-only
+      - run: npm test
