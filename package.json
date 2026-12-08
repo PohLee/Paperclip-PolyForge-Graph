@@ -5,6 +5,10 @@
   "type": "module",
   "description": "Paperclip Graph orchestration plugin with versioned domain packs",
   "license": "LGPL-2.1-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PohLee/Paperclip-PolyForge-Graph.git"
+  },
   "engines": {
     "node": ">=24.11.0"
   },
@@ -20,6 +24,7 @@
   "scripts": {
     "check:run": "node scripts/check-runner.mjs",
     "build": "node scripts/build.mjs",
+    "prepack": "npm run build",
     "test": "node --test tests/core/*.test.mjs tests/e2e/*.test.mjs tests/plugin/*.test.mjs",
     "test:core": "node --test tests/core/*.test.mjs",
     "test:e2e": "node --test tests/e2e/*.test.mjs"
