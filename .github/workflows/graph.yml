@@ -18,6 +18,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: Paperclip-PolyForge-Graph
+          # The runtime artifact compatibility test reads a historical verifier with git show.
+          fetch-depth: 0
       - uses: actions/checkout@v4
         with:
           repository: PohLee/PolyForge-Stacks
