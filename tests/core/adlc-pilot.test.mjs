@@ -26,12 +26,12 @@ function scopeEvidence(artifacts) {
     cleanArchitecture: observation, ddd: observation }];
 }
 
-async function setup(t) {
+async function setup(t, objectFormat = 'sha1') {
   const repo = await mkdtemp(join(tmpdir(), 'polyforge-small-change-'));
   t.after(() => rm(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-c', 'core.autocrlf=false', '-C', repo, ...args],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }).trim();
-  git('init', '--quiet');
+  git('init', '--quiet', `--object-format=${objectFormat}`);
   git('config', 'user.name', 'Isolated pilot');
   git('config', 'user.email', 'pilot@example.invalid');
   await writeFile(join(repo, 'README.md'), 'Read the instalation guide.\n');
@@ -120,8 +120,8 @@ test('the worker pilot is disabled by default and accepts only operator-listed c
   await assert.rejects(pilot.inspectSmallChange({ phase: 'admission', input: { paperclipCompanyId: 'isolated' } }), /isolated lookup called/);
 });
 
-test('the fast path requires trusted admission and independently reviews the exact committed candidate', async t => {
-  const f = await setup(t);
+for (const objectFormat of ['sha1', 'sha256']) test(`the fast path independently reviews the exact ${objectFormat} candidate after trusted admission`, async t => {
+  const f = await setup(t, objectFormat);
   const normal = new GraphEngine();
   await normal.registerPack(pack);
   await assert.rejects(normal.startRun(f.start), /adlc-small-change-pilot/);

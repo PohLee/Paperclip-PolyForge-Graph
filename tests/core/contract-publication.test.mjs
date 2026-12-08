@@ -11,10 +11,10 @@ const project = {};
 const indexPath = root + '/INDEX.json';
 const manifest = body => ({ id: 'manifest', revisionId: 'r1', bytes: Buffer.from(canonical({ id: 'manifest', version: 'r1', ...body })) });
 function derive(body = approvalBody(), pinned = new Map([[indexPath, Buffer.from('[]\n')]]), extras = {}) {
-  const { priorTree, ...binding } = extras;
+  const { priorTree, approvedContents = contents, ...binding } = extras;
   const trees = new Map([[base, pinned], [merge, priorTree]]);
   return derivePublication({ binding: { decision, manifest: manifest(body), ...binding }, pinnedMain: base, project, run,
-    section: 'product', readApprovedDeliverable: ({ key }) => contents.get(key), readMain: (path, sha) => trees.get(sha)?.get(path) });
+    section: 'product', readApprovedDeliverable: ({ key }) => approvedContents.get(key), readMain: (path, sha) => trees.get(sha)?.get(path) });
 }
 
 test('first and replacement publication match independently authored bytes', async () => {
@@ -117,17 +117,28 @@ test('rejects a case-insensitive ID collision and missing or invalid type/slug',
   }
 });
 
-test('rejects non-Latin letters in UTF-8 bytes, paths, and parsed JSON keys and values', async () => {
+test('requires Latin letters for PRDs and valid UTF-8, paths and JSON for publication', () => {
   for (const [path, bytes] of [
-    ['safe/criteria.json', Buffer.from('{"\\u4e2d":"hello"}')],
-    ['safe/criteria.json', Buffer.from('{"english":["\\u0430"]}')],
+    ['safe/criteria.json', Buffer.from('{')],
     ['safe/\u4e2d.md', Buffer.from('English')],
     ['safe/prd.md', Buffer.from('Hello \u4e2d')],
     ['safe/prd.md', Buffer.from([0xff])],
+    ['safe/acceptance.feature', Buffer.from([0xff])],
   ]) assert.throws(() => validatePublicationText(path, bytes), { message: 'contract-not-english' });
   assert.doesNotThrow(() => validatePublicationText('safe/prd.md', Buffer.from('Caf\u00e9 \u{1f44b}')));
+  assert.doesNotThrow(() => validatePublicationText('safe/criteria.json', Buffer.from('{"\\u4e2d":["\\u0430"]}')));
 });
 
+test('G2 publishes multilingual acceptance literals byte for byte', async () => {
+  const feature = Buffer.from('Feature: Orders\n  @AC-7\n  Scenario: Save a label\n' +
+    '    Given the label "\u4e2d\u6587 \u65e5\u672c\u8a9e \u0e44\u0e17\u0e22"\n');
+  const approvedContents = new Map(contents).set('acceptance.feature', feature);
+  const body = approvalBody();
+  body.deliverables.find(item => item.key === 'acceptance.feature').digest = sha256(feature);
+  const plan = await derive(body, undefined, { approvedContents });
+  assert.deepEqual(plan.publication.get(plan.folder + '/product/acceptance.feature'), feature);
+  assert.deepEqual(JSON.parse(plan.publication.get(plan.folder + '/product/criteria.json')), [{ id: 'AC-7' }]);
+});
 
 test('a missing slug uses the trusted English epic title and truncates at a word boundary', async () => {
   const body = { ...approvalBody(), contract: { type: 'feat' } };

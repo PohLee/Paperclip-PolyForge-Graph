@@ -36,20 +36,9 @@ export function contractProposalLocation({ project, decision, manifest, existing
 }
 
 export function validatePublicationText(path, bytes) {
-  function validateStrings(item) {
-    if (typeof item === 'string') pack.validateContractText(Buffer.from(item));
-    else if (Array.isArray(item)) item.forEach(validateStrings);
-    else if (item && typeof item === 'object') {
-      for (const [key, value] of Object.entries(item)) {
-        validateStrings(key);
-        validateStrings(value);
-      }
-    }
-  }
   try {
-    pack.validateContractPath(path);
-    pack.validateContractText(bytes);
-    if (path.endsWith('.json')) validateStrings(JSON.parse(bytes));
+    pack.validateContractDocument(path, bytes);
+    if (path.endsWith('.json')) JSON.parse(bytes);
   } catch {
     throw contractPublicationError('contract-not-english');
   }
@@ -277,7 +266,7 @@ export async function derivePublication({
     if (typeof approval?.id !== 'string' || !approval.id.trim()
         || typeof approval.revisionId !== 'string' || !approval.revisionId.trim()
         || (product.supersedes !== null
-          && (typeof product.supersedes !== 'string' || !/^[a-f0-9]{40}$/.test(product.supersedes)))) {
+          && (typeof product.supersedes !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(product.supersedes)))) {
       throw contractPublicationError('contract-lock-invalid');
     }
     try { pack.validateSha256Digest(approval.digest); }

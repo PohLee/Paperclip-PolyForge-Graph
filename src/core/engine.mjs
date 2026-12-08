@@ -674,7 +674,7 @@ function assertConflictResolutionEvidence(run, nodeId, evidence) {
   }
 }
 
-const contractSha = /^[a-f0-9]{40}$/;
+const contractSha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const contractSections = ['product', 'design', 'technical'];
 const pinKey = pin => JSON.stringify([pin.contractId, pin.section]);
 
