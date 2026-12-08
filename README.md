@@ -12,9 +12,11 @@ Core 0.7.0 adds optional technical design, comprehension, multi-axis audit and p
 
 ## Install into an existing Paperclip instance
 
-Run this from the plugin checkout using Node.js 24.11 or newer and npm. On Windows, use Git Bash. The Paperclip server must be able to read the checkout, and its CLI profile must have permission to install plugins.
+Use Node.js 24.11 or newer, npm, and Git. On Windows, run the commands in Git Bash. The Paperclip server must be able to read the checkout, and its CLI profile must have permission to install plugins.
 
 ```sh
+git clone https://github.com/PohLee/Paperclip-PolyForge-Graph.git
+cd Paperclip-PolyForge-Graph
 sh ./install.sh
 ```
 
