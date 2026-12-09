@@ -14,14 +14,63 @@ const organization = { board: { id: 'board-1' }, ceo: { id: 'ceo-1' }, domainHea
 const graph = { id: 'task', version: '1', start: 'work', nodes: [{ id: 'work', type: 'task', role: 'worker' }, { id: 'end', type: 'end' }], edges: [{ from: 'work', to: 'end' }] };
 const pack = { id: 'adlc', version: '1.0.0', graphs: [graph], compatibility: { coreRange: '>=0.8.0 <0.9.0', contracts: { graph: 1 }, requiredCapabilities: { 'goal-pinning': '>=1.0.0 <2.0.0' } } };
 
-async function setup(store = new MemoryStore(), companyId = 'a') {
+async function setup(store = new MemoryStore(), companyId = 'a', installedPack = pack) {
   const control = new CompanyControlPlane({ store, companyId, availableCapabilities: { 'shadow-review-execution': '1.0.0', 'sourced-metrics': '1.0.0' }, trustedProviders: ['test-provider'] });
   const engine = new GraphEngine({ store });
-  await engine.registerPack(pack);
+  await engine.registerPack(installedPack);
   await control.configureSetup({ organization, actor: owner, reason: 'Install company structure' });
   await control.enablePack({ packId: 'adlc', version: '1.0.0', actor: ceo, reason: 'Enable delivery' });
   return { control, engine, store };
 }
+
+test('one shared capability unlocks two downstream items only after its pinned terminal and evidence', async () => {
+  const foundation = { id: 'foundation', version: '2', start: 'route', nodes: [
+    { id: 'verify', type: 'task', role: 'worker', produces: ['integration-report'] },
+    { id: 'route', type: 'decision', decisionType: 'foundation-route', role: 'worker', outcomes: ['verify', 'bypass', 'blocked'] },
+    { id: 'delivered', type: 'end', output: 'implemented' },
+    { id: 'needs-services', type: 'end', output: 'spike_prerequisites_blocked' }
+  ], edges: [{ from: 'route', to: 'verify', when: 'verify' }, { from: 'verify', to: 'delivered' },
+    { from: 'route', to: 'delivered', when: 'bypass' },
+    { from: 'route', to: 'needs-services', when: 'blocked' }] };
+  const fixture = { ...pack, graphs: [graph, { ...graph, id: 'foundation' }, foundation],
+    decisionRules: [{ type: 'foundation-route', mode: 'manual', allowedRoles: ['worker'], allowedKinds: ['agent'], requiredEvidence: ['finding'] }] };
+  const { control, engine, store } = await setup(undefined, 'a', fixture);
+  const item = { id: 'platform-transaction', priority: 1, packId: 'adlc', graphId: 'foundation', graphVersion: '2',
+    completion: { terminalNodeId: 'delivered', evidence: [{ nodeId: 'verify', kind: 'integration-report' }] } };
+  const consumers = ['customer', 'catalog'].map(id => ({ id, priority: 2, packId: 'adlc', graphId: 'task', dependsOn: [item.id] }));
+  const create = items => control.createWorkPlan({ projectId: 'p', items, actor: ceo, reason: 'Deliver real platform service' });
+  await assert.rejects(create([{ ...item, graphVersion: undefined }, ...consumers]), /pinned Graph version/);
+  await assert.rejects(create([{ ...item, completion: { ...item.completion, evidence: [{ nodeId: 'verify', kind: 'wrong' }] } }]), /declared upstream/);
+  await assert.rejects(create([item, item, ...consumers]), /Duplicate work item/);
+
+  for (const [outcome, delivered] of [['blocked', false], ['bypass', false], ['verify', true]]) {
+    const plan = await create([item, ...consumers]);
+    const start = (id, graphId, graphVersion) => engine.startRun({
+      packId: pack.id, packVersion: pack.version, graphId, graphVersion, actor: owner,
+      input: { paperclipCompanyId: 'a', projectId: 'p', planId: plan.id, planItemId: id }
+    });
+    await assert.rejects(start(item.id, item.graphId, '1'), /does not authorize/);
+    const upstream = await start(item.id, item.graphId, '2');
+    for (const { id } of consumers) await assert.rejects(start(id, 'task'), /dependencies are incomplete/);
+    assert.equal(Object.values((await store.read()).runs).filter(run => run.input.planId === plan.id).length, 1);
+    const report = { id: 'report', version: '1', kind: 'integration-report' };
+    await engine.decideNode({ runId: upstream.id, nodeId: 'route', actor: agent, outcome, reason: 'Observed result',
+      evidence: [{ kind: 'finding' }] });
+    if (outcome === 'verify') await engine.submitNode({ runId: upstream.id, nodeId: 'verify', actor: agent, artifacts: [report] });
+    await engine.submitNode({ runId: upstream.id, nodeId: outcome === 'blocked' ? 'needs-services' : 'delivered', actor: owner });
+    assert.equal((await engine.getRun(upstream.id)).status, 'completed');
+    if (!delivered) {
+      await assert.rejects(control.updateWorkItem({ planId: plan.id, itemId: item.id, status: 'completed', actor: ceo, reason: 'Premature completion' }), /matching Graph run state/);
+    }
+    await control.reconcileWorkPlan({ planId: plan.id, actor: ceo, reason: 'Inspect result and evidence' });
+    const saved = (await store.read()).control.plans.find(row => row.id === plan.id);
+    assert.equal(saved.items[0].status, delivered ? 'completed' : 'blocked');
+    for (const { id } of consumers) {
+      if (delivered) assert.equal((await start(id, 'task')).status, 'running');
+      else await assert.rejects(start(id, 'task'), /dependencies are incomplete/);
+    }
+  }
+});
 
 test('one recorded attempt is enough for a project-scoped advisory lesson', async () => {
   const { control, engine, store } = await setup();

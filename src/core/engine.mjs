@@ -912,7 +912,7 @@ export class GraphEngine {
       if (state.control && !state.control.enabledPacks?.some(item => item.packId === packId && item.version === packVersion)) {
         throw new Error('Pack version is not enabled for this company');
       }
-      const planned = authorizeWorkPlanRun(state, input, packId, packVersion, graphId);
+      const planned = authorizeWorkPlanRun(state, input, packId, packVersion, graphId, graph.version);
       for (const key of graph.requiredRunInputs ?? []) if (input[key] === undefined || input[key] === null || input[key] === '') throw new Error(`Required run input missing: ${key}`);
       if (graph.deliveryContract) for (const key of [graph.deliveryContract.goalInput, graph.deliveryContract.acceptanceInput]) {
         if (!present(input[key], key)) throw new Error(`Delivery contract input missing: ${key}`);
