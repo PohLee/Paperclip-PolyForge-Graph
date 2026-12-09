@@ -6,7 +6,7 @@ import { preflightPackChange, capabilityAvailable } from './compatibility.mjs';
 import { shadowAdapterTypes, validateShadowReviewResult } from './shadow-contract.mjs';
 import { normalizeTemporaryAgentPolicy } from './temporary-agent-contract.mjs';
 import { plansNeedingReconciliation, workPlanItemContext, updateWorkItem as applyWorkItemUpdate,
-  reconcileWorkPlan as reconcilePlanState } from './work-plan.mjs';
+  reconcileWorkPlan as reconcilePlanState, validateWorkPlanGraph } from './work-plan.mjs';
 import { restoreHeldClock, settleDeliveryTransitions } from './delivery-limits.mjs';
 import { assertRunContractPins, deliveryClockTicking } from './engine.mjs';
 
@@ -283,7 +283,7 @@ export class CompanyControlPlane {
       required(item.id, 'item.id'); required(item.packId, 'item.packId'); required(item.graphId, 'item.graphId');
       const enabled = c.enabledPacks.find(pack => pack.packId === item.packId);
       if (!enabled) throw new Error(`Pack ${item.packId} not enabled`);
-      if (!state.packs?.[`${item.packId}@${enabled.version}`]?.graphs?.some(graph => graph.id === item.graphId)) throw new Error(`Graph ${item.graphId} is not in enabled Pack`);
+      validateWorkPlanGraph(item, state.packs?.[`${item.packId}@${enabled.version}`]);
       if (!Number.isInteger(item.priority) || item.priority < 1) throw new Error('Positive integer priority required');
       if ((item.dependsOn ?? []).some(id => !ids.has(id) || id === item.id)) throw new Error('Invalid dependency');
     }

@@ -757,7 +757,8 @@ export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, g
         planId, itemId: payload.itemId, actor: planReconciler(),
         reason: 'Observed linked Graph run status' });
       const pack = selectPack(catalog(companyId), item.packId, item.packVersion);
-      if (!pack.graphs.some((graph) => graph.id === item.graphId)) throw new Error('Work plan Graph is not installed');
+      if (!pack.graphs.some(graph => graph.id === item.graphId &&
+          (item.graphVersion === undefined || graph.version === item.graphVersion))) throw new Error('Work plan Graph is not installed');
       packHostAdapters?.assertPackStart(pack, item.graphId, companyId);
       const originKind = `plugin:${host.manifest.id}:plan-item`, originId = `${plan.id}:${item.id}`;
       const priorIssues = await host.issues.list({ companyId, originKind, originId, limit: 2 });
@@ -769,7 +770,7 @@ export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, g
       const { goalContext: _goalContext, paperclipCompanyId: _company, paperclipIssueId: _issue,
         projectId: _project, planId: _plan, planItemId: _item, ...itemInput } = object(item.input);
       const { run, bindingError } = priorRun ? { run: priorRun } : await startRunReceipt(engine, { packId: pack.id, packVersion: pack.version,
-        graphId: item.graphId, mode: config.defaultMode, deliveryLimits: config.deliveryLimits,
+        graphId: item.graphId, graphVersion: item.graphVersion, mode: config.defaultMode, deliveryLimits: config.deliveryLimits,
         input: { ...itemInput, projectId: plan.projectId, planId: plan.id, planItemId: item.id,
           paperclipIssueId: issue.id, paperclipCompanyId: companyId },
         actor: startActor, idempotencyKey: `plan-item:${plan.id}:${item.id}` });

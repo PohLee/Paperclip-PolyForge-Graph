@@ -122,7 +122,7 @@ test('New run projects company activation and the worker rechecks it after a ver
   } });
   userId = 'other-admin';
   const plan = (await planCommand('create-plan', { projectId: 'project',
-    items: [{ id: 'item', priority: 1, packId, packVersion: older, graphId: 'plan' }],
+    items: [{ id: 'item', priority: 1, packId, packVersion: older, graphId: 'plan', graphVersion: '2' }],
   })).body;
   assert.ok(plan.id, JSON.stringify(plan));
   const startPlan = () => planCommand('start-plan-item', { planId: plan.id, itemId: 'item' });
@@ -131,6 +131,7 @@ test('New run projects company activation and the worker rechecks it after a ver
   const planned = (await startPlan()).body;
   assert.equal(planned.run?.startedBy.id, 'project-owner', JSON.stringify(planned));
   assert.deepEqual(planned.run.startedBy.roles, ['human-owner']);
+  assert.equal(planned.run.graph.version, '2');
 
   assert.equal(started.body.run?.packVersion, older, JSON.stringify(started.body));
 

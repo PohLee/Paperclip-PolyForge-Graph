@@ -6,23 +6,67 @@ function linkedRun(state, plan, item) {
   const matches = Object.values(state.runs ?? {}).filter(run =>
     run.input?.planId === plan.id && run.input?.planItemId === item.id &&
     run.input?.paperclipCompanyId === plan.companyId && run.input?.projectId === plan.projectId &&
-    run.packId === item.packId && run.packVersion === item.packVersion && run.graph?.id === item.graphId);
+    run.packId === item.packId && run.packVersion === item.packVersion && run.graph?.id === item.graphId &&
+    (item.graphVersion === undefined || run.graph?.version === item.graphVersion));
   if (matches.length > 1 || item.runId && matches[0]?.id !== item.runId) {
     throw new Error('Work item has ambiguous or mismatched linked run');
   }
   return matches[0] ?? null;
 }
 
-function runStatus(run) {
-  return run.status === 'completed' ? 'completed' :
-    ['failed', 'stopped', 'rework_required'].includes(run.status) ? 'blocked' : 'active';
+export function validateWorkPlanGraph(item, pack) {
+  const graphs = pack?.graphs?.filter(graph => graph.id === item.graphId) ?? [];
+  if (!graphs.length) throw new Error(`Graph ${item.graphId} is not in enabled Pack`);
+  const graph = graphs.find(candidate => candidate.version === item.graphVersion);
+  if (item.graphVersion !== undefined && !graph) throw new Error('Work item requires an installed Graph version');
+  if (item.completion === undefined) return;
+  const { terminalNodeId, evidence } = item.completion ?? {};
+  if (!graph || !graph.nodes.some(node => node.type === 'end' && node.id === terminalNodeId) ||
+      !Array.isArray(evidence) || !evidence.length) {
+    throw new Error('Work item completion requires a pinned Graph version, terminal node and evidence');
+  }
+  const upstream = new Set([terminalNodeId]);
+  for (const nodeId of upstream) {
+    for (const edge of graph.edges) if (edge.to === nodeId) upstream.add(edge.from);
+  }
+  if (!evidence.every(ref => ref && typeof ref.kind === 'string' && ref.kind.trim() &&
+      upstream.has(ref.nodeId) && graph.nodes.some(node => node.type === 'task' && node.id === ref.nodeId &&
+        node.produces?.includes(ref.kind)))) {
+    throw new Error('Work item completion evidence must name a declared upstream task artifact');
+  }
+}
+
+function runStatus(item, run) {
+  if (run.status === 'completed') {
+    if (item.completion) {
+      const { terminalNodeId, evidence } = item.completion;
+      const satisfied = run.nodeStates?.[terminalNodeId]?.status === 'completed' && evidence.every(ref => {
+        const node = run.nodeStates?.[ref.nodeId];
+        return node?.status === 'completed' && node.artifacts?.some(artifact =>
+          artifact.kind === ref.kind && artifact.id && artifact.version);
+      });
+      if (!satisfied) return 'blocked';
+    }
+    return 'completed';
+  }
+  return ['failed', 'stopped', 'rework_required'].includes(run.status) ? 'blocked' : 'active';
+}
+
+function dependenciesComplete(state, plan, item) {
+  return (item.dependsOn ?? []).every(id => {
+    const upstream = plan.items.find(other => other.id === id);
+    if (upstream?.status !== 'completed') return false;
+    if (!upstream.completion) return true;
+    const run = linkedRun(state, plan, upstream);
+    return run && runStatus(upstream, run) === 'completed';
+  });
 }
 
 export function plansNeedingReconciliation(state, planId) {
   return (state.control?.plans ?? []).filter(plan => !planId || plan.id === planId).filter(plan =>
     plan.items.some(item => {
       const run = linkedRun(state, plan, item);
-      return run && (item.runId !== run.id || item.status !== runStatus(run));
+      return run && (item.runId !== run.id || item.status !== runStatus(item, run));
     })).map(plan => plan.id);
 }
 
@@ -30,7 +74,7 @@ export function workPlanItemContext(state, planId, itemId) {
   const plan = state.control?.plans?.find(entry => entry.id === planId);
   const item = plan?.items.find(entry => entry.id === itemId);
   if (!item) throw new Error('Work plan item not found');
-  if (item.dependsOn.some(id => plan.items.find(other => other.id === id)?.status !== 'completed')) {
+  if (!dependenciesComplete(state, plan, item)) {
     throw new Error('Work plan dependencies are incomplete');
   }
   if (!state.control.enabledPacks?.some(entry => entry.packId === item.packId && entry.version === item.packVersion)) {
@@ -41,14 +85,13 @@ export function workPlanItemContext(state, planId, itemId) {
 
 export function updateWorkItem(state, plan, item, status) {
   if (!['pending', 'active', 'completed', 'blocked'].includes(status)) throw new Error('Invalid status');
-  if (status === 'active' && item.dependsOn.some(id =>
-    plan.items.find(other => other.id === id).status !== 'completed')) throw new Error('Dependencies incomplete');
+  if (status === 'active' && !dependenciesComplete(state, plan, item)) throw new Error('Dependencies incomplete');
   if (item.status === 'completed' && status !== 'completed') {
     throw new Error('Completed work item cannot be reopened without intervention');
   }
   if (status === 'active' || status === 'completed') {
     const run = linkedRun(state, plan, item);
-    if (!run || status === 'completed' && run.status !== 'completed' ||
+    if (!run || status === 'completed' && runStatus(item, run) !== 'completed' ||
         status === 'active' && !['running', 'paused'].includes(run.status)) {
       throw new Error('Work item status requires matching Graph run state');
     }
@@ -65,7 +108,7 @@ export function reconcileWorkPlan(state, plan, onChange) {
   for (const item of plan.items) {
     const run = linkedRun(state, plan, item);
     if (!run) continue;
-    const status = runStatus(run);
+    const status = runStatus(item, run);
     if (item.status === status && item.runId === run.id) continue;
     if (item.status === 'completed' && status !== 'completed') {
       throw new Error('Completed work item cannot be reopened without intervention');
@@ -79,7 +122,7 @@ export function reconcileWorkPlan(state, plan, onChange) {
   return { planId: plan.id, version: plan.version, changes };
 }
 
-export function authorizeWorkPlanRun(state, input, packId, packVersion, graphId) {
+export function authorizeWorkPlanRun(state, input, packId, packVersion, graphId, graphVersion) {
   if (input.planId === undefined && input.planItemId === undefined) return null;
   if (!input.planId || !input.planItemId || !state.control) {
     throw new Error('Complete company work plan context required');
@@ -87,14 +130,15 @@ export function authorizeWorkPlanRun(state, input, packId, packVersion, graphId)
   const plan = state.control.plans?.find(entry => entry.id === input.planId);
   const item = plan?.items.find(entry => entry.id === input.planItemId);
   if (!item || plan.companyId !== state.control.companyId || plan.projectId !== input.projectId ||
-      item.packId !== packId || item.packVersion !== packVersion || item.graphId !== graphId) {
+      item.packId !== packId || item.packVersion !== packVersion || item.graphId !== graphId ||
+      (item.graphVersion !== undefined && item.graphVersion !== graphVersion)) {
     throw new Error('Work plan item does not authorize this Graph/project/version');
   }
   if (item.status !== 'pending' || item.runId || Object.values(state.runs ?? {}).some(run =>
     run.input?.planId === plan.id && run.input?.planItemId === item.id)) {
     throw new Error('Work plan item already started or unavailable');
   }
-  if (item.dependsOn?.some(id => plan.items.find(other => other.id === id)?.status !== 'completed')) {
+  if (!dependenciesComplete(state, plan, item)) {
     throw new Error('Work plan dependencies are incomplete');
   }
   return { plan, item };

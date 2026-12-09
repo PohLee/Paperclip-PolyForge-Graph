@@ -118,3 +118,23 @@ The main harness creates synthetic process Agents on the real host. Follow-ups a
 Real browser checks used the authenticated Docker pages at desktop and 390px mobile widths. Notification receipts, Pack views, full/pinned Graph views, fit-to-width and takeover/resume were inspected. The new Shadow policy/status controls were checked at desktop width. Local screenshots and private checkpoints stay under ignored `.e2e/`; the public scope ledger summarizes the evidence. GPT-6 Sol / High independent Standards and Spec review found a P1 stop race, then verified its repair with no remaining P0/P1. Local process results establish control behavior, not model quality, actual market outcomes or external-provider delivery.
 
 The pinned Paperclip 2026.1023.0 upgrade path rejected newly added capabilities before presenting its intended upgrade approval state and stopped the worker. The user-authorized official uninstall-without-purge/reinstall succeeded on 3312 and retained the plugin ID. No backup was made, as requested. No host permission record or model-accounting hold was edited. The rebuilt plugin is running on the isolated enhancement instance.
+
+## Gate a work plan on verified prerequisites
+
+In the existing `create-plan` operation, give each shared capability a single item ID. Every consumer lists that same ID in `dependsOn`. Set `graphVersion` and `completion` on the capability item when a consumer requires delivered behavior. For example, an item can require the `delivered` terminal and the versioned `integration-report` produced by its `verify` task.
+
+```json
+{
+  "id": "platform-transaction",
+  "packId": "example",
+  "graphId": "deliver-platform",
+  "graphVersion": "1.0.0",
+  "priority": 1,
+  "completion": {
+    "terminalNodeId": "delivered",
+    "evidence": [{ "nodeId": "verify", "kind": "integration-report" }]
+  }
+}
+```
+
+Choose a terminal that uniquely means successful delivery and an artifact from a task that verifies the real capability. The Pack's validators and approval nodes determine whether that artifact is valid. Core checks the pinned run, terminal and completed evidence tasks before admitting consumers. A return to engineering or a completed route without the named artifact leaves the capability item blocked. A new attempt for a blocked item goes through the project's authorized plan process. Existing plans with no completion requirement retain their recorded behavior.
