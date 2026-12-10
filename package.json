@@ -13,6 +13,7 @@
     "node": ">=24.11.0"
   },
   "files": [
+    "scripts/ticket-ledger.mjs",
     "dist",
     "migrations",
     "README.md"
@@ -22,6 +23,7 @@
     "worker": "./dist/worker.js"
   },
   "scripts": {
+    "tickets:ledger": "node scripts/ticket-ledger.mjs",
     "check:run": "node scripts/check-runner.mjs",
     "build": "node scripts/build.mjs",
     "prepack": "npm run build",

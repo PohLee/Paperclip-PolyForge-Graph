@@ -203,3 +203,41 @@ Provision the enabled Pack once per company after upgrading. Provisioning create
 Migration 023 moves Graph runs, packs, deliveries, decisions, audit history, idempotency receipts and company control histories into separate PostgreSQL records. A company revision still commits cross-run changes atomically. Hot reads fetch the run's lineage or active delivery, and cold snapshots page through history.
 
 Migrations 024 and 025 retain a single merge receipt per GitHub repository ID and PR number. The winning company owns the operation. Another company may use a different PR in the same repository. A competing request for the same PR records `ownership-conflict` and its execution reason in the Graph merge requests. A legacy receipt is attributed only when its recorded run identifies one company. Investigate unattributed receipts against the original run and GitHub history before any operator repair.
+### Observe implementation tickets
+
+For a new pilot run, the coordinator can keep a shadow ledger alongside the
+project's Git repository. Run the CLI from any worktree of that repository
+with Node 24.11 or later. Set `LEDGER` below to the absolute path to
+`scripts/ticket-ledger.mjs` in the Graph checkout or installed package.
+The ledger records observations only. It has no connection to the dispatcher
+and an event confers no approval, assignment or completion.
+
+```sh
+node "$LEDGER" init --run pilot-1 --plan technical-tickets.json
+node "$LEDGER" record --run pilot-1 --event ready.json --evidence dependency-check.log
+node "$LEDGER" show --run pilot-1
+node "$LEDGER" extract --run pilot-1 --sha256 DIGEST --out restored.log
+```
+
+Use the reviewed `technical_tickets` payload with its `tickets[].id` and
+`blockedBy` lists. Its exact bytes bind the run's dependency graph. A new
+plan revision needs its own ledger ID. A minimal `ready.json` looks like this:
+
+```json
+{"eventId":"T1-ready-1","ticketId":"T1","kind":"ready","actor":"coordinator","source":"dependency-review/7","observedAt":"2026-12-10T04:00:00Z"}
+```
+
+Record `ready` when all dependencies and required resources are available,
+`dispatch` on assignment, and `blocked` or `unblocked` with a `reason`.
+Record `red`, `green` and `merge` with a full Git `commit`. Use `review`
+for the observed review and cite its source. Retries reuse the same event ID
+and contents. Omit `observedAt` for live capture, supply a UTC timestamp for
+an evidenced earlier observation, or use JSON null when the historical time
+is unknown. The ledger adds a separate `recordedAt`. Exclude unknown times
+from duration estimates.
+
+Repeat `--evidence` for each file whose bytes must survive worktree cleanup.
+Receipts carry the filename and SHA-256. Events and deduplicated evidence bytes
+commit together in SQLite under the Git common directory's
+`polyforge-ticket-ledgers/`. Include this directory in local backups. An
+ordinary clone does not carry the ledger.
