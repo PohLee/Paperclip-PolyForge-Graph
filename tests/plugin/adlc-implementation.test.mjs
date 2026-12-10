@@ -17,6 +17,31 @@ const project = { repository: pr.repository, githubRepositoryId: 42, evidenceApp
 const app = { appId: 11, installationId: 12,
   privateKeyRef: { type: 'secret_ref', secretId: '12345678-1234-1234-1234-123456789abc' } };
 
+test('council publication transport scopes its write token and operations to the configured project PR', async () => {
+  const { privateKey } = generateKeyPairSync('rsa', {modulusLength:2048});
+  const requests = [];
+  const host = { config:{get:async()=>({adlcProjects:{p:project},githubApp:app})},
+    secrets:{resolve:async()=>privateKey.export({format:'pem',type:'pkcs8'})},http:{fetch:async(url,request)=>{
+      const body = request.body && JSON.parse(request.body);
+      if (url.endsWith('/access_tokens')) {
+        assert.deepEqual(body,{repository_ids:[42],permissions:{pull_requests:'write'}});
+        return Response.json({token:'test',expires_at:new Date(Date.now()+3600000).toISOString()});
+      }
+      requests.push({url,method:request.method}); return Response.json({id:31});
+    }} };
+  const fixture = graph => implementationServices(host,{companyId,run:{...run,graph}});
+  await assert.rejects(fixture({id:'implementation',version:'0.1.13'}).codeCouncilRequest(pr),/Configure/);
+  const service = fixture({id:'implementation',version:'0.1.14'});
+  await assert.rejects(service.codeCouncilRequest({...pr,repository:'other/repo'}),/Configure/);
+  const request = await service.codeCouncilRequest(pr);
+  assert.deepEqual(await request('POST','/reviews',{commit_id:head,body:'council report'}),{id:31});
+  await assert.rejects(request('POST','/reviews/31/events',{event:'APPROVE'}),/Unknown/);
+  await assert.rejects(request('GET','/../../issues'),/Unknown/);
+  assert.deepEqual(requests,[{url:'https://api.github.com/repositories/42/pulls/7/reviews',method:'POST'}]);
+  host.config.get = async () => ({ adlcProjects: { p: { ...project, githubAccess: 'paperclip' } }, githubApp: app });
+  await assert.rejects(service.codeCouncilRequest(pr), /Configure/);
+});
+
 test('PostgreSQL binds council model and developer evidence to their dispatched agents and issues',
   { skip: !postgresShadowAvailable }, async t => {
     const { sql, namespace, companyId } = await createPostgresShadowDatabase(t, { full: true });

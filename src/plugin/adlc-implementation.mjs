@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { assertImplementationChecks, mergeImplementation } from '../host/implementation-merge.mjs';
 import { createImplementationGitHubAdapter } from '../host/implementation-github.mjs';
 import { errorSummary, normalizedPins, resolveCurrentMergeAdmission } from './adlc-merge-discovery.mjs';
-import { createInstallationTokenProvider, githubInspectionPermissions, githubMergePermissions } from './github-installation-token.mjs';
+import { createInstallationTokenProvider, githubInspectionPermissions, githubMergePermissions, githubCouncilPermissions } from './github-installation-token.mjs';
 import { validGitHubId } from './github-app-config.mjs';
 import { createHostGitHubTransport, readGitHubBlob } from './github-http-transport.mjs';
 import { PaperclipStore, table } from './store.mjs';
@@ -131,6 +131,29 @@ export function implementationServices(host, { companyId, run }, engineFor) {
   if (run?.packId !== 'adlc') return {};
   function connect(repository, pullNumber) { return connection(host, companyId, run, repository, pullNumber); }
   return {
+    async codeCouncilRequest(pr) {
+      const config = await host.config.get(companyId), project = config?.adlcProjects?.[run.input.projectId];
+      if (run.graph?.id !== 'implementation' || run.graph.version !== '0.1.14' ||
+          run.input.paperclipCompanyId !== companyId || !validGitHubId(project?.githubRepositoryId) ||
+          !pr.repository || project.repository?.toLowerCase() !== pr.repository.toLowerCase() ||
+          !Number.isSafeInteger(pr.pullNumber) || pr.pullNumber < 1 || !config.githubApp || project.githubAccess === 'paperclip')
+        throw new Error('Configure the project GitHub App and repository for council publication');
+      const transport = createHostGitHubTransport(host);
+      const tokens = createInstallationTokenProvider({ host, companyId, app: config.githubApp, allowedPermissions: githubCouncilPermissions });
+      const root = 'https://api.github.com/repositories/' + project.githubRepositoryId + '/pulls/' + pr.pullNumber;
+      return async (method, suffix, body) => {
+        const read = method === 'GET' && (suffix === '' || /^\/reviews(?:\?per_page=100&page=[1-9]\d*|\/[1-9]\d*)$/.test(suffix));
+        const write = method === 'POST' && (suffix === '/reviews' && body?.commit_id === pr.headSha && body.event === undefined ||
+          /^\/reviews\/[1-9]\d*\/events$/.test(suffix) && body?.event === 'COMMENT');
+        const discardDraft = method === 'DELETE' && /^\/reviews\/[1-9]\d*$/.test(suffix);
+        if (!read && !write && !discardDraft) throw new Error('Unknown council publication operation');
+        const token = await tokens.getToken({ repositoryId: project.githubRepositoryId });
+        const response = await transport(root + suffix, { method, headers: { authorization: 'Bearer ' + token,
+          accept: 'application/vnd.github+json', 'content-type': 'application/json' }, ...(write && { body: JSON.stringify(body) }) });
+        if (!response.ok) throw new Error('GitHub council review request failed: HTTP ' + response.status);
+        return response.json();
+      };
+    },
     async confirmProductDocuments(deliverables) {
       for (const key of ['prd', 'acceptance.feature']) {
         const ref = deliverables.find(row => row.key === key);

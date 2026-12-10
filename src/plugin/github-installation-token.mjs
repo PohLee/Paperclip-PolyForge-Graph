@@ -6,6 +6,7 @@ export const githubContractPermissions = Object.freeze({
   contents: 'read', pull_requests: 'read', statuses: 'write',
 });
 export const githubInspectionPermissions = Object.freeze({ contents: 'read', pull_requests: 'read', checks: 'read', statuses: 'read' });
+export const githubCouncilPermissions = Object.freeze({ pull_requests: 'write' });
 export const githubMergePermissions = Object.freeze({ ...githubInspectionPermissions, contents: 'write' });
 const path = 'githubApp.privateKeyRef';
 const refreshWindow = 60_000;
@@ -38,7 +39,7 @@ function validateToken(body, repositoryId, permissions, now) {
 
 export function createInstallationTokenProvider({ host, companyId, app, now = Date.now,
   fetch: fetchToken = createHostGitHubTransport(host), allowedPermissions = githubContractPermissions }) {
-  if (![githubContractPermissions, githubInspectionPermissions, githubMergePermissions].includes(allowedPermissions)) throw fault('github-token-invalid-permissions');
+  if (![githubContractPermissions, githubInspectionPermissions, githubMergePermissions, githubCouncilPermissions].includes(allowedPermissions)) throw fault('github-token-invalid-permissions');
   const entries = new Map();
   let binding;
   function updateApp(next) {

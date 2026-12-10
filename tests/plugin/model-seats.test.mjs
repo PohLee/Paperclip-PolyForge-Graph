@@ -11,6 +11,21 @@ const agents = [
   { id: 'codex', adapterType: 'codex_local', adapterConfig: { model: 'default-codex' } },
   { id: 'open', adapterType: 'opencode_local', adapterConfig: { model: 'default-open' } },
 ];
+
+test('implementation council dispatches three role-bound child models and holds an author conflict', async () => {
+  const roles = ['cto-caio','qa-engineer','security-engineer'];
+  const members = ['council-a','council-b','council-c'].map((id,i) => ({id,type:'task',role:roles[i],
+    seat:{name:id,distinctVendor:true,minSeats:3,onUnavailable:'wait',waitDeadlineMs:900000}}));
+  const project = { modelVendors:{'default-open':'google'}, seatGroups:{implementation:[{'council-a':true}]} };
+  const resolve = createSeatDispatch({manifest:{id:'plugin'},agents:{list:listing(agents)},config:{get:async()=>({adlcProjects:{project}})}},seatRules);
+  const run = {id:'pilot',packId:'adlc',graph:{id:'implementation',version:'0.1.14',nodes:members},nodeStates:{},input:{projectId:'project'}};
+  const args = {run,companyId:'company',attempt:1,config:{roleBindings:Object.fromEntries(roles.map((role,i)=>[role,agents[i].id]))},
+    engine:{listDecisions:async()=>[],recordDecision:async()=>({at:new Date().toISOString()})}};
+  const selected = await Promise.all(members.map(node=>resolve({...args,node})));
+  assert.equal(new Set(selected.map(r=>r.selection.vendor)).size,3);
+  run.nodeStates['integrate-candidate']={attempts:[{actor:{id:agents[0].id}}]};
+  assert.equal((await resolve({...args,node:members[0]})).status,'waiting_seats');
+});
 const rules = {
   resolveSeatOrder(layers) {
     return Object.assign({}, layers.paperclipAgent, layers.companyProfile, layers.projectProfile,

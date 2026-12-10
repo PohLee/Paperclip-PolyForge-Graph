@@ -1,6 +1,6 @@
 # Paperclip PolyForge Graph
 
-A versioned Graph engine and [Paperclip](https://github.com/paperclipai/paperclip) plugin. Core `0.8.12` executes Pack rules and records decisions; Paperclip supplies company scoped issues, agents, run identity, durable plugin storage, and the UI. The sibling [PolyForge-Stacks](https://github.com/PohLee/PolyForge-Stacks) repository supplies `adlc@1.0.0` and `creative-team@1.0.0`. Check it out alongside Core before building. See the [architecture follow-up and verification](docs/architecture-followup-2026-10-30.md), [enhancement operations guide](docs/enhancement-operations.md), and [Shadow runtime and recovery](docs/shadow-runtime-2026-10-30.md) before using it. Core `0.8.10` is the workflow-composition release candidate; Docker acceptance is required before publication.
+A versioned Graph engine and [Paperclip](https://github.com/paperclipai/paperclip) plugin. Core `0.8.13` executes Pack rules and records decisions; Paperclip supplies company scoped issues, agents, run identity, durable plugin storage, and the UI. The sibling [PolyForge-Stacks](https://github.com/PohLee/PolyForge-Stacks) repository supplies `adlc@1.0.0` and `creative-team@1.0.0`. Check it out alongside Core before building. See the [architecture follow-up and verification](docs/architecture-followup-2026-10-30.md), [enhancement operations guide](docs/enhancement-operations.md), and [Shadow runtime and recovery](docs/shadow-runtime-2026-10-30.md) before using it. Core `0.8.10` is the workflow-composition release candidate; Docker acceptance is required before publication.
 
 New evidence contracts enforce criterion coverage, human exceptions for unverified criteria, accepted architecture references, and final PR-head report consistency. Implementation can choose backend, frontend, fullstack or parallel and hand off one integrated candidate. Architecture and code delivery are optional graphs. The executable [host check runner](docs/host-check-runner.md) supplies setup, bounded feedback, command/agent checks and logs. Release remains process-only with pipeline unselected. See [implementation and validation notes](docs/evidence-contracts-0.4.0.md) for migration and test limits.
 
@@ -33,7 +33,7 @@ After the Docker acceptance and distribution review are complete, remove `"priva
 Once the package is published, install the version from Paperclip's Plugin Manager or run the [Paperclip CLI](https://docs.paperclip.ing/reference/cli/plugin/):
 
 ```sh
-paperclipai plugin install @pohlee/paperclip-polyforge-graph --version 0.8.12
+paperclipai plugin install @pohlee/paperclip-polyforge-graph --version 0.8.13
 ```
 
 ## First access to the local demo
@@ -306,3 +306,9 @@ For the Stacks revision evidence experiment, export each run with
 `show --run ID --revision-input`. This read-only variant includes the exact
 plan bytes alongside their digest. Supply the old green event's evidence
 with `extract`. A new plan has its own run ID and pinned base commit.
+
+## Implementation PR code council
+
+With ADLC `implementation@0.1.14`, Paperclip dispatches three independent child assignments when the integrated project PR has completed its independent implementation review. Configure the CTO, QA and security reviewer role bindings and model inventory for `council-a`, `council-b` and `council-c`. Each seat receives the pinned PR and contracts. The dispatcher excludes implementation authors and the preceding independent reviewer. Missing eligible seats use the graph's existing seat-wait and escalation policy.
+
+Configure the project GitHub App with pull-request write access to the bound repository. The publisher submits one comment review containing all three opinions and records its receipt for implementation acceptance. A standalone PolyForge agent harness uses an explicit operator `council-start` command. Existing graph versions keep their original dispatch paths.

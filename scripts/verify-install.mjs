@@ -42,7 +42,7 @@ if (installation.value.status === 'installed' || installation.value.status === '
   installation = await request('POST', `${plugin}/enable`, {});
 }
 assert.equal(installation.value.status, 'ready');
-assert.equal(installation.value.version, '0.8.12');
+assert.equal(installation.value.version, '0.8.13');
 console.log(JSON.stringify({ plugin: installation.value.version, status: installation.value.status,
   manifestAgents: installation.value.manifestJson.agents.length, manifestSkills: installation.value.manifestJson.skills.length }));
 
