@@ -241,3 +241,28 @@ Receipts carry the filename and SHA-256. Events and deduplicated evidence bytes
 commit together in SQLite under the Git common directory's
 `polyforge-ticket-ledgers/`. Include this directory in local backups. An
 ordinary clone does not carry the ledger.
+
+### Check shared prerequisites before dispatch
+
+From the project repository, run the packaged `scripts/project-readiness.mjs`
+with `--base FULL_COMMIT --catalog knowledge/readiness.json`. Add `--plan FILE`
+once per proposed plan to group all affected tickets, including downstream
+consumers, under the same blocker. This read-only check also works before any
+ledger is initialized. Use each plan's own ID and set `tickets[].requires`
+to the exact catalog IDs needed for that ticket.
+
+The committed catalog has an `entries` array. Each entry declares a unique
+`id`, `kind` (`capability` or `ddl`), `status` (`available`, `missing` or
+`deferred`), `owner`, `trackingRef`, and nonempty `evidence` containing
+`{path, sha256}` pairs for committed files. For a DDL object, cite the reviewed
+schema inventory or migration and its deferral record. The checker verifies
+exact Git blob bytes. The project reviewer determines whether those documents
+establish the object's semantics. Unknown references are reported as blockers.
+
+The output includes a reusable `projectReadiness` start input for a supporting
+Stacks release. Keep the plan's `baseCommit` and `catalogPath` alongside the
+tickets. After ledger initialization, `brief --run ID --target origin/main`
+shows the last dated observation, owner and outstanding dependencies per
+ticket, plus target-side commits and changed paths since the merge base.
+It intersects those changes with declared ticket paths and relevant catalog
+evidence. Choose an up-to-date local target ref before running the comparison.

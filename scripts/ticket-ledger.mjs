@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
+import { drift, inventory } from './project-readiness.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
@@ -49,11 +50,12 @@ function observation(data, plan, files, recordedAt) {
 function execute() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
     run: { type: 'string' }, plan: { type: 'string' }, event: { type: 'string' },
-    evidence: { type: 'string', multiple: true }, sha256: { type: 'string' }, out: { type: 'string' }
+    evidence: { type: 'string', multiple: true }, sha256: { type: 'string' }, out: { type: 'string' },
+    target: { type: 'string' }
   } });
   const [command] = positionals;
-  if (positionals.length !== 1 || !['init', 'record', 'show', 'extract'].includes(command) || !nonempty(values.run)) {
-    throw new Error('Usage: ticket-ledger <init|record|show|extract> --run ID');
+  if (positionals.length !== 1 || !['init', 'record', 'show', 'brief', 'extract'].includes(command) || !nonempty(values.run)) {
+    throw new Error('Usage: ticket-ledger <init|record|show|brief|extract> --run ID');
   }
   const common = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).trim();
   const root = join(common, 'polyforge-ticket-ledgers');
@@ -65,7 +67,7 @@ function execute() {
     mkdirSync(root, { recursive: true });
   }
   else if (!existsSync(path)) throw new Error('Initialize the shadow ledger for this run first');
-  const db = new DatabaseSync(path, { readOnly: ['show', 'extract'].includes(command) });
+  const db = new DatabaseSync(path, { readOnly: ['show', 'brief', 'extract'].includes(command) });
   try {
     db.exec('PRAGMA busy_timeout = 10000');
     if (command === 'init') {
@@ -80,9 +82,35 @@ function execute() {
     }
     const planBytes = Buffer.from(db.prepare('SELECT bytes FROM plan').get().bytes);
     const plan = JSON.parse(planBytes);
-    if (command === 'show') {
+    if (command === 'show' || command === 'brief') {
       const events = db.prepare('SELECT recordedAt, payload FROM events ORDER BY rowid').all()
         .map(row => ({ ...JSON.parse(row.payload), recordedAt: row.recordedAt }));
+      if (command === 'brief') {
+        const latest = new Map();
+        for (const event of events) {
+          const prior = latest.get(event.ticketId);
+          if (!prior || event.observedAt && (!prior.observedAt || Date.parse(event.observedAt) >= Date.parse(prior.observedAt)))
+            latest.set(event.ticketId, event);
+        }
+        const tickets = plan.tickets.map(t => {
+          const last = latest.get(t.id);
+          return { id: t.id, lastObserved: last?.observedAt ? last.kind : null, at: last?.observedAt ?? null,
+            owner: t.assignee ?? null, reason: last?.observedAt && last.kind === 'blocked' ? last.reason : null,
+            dependenciesWithoutMerge: t.blockedBy.filter(id => latest.get(id)?.kind !== 'merge' || !latest.get(id)?.observedAt) };
+        });
+        const result = { run: values.run, tickets };
+        if (values.target) {
+          const paths = plan.tickets.flatMap(t => t.likelyFiles ?? []);
+          if (plan.catalogPath) {
+            const snapshot = inventory(plan.baseCommit, plan.catalogPath);
+            const ids = new Set(plan.tickets.flatMap(t => t.requires ?? []));
+            paths.push(plan.catalogPath);
+            for (const entry of snapshot.entries) if (ids.has(entry.id)) paths.push(...entry.evidence.map(proof => proof.path));
+          }
+          result.drift = drift(plan.baseCommit, values.target, paths);
+        }
+        return result;
+      }
       return { run: values.run, planSha256: digest(planBytes), tickets: plan.tickets, events };
     }
     if (command === 'extract') {

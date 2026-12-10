@@ -6,8 +6,39 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 
 const cli = fileURLToPath(new URL('../../scripts/ticket-ledger.mjs', import.meta.url));
+test('project preflight groups shared and deferred prerequisites; brief compares the pinned target side only', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'ticket-readiness-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const invoke = (tool, ...args) => JSON.parse(execFileSync(process.execPath, [tool, ...args], { cwd, encoding: 'utf8', stdio: ['ignore','pipe','pipe'] }));
+  const check = fileURLToPath(new URL('../../scripts/project-readiness.mjs', import.meta.url));
+  const write = (name, body) => writeFileSync(join(cwd, name), body);
+  git('init','-q');
+  git('config','user.name','Fixture');
+  git('config','user.email','test@example.invalid');
+  write('schema.sql','-- deferred until phase 2\n');
+  const proof = { path: 'schema.sql', sha256: createHash('sha256').update(readFileSync(join(cwd,'schema.sql'))).digest('hex') };
+  const entries = [{ id: 'role.metadata', kind: 'ddl', status: 'deferred', owner: 'platform', trackingRef: 'schema/2', evidence: [proof] }];
+  write('catalog.json',JSON.stringify({ entries }));
+  git('add','.'); git('commit','-qm','reviewed catalog');
+  const baseCommit = git('rev-parse','HEAD');
+  const tickets = [{ id: 'A', requires: ['role.metadata'], blockedBy: [] }, { id: 'B', requires: [], blockedBy: ['A'] },
+    { id: 'offline', requires: [], blockedBy: [] }];
+  const plan = { id: 'one', baseCommit, catalogPath: 'catalog.json', tickets };
+  write('first.json',JSON.stringify(plan)); write('second.json',JSON.stringify({ ...plan, id: 'two' }));
+  const inspect = base => invoke(check,'--base',base,'--catalog','catalog.json','--plan','first.json','--plan','second.json');
+  assert.deepEqual(inspect(baseCommit).blockers[0].tickets.map(t => t.plan+'/'+t.ticket), ['one/A','one/B','two/A','two/B']);
+  invoke(cli,'init','--run','pilot','--plan','first.json');
+  write('schema.sql','-- applied\n'); git('add','schema.sql'); git('commit','-qm','change only the target');
+  assert.throws(() => inspect(git('rev-parse','HEAD')), /Evidence digest differs/);
+  const brief = invoke(cli,'brief','--run','pilot','--target','HEAD');
+  assert.equal(brief.drift.behind,1);
+  assert.deepEqual(brief.drift.matchingPaths,['schema.sql']);
+  assert.equal(brief.tickets[0].lastObserved,null);
+});
 test('observations survive linked worktree cleanup, retries and concurrent writers', async t => {
   const root = mkdtempSync(join(tmpdir(), 'ticket-ledger-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

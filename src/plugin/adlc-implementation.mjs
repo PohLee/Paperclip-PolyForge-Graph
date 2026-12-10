@@ -141,6 +141,41 @@ export function implementationServices(host, { companyId, run }, engineFor) {
         }
       }
     },
+    async verifyReadinessInventory(snapshot) {
+      const config = await host.config.get(companyId);
+      const project = config?.adlcProjects?.[run.input.projectId];
+      if (run.input.paperclipCompanyId !== companyId || !validGitHubId(project?.githubRepositoryId) ||
+          !config.githubApp || project.githubAccess === 'paperclip' || !/^[a-f0-9]{40}$/.test(snapshot.baseCommit))
+        throw new Error('Pinned project repository inspection is unavailable');
+      const transport = createHostGitHubTransport(host);
+      const tokens = createInstallationTokenProvider({ host, companyId, app: config.githubApp, allowedPermissions: githubInspectionPermissions });
+      const token = await tokens.getToken({ repositoryId: project.githubRepositoryId });
+      const root = 'https://api.github.com/repositories/' + project.githubRepositoryId + '/git/';
+      const get = async endpoint => {
+        const response = await transport(root + endpoint, { method: 'GET', headers: { authorization: 'Bearer ' + token,
+          accept: 'application/vnd.github+json' } });
+        if (!response.ok) throw new Error('Project readiness Git evidence unavailable');
+        return response;
+      };
+      const commit = await (await get('commits/' + snapshot.baseCommit)).json();
+      if (commit.sha !== snapshot.baseCommit || !/^[a-f0-9]{40}$/.test(commit.tree?.sha)) throw new Error('Invalid readiness commit');
+      const tree = await (await get('trees/' + commit.tree.sha + '?recursive=1')).json();
+      if (tree.truncated || tree.sha !== commit.tree.sha || !Array.isArray(tree.tree)) throw new Error('Incomplete readiness tree');
+      const files = new Map(tree.tree.map(row => [row.path, row]));
+      const digests = new Map();
+      for (const proof of [snapshot.catalog, ...snapshot.entries.flatMap(entry => entry.evidence)]) {
+        const row = files.get(proof.path);
+        if (row?.type !== 'blob' || !['100644','100755'].includes(row.mode) || !/^[a-f0-9]{40}$/.test(row.sha))
+          throw new Error('Missing regular readiness file');
+        if (!digests.has(row.sha)) {
+          const bytes = await readGitHubBlob(await get('blobs/' + row.sha), row.sha);
+          digests.set(row.sha, createHash('sha256').update(bytes).digest('hex'));
+          if (proof === snapshot.catalog && !isDeepStrictEqual(JSON.parse(bytes).entries, snapshot.entries))
+            throw new Error('Project readiness differs from the committed catalog');
+        }
+        if (digests.get(row.sha) !== proof.sha256) throw new Error('Project readiness evidence digest differs');
+      }
+    },
     async confirmCompatibilityCheck({ repository, pullNumber, headSha }, proof) {
       const { github } = await connect(repository, pullNumber);
       await github.assertCompatibilityCheck(headSha, proof);
