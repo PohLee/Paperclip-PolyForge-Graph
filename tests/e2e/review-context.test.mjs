@@ -135,3 +135,14 @@ test('bounded arrays and objects mark omitted entries in context inventory', asy
   assert.deepEqual(contextInventory({ array, object }).components.map(item => item.truncated), [true, true]);
   assert.equal(contextInventory({ exact: bounded(Array(40).fill(0)) }).components[0].truncated, false);
 });
+test('code council child receives only the pinned project PR and contracts', () => {
+  const node = {id:'council-a',type:'task',independentOf:['integrate-candidate'],freshContextRequired:true};
+  const pr = {repository:'example/orders',pullNumber:9,headSha:'a'.repeat(40),handoff:'private-author-commentary'};
+  const run = {id:'run',packId:'adlc',graph:{id:'implementation',version:'0.1.14',nodes:[node]},
+    input:{contract_pins:[],privateNotes:'private-coordinator-notes'},nodeStates:{
+      'integrate-candidate':{attempts:[{output:{adlcProductMethods:{implementation_pr:pr}}}]},
+      'council-b':{status:'completed',artifacts:[{id:'private-peer-opinion'}]}}};
+  const projected = projectReviewRun(run,node.id);
+  assert.deepEqual(projected.reviewPacket.subject,{repository:pr.repository,pullNumber:9,headSha:pr.headSha});
+  assert.doesNotMatch(JSON.stringify(projected),/private-/);
+});

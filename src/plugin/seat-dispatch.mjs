@@ -14,7 +14,10 @@ export function createSeatDispatch(host, rules) {
       node.produces?.includes('product_council_opinion')
       ? Object.fromEntries(run.graph.nodes.filter(member => member.produces?.includes('product_council_opinion')).map(member => [member.id, true]))
       : undefined;
-    const group = standalone ? { [node.id]: true } : councilMembers ?? configuredGroup;
+    const codeCouncil = run.packId === 'adlc' && run.graph.id === 'implementation' && run.graph.version === '0.1.14' &&
+      ['council-a','council-b','council-c'].includes(node.id);
+    const codeMembers = codeCouncil ? { 'council-a': true, 'council-b': true, 'council-c': true } : undefined;
+    const group = standalone ? { [node.id]: true } : codeMembers ?? councilMembers ?? configuredGroup;
     if (!group) return { status: 'blocked', reason: 'Declared model seat has no project configuration' };
     if (!rules.resolveSeatOrder || !rules.checkSeatConstraints) return { status: 'blocked', reason: 'Installed Pack does not support model seats' };
     const declarations = Object.keys(group).map(nodeId =>
@@ -50,7 +53,15 @@ export function createSeatDispatch(host, rules) {
         : previous.failure === 'timeout' ? { code: 'ETIMEDOUT' } : { code: previous.failure }), effectState: 'absent' } }
       : {};
     if (failureBySeat[name]) pinned[name] = previous.selection;
-    const plan = planModelSeats({ seats, agents: await host.agents.list({ companyId }), project, rules, pinned, failureBySeat });
+    let agents = await host.agents.list({ companyId });
+    if (codeCouncil) {
+      const producers = ['integrate-candidate', 'build-tickets', 'independent-implementation-review'].map(id =>
+        run.nodeStates[id]?.attempts.at(-1)?.actor?.id);
+      const plan = run.nodeStates['plan-tickets']?.attempts.at(-1)?.output?.adlcProductMethods?.technical_tickets;
+      const excluded = new Set([...producers, ...(plan?.tickets ?? []).map(ticket => ticket.assignee)]);
+      agents = agents.filter(agent => !excluded.has(agent.id));
+    }
+    const plan = planModelSeats({ seats, agents, project, rules, pinned, failureBySeat });
     const actor = { id: host.manifest.id, kind: 'system', roles: [] };
     if (!plan) {
       const waiting = await engine.recordDecision({

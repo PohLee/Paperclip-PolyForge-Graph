@@ -13,6 +13,15 @@ export function isIndependentReview(run, nodeId, phase = 'work') {
 export function reviewPacket(run, nodeId, phase = 'work', { includeSupervisorRequirements = true } = {}) {
   if (!isIndependentReview(run, nodeId, phase)) return null;
   const node = run.graph.nodes.find(item => item.id === nodeId);
+  if (phase === 'work' && run.packId === 'adlc' && run.graph.id === 'implementation' && run.graph.version === '0.1.14' &&
+      ['council-a','council-b','council-c'].includes(nodeId)) {
+    const pr = run.nodeStates['integrate-candidate']?.attempts.at(-1)?.output?.adlcProductMethods?.implementation_pr;
+    return { schemaVersion: 1, runId: run.id, graphId: run.graph.id, graphVersion: run.graph.version,
+      reviewNodeId: nodeId, phase, freshContextRequired: true, candidates: [], sourceArtifacts: [],
+      subject: pr && { repository: pr.repository, pullNumber: pr.pullNumber, headSha: pr.headSha },
+      requirementsAndConstraints: { contract_pins: copy(run.input.contract_pins) },
+      note: 'Inspect the complete diff at this exact head. Submit independent findings before reading peer opinions.' };
+  }
   const candidateIds = phase === 'supervisor' ? [nodeId] : node.independentOf;
   const candidates = candidateIds.map(id => {
     const state = run.nodeStates[id];
@@ -63,7 +72,7 @@ export function projectReviewRun(run, nodeId, phase = 'work', options) {
     id: run.id, status: run.status, packId: run.packId, packVersion: run.packVersion,
     graph: { id: run.graph.id, version: run.graph.version,
       nodes: [run.graph.nodes.find(item => item.id === nodeId)], edges: [] },
-    input: copy(run.input), reviewPacket: packet,
+    input: packet.requirementsAndConstraints, reviewPacket: packet,
     nodeStates: Object.fromEntries(packet.candidates.map(candidate => [candidate.nodeId, candidate])),
   };
 }
