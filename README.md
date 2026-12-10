@@ -307,8 +307,8 @@ For the Stacks revision evidence experiment, export each run with
 plan bytes alongside their digest. Supply the old green event's evidence
 with `extract`. A new plan has its own run ID and pinned base commit.
 
-## Implementation PR code council
+## PolyForge Juries for implementation PRs
 
 With ADLC `implementation@0.1.14`, Paperclip dispatches three independent child assignments when the integrated project PR has completed its independent implementation review. Configure the CTO, QA and security reviewer role bindings and model inventory for `council-a`, `council-b` and `council-c`. Each seat receives the pinned PR and contracts. The dispatcher excludes implementation authors and the preceding independent reviewer. Missing eligible seats use the graph's existing seat-wait and escalation policy.
 
-Configure the project GitHub App with pull-request write access to the bound repository. The publisher submits one comment review containing all three opinions and records its receipt for implementation acceptance. A standalone PolyForge agent harness uses an explicit operator `council-start` command. Existing graph versions keep their original dispatch paths.
+Configure the project GitHub App with pull-request write access to the bound repository. The publisher submits one comment review containing all three opinions and records its receipt for implementation acceptance. A standalone PolyForge agent harness accepts the operator chat prompt `PolyForge Juries <run-id>` or the terminal command `polyforge juries-start --run ID`. Existing graph versions keep their original dispatch paths.
