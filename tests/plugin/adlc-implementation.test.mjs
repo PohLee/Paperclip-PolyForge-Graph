@@ -117,6 +117,7 @@ function inspector(options = {}) {
       assert.equal(options.method, 'GET');
       assert.ok(pathname.startsWith('/repositories/42/'));
       const path = pathname.slice('/repositories/42/'.length);
+      if (observation.readinessResponses?.has(path)) return Response.json(observation.readinessResponses.get(path));
       if (path === 'git/ref/heads/main') return Response.json({ object: { sha: base } });
       if (path === 'pulls/7') return Response.json({ state: 'open', head: { sha: head }, changed_files: 2, user: { login: 'author' },
         base: { ref: 'main', sha: base, repo: { full_name: pr.repository } } });
@@ -143,6 +144,28 @@ function inspector(options = {}) {
     } } };
   return { observation, services: implementationServices(host, { run, companyId }) };
 }
+
+test('readiness verifies the catalog and evidence bytes in the configured repository commit', async () => {
+  const { services, observation } = inspector();
+  const tree = [], responses = new Map();
+  function file(path, contents) {
+    const bytes = Buffer.from(contents);
+    const sha = createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex');
+    tree.push({ path, type: 'blob', mode: '100644', sha });
+    responses.set('git/blobs/' + sha, { sha, encoding: 'base64', size: bytes.length, content: bytes.toString('base64') });
+    return { path, sha256: createHash('sha256').update(bytes).digest('hex') };
+  }
+  const entries = [{ id: 'tenant', evidence: [file('schema.sql','create table tenant (id int);')] }];
+  const snapshot = { baseCommit: base, entries, catalog: file('catalog.json',JSON.stringify({ entries })) };
+  responses.set('git/commits/' + base, { sha: base, tree: { sha: head } });
+  responses.set('git/trees/' + head, { sha: head, truncated: false, tree });
+  observation.readinessResponses = responses;
+  await services.verifyReadinessInventory(snapshot);
+  await assert.rejects(services.verifyReadinessInventory({ ...snapshot, entries: [] }), /committed catalog/);
+  await assert.rejects(services.verifyReadinessInventory({ ...snapshot, catalog: { ...snapshot.catalog, sha256: '0'.repeat(64) } }), /digest differs/);
+  tree[0].mode = '120000';
+  await assert.rejects(services.verifyReadinessInventory(snapshot), /regular readiness file/);
+});
 
 test('bug fix proof binds failed and passing trusted checks to the actual commits and immutable test paths', async () => {
   const { services, observation } = inspector();

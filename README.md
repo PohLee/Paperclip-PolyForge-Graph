@@ -203,3 +203,106 @@ Provision the enabled Pack once per company after upgrading. Provisioning create
 Migration 023 moves Graph runs, packs, deliveries, decisions, audit history, idempotency receipts and company control histories into separate PostgreSQL records. A company revision still commits cross-run changes atomically. Hot reads fetch the run's lineage or active delivery, and cold snapshots page through history.
 
 Migrations 024 and 025 retain a single merge receipt per GitHub repository ID and PR number. The winning company owns the operation. Another company may use a different PR in the same repository. A competing request for the same PR records `ownership-conflict` and its execution reason in the Graph merge requests. A legacy receipt is attributed only when its recorded run identifies one company. Investigate unattributed receipts against the original run and GitHub history before any operator repair.
+### Observe implementation tickets
+
+For a new pilot run, the coordinator can keep a shadow ledger alongside the
+project's Git repository. Run the CLI from any worktree of that repository
+with Node 24.11 or later. Set `LEDGER` below to the absolute path to
+`scripts/ticket-ledger.mjs` in the Graph checkout or installed package.
+The ledger records observations only. It has no connection to the dispatcher
+and an event confers no approval, assignment or completion.
+
+```sh
+node "$LEDGER" init --run pilot-1 --plan technical-tickets.json
+node "$LEDGER" record --run pilot-1 --event ready.json --evidence dependency-check.log
+node "$LEDGER" show --run pilot-1
+node "$LEDGER" extract --run pilot-1 --sha256 DIGEST --out restored.log
+```
+
+Use the reviewed `technical_tickets` payload with its `tickets[].id` and
+`blockedBy` lists. Its exact bytes bind the run's dependency graph. A new
+plan revision needs its own ledger ID. A minimal `ready.json` looks like this:
+
+```json
+{"eventId":"T1-ready-1","ticketId":"T1","kind":"ready","actor":"coordinator","source":"dependency-review/7","observedAt":"2026-12-10T04:00:00Z"}
+```
+
+Record `ready` when all dependencies and required resources are available,
+`dispatch` on assignment, and `blocked` or `unblocked` with a `reason`.
+Record `red`, `green` and `merge` with a full Git `commit`. Use `review`
+for the observed review and cite its source. Retries reuse the same event ID
+and contents. Omit `observedAt` for live capture, supply a UTC timestamp for
+an evidenced earlier observation, or use JSON null when the historical time
+is unknown. The ledger adds a separate `recordedAt`. Exclude unknown times
+from duration estimates.
+
+Repeat `--evidence` for each file whose bytes must survive worktree cleanup.
+Receipts carry the filename and SHA-256. Events and deduplicated evidence bytes
+commit together in SQLite under the Git common directory's
+`polyforge-ticket-ledgers/`. Include this directory in local backups. An
+ordinary clone does not carry the ledger.
+
+### Check shared prerequisites before dispatch
+
+From the project repository, run the packaged `scripts/project-readiness.mjs`
+with `--base FULL_COMMIT --catalog knowledge/readiness.json`. Add `--plan FILE`
+once per proposed plan to group all affected tickets, including downstream
+consumers, under the same blocker. This read-only check also works before any
+ledger is initialized. Use each plan's own ID and set `tickets[].requires`
+to the exact catalog IDs needed for that ticket.
+
+The committed catalog has an `entries` array. Each entry declares a unique
+`id`, `kind` (`capability` or `ddl`), `status` (`available`, `missing` or
+`deferred`), `owner`, `trackingRef`, and nonempty `evidence` containing
+`{path, sha256}` pairs for committed files. For a DDL object, cite the reviewed
+schema inventory or migration and its deferral record. The checker verifies
+exact Git blob bytes. The project reviewer determines whether those documents
+establish the object's semantics. Unknown references are reported as blockers.
+
+The output includes a reusable `projectReadiness` start input for a supporting
+Stacks release. Keep the plan's `baseCommit` and `catalogPath` alongside the
+tickets. After ledger initialization, `brief --run ID --target origin/main`
+shows the last dated observation, owner and outstanding dependencies per
+ticket, plus target-side commits and changed paths since the merge base.
+It intersects those changes with declared ticket paths and relevant catalog
+evidence. Choose an up-to-date local target ref before running the comparison.
+
+### Experiment with automatic slot refill
+
+Run `node scripts/concurrency-pilot.mjs` to exercise the slot selector against
+four real, fixed CPU jobs, one dependency and one exclusive runner. It warms
+both configurations, alternates their order across six paired rounds, checks
+each output against its expected bytes and reports median elapsed time with
+one and two slots. All work lives in the process. This measures the fixture
+on the current machine, independently of any project or workflow.
+
+For a project-specific estimate use the read-only replay:
+
+```sh
+node "$LEDGER" replay --run pilot-1 --slots 4
+```
+
+Before collecting observations, declare each ticket's developer in `assignee`,
+its distinct `experimentReviewer`, `experimentLocks` (named exclusive resources),
+literal repository-relative `likelyFiles`, `blockedBy`, `requires` and
+`blockedPrerequisites`. Use empty arrays for known empty sets. Capacity checks
+need a named runner lock. Supply a pinned readiness catalog for shared
+requirements. Record one dated ready, dispatch, review and merge per ticket,
+using the reviewer's actual identity. Keep external or human waits visible.
+Missing observations, unresolved readiness, rework with ambiguous timings or
+an external hold make this version ineligible for a percentage estimate.
+
+Replay keeps the observed earliest ready time and dispatch-to-merge duration.
+It reserves the developer, reviewer, paths and named resources for the whole
+interval. At each completion it fills available slots in reviewed plan order.
+The report compares ceilings from one to the requested maximum, picks the
+smallest ceiling attaining the shortest makespan, and applies a predeclared
+5% minimum improvement over **both** the observed timeline and one-slot
+replay. Fixed durations cannot account for increased contention. A qualifying
+replay supports a separately authorized isolated pilot. Neither replay nor
+the CPU fixture submits a project task or produces an approval.
+
+For the Stacks revision evidence experiment, export each run with
+`show --run ID --revision-input`. This read-only variant includes the exact
+plan bytes alongside their digest. Supply the old green event's evidence
+with `extract`. A new plan has its own run ID and pinned base commit.
