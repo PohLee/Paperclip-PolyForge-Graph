@@ -74,6 +74,14 @@ test('observations survive linked worktree cleanup, retries and concurrent write
   await assert.rejects(record(), /planned ticketId/);
   git('worktree', 'remove', '--force', wt);
   const snapshot = await run(root, 'show');
+  const exported = await run(root, 'show', '--revision-input');
+  const planBytes = Buffer.from(exported.planBase64,'base64');
+  assert.equal(createHash('sha256').update(planBytes).digest('hex'), snapshot.planSha256);
+  assert.deepEqual(JSON.parse(planBytes).tickets,snapshot.tickets);
+  const replay = await run(root, 'replay', '--slots', '3');
+  assert.equal(replay.status, 'insufficient-evidence');
+  assert.equal(replay.planSha256, snapshot.planSha256);
+  assert.deepEqual(await run(root, 'show'), snapshot);
   assert.deepEqual(snapshot.events, [first]);
   assert.equal(first.observedAt, null);
   assert.deepEqual(snapshot.tickets[1].blockedBy, ['A']);

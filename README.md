@@ -266,3 +266,43 @@ shows the last dated observation, owner and outstanding dependencies per
 ticket, plus target-side commits and changed paths since the merge base.
 It intersects those changes with declared ticket paths and relevant catalog
 evidence. Choose an up-to-date local target ref before running the comparison.
+
+### Experiment with automatic slot refill
+
+Run `node scripts/concurrency-pilot.mjs` to exercise the slot selector against
+four real, fixed CPU jobs, one dependency and one exclusive runner. It warms
+both configurations, alternates their order across six paired rounds, checks
+each output against its expected bytes and reports median elapsed time with
+one and two slots. All work lives in the process. This measures the fixture
+on the current machine, independently of any project or workflow.
+
+For a project-specific estimate use the read-only replay:
+
+```sh
+node "$LEDGER" replay --run pilot-1 --slots 4
+```
+
+Before collecting observations, declare each ticket's developer in `assignee`,
+its distinct `experimentReviewer`, `experimentLocks` (named exclusive resources),
+literal repository-relative `likelyFiles`, `blockedBy`, `requires` and
+`blockedPrerequisites`. Use empty arrays for known empty sets. Capacity checks
+need a named runner lock. Supply a pinned readiness catalog for shared
+requirements. Record one dated ready, dispatch, review and merge per ticket,
+using the reviewer's actual identity. Keep external or human waits visible.
+Missing observations, unresolved readiness, rework with ambiguous timings or
+an external hold make this version ineligible for a percentage estimate.
+
+Replay keeps the observed earliest ready time and dispatch-to-merge duration.
+It reserves the developer, reviewer, paths and named resources for the whole
+interval. At each completion it fills available slots in reviewed plan order.
+The report compares ceilings from one to the requested maximum, picks the
+smallest ceiling attaining the shortest makespan, and applies a predeclared
+5% minimum improvement over **both** the observed timeline and one-slot
+replay. Fixed durations cannot account for increased contention. A qualifying
+replay supports a separately authorized isolated pilot. Neither replay nor
+the CPU fixture submits a project task or produces an approval.
+
+For the Stacks revision evidence experiment, export each run with
+`show --run ID --revision-input`. This read-only variant includes the exact
+plan bytes alongside their digest. Supply the old green event's evidence
+with `extract`. A new plan has its own run ID and pinned base commit.
