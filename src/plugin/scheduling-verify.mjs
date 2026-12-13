@@ -34,3 +34,73 @@ export async function verifyUnitExecution({ db, companyId, runId, nodeId, attemp
   }
   return { verified: true, entryId, executionId };
 }
+
+// The factory is host-created; forRun captures the registry's authenticated actor and pinned run.
+export function createUnitExecutionVerifier({ ctx, engineFor }) {
+  if (!ctx?.db || typeof engineFor !== 'function') throw new TypeError('Host context and engine registry are required');
+  return {
+    forRun({ companyId, run, actor }) {
+      return async request => {
+        const { randomUUID } = await import('node:crypto');
+        const { readExecutionBinding, readNativeRun } = await import('./execution-facts.mjs');
+        const claim = request && typeof request === 'object' ? request : {};
+        const key = { companyId, runId:run?.id, nodeId:claim.nodeId, attempt:claim.attempt,
+          unitId:claim.unitId, entryId:claim.entryId };
+        const reject = async reason => {
+          if (!companyId) throw new Error('Authenticated company scope required for quarantine');
+          await ctx.db.execute(`INSERT INTO ${schedulingTable(ctx.db, 'graph_sched_quarantine')}
+            (company_id,quarantine_id,reason,record) VALUES ($1,$2,$3,$4::jsonb)`,
+          [companyId,randomUUID(),reason,JSON.stringify({ ...key, actor, claim })]);
+          return { verified:false, code:'unmanaged_execution', reason };
+        };
+        if (!run?.id || actor?.kind !== 'agent' || !actor.id || !actor.executionId ||
+            ![key.nodeId,key.unitId,key.entryId].every(x => typeof x === 'string' && x.length) ||
+            !Number.isSafeInteger(key.attempt) || key.attempt < 1 ||
+            (claim.runId != null && claim.runId !== run.id) || (claim.companyId != null && claim.companyId !== companyId)) return reject('identity_missing');
+        const binding = await readExecutionBinding(ctx.db, key);
+        if (!binding) return reject('reservation_missing');
+        if (actor.id !== binding.lead_agent_id || actor.executionId !== binding.lead_run_id) return reject('caller_mismatch');
+        if (!binding.agent_id || !binding.issue_id || !binding.execution_id || binding.agent_id === binding.lead_agent_id) return reject('lead_execution');
+        if (!['started','exit_confirmed'].includes(binding.state)) return reject('reservation_not_started');
+        if (binding.agent_run_id !== binding.execution_id ||
+            (claim.agentId != null && claim.agentId !== binding.agent_id) ||
+            (claim.executionId != null && claim.executionId !== binding.execution_id)) return reject('identity_mismatch');
+        const native = await readNativeRun(ctx.db, { companyId, agentId:binding.agent_id, runId:binding.execution_id, issueId:binding.issue_id });
+        if (!native || !['running','succeeded','failed','cancelled','timed_out'].includes(native.status)) return reject('native_run_missing_or_invalid');
+        if (native.status === 'running') {
+          try {
+            const issue = await ctx.issues.get(binding.issue_id,companyId);
+            if (issue?.assigneeAgentId !== binding.agent_id) throw new Error('Issue assignment mismatch');
+            const checkout = await ctx.issues.assertCheckoutOwner({issueId:binding.issue_id,companyId,actorAgentId:binding.agent_id,actorRunId:binding.execution_id});
+            if ((checkout?.assigneeAgentId != null && checkout.assigneeAgentId !== binding.agent_id) ||
+                (checkout?.checkoutRunId != null && checkout.checkoutRunId !== binding.execution_id)) throw new Error('Checkout mismatch');
+          } catch { return reject('checkout_mismatch'); }
+        } else {
+          let observationFence = Number(binding.fence);
+          if (binding.state === 'exit_confirmed') {
+            // Terminal proof advances the capacity fence. Its host-persisted
+            // context links the preceding native observations to this exact
+            // transition; accepting an arbitrary earlier fence would hide reuse.
+            let saved;
+            try { saved = typeof binding.transition_proof === 'string' ? JSON.parse(binding.transition_proof) : binding.transition_proof; }
+            catch { return reject('terminal_transition_proof_missing'); }
+            const prior = saved?.context;
+            if (!saved?.proof || prior?.companyId !== companyId || prior.entryId !== key.entryId ||
+                prior.toState !== 'exit_confirmed' || !['started','cancel_requested','unknown'].includes(prior.fromState) ||
+                !Number.isSafeInteger(prior.fence) || prior.fence < 0 || prior.fence + 1 !== observationFence)
+              return reject('terminal_transition_proof_missing');
+            observationFence = prior.fence;
+          }
+          const observations = await ctx.db.query(`SELECT kind FROM ${schedulingTable(ctx.db, 'graph_execution_observation')}
+            WHERE company_id=$1 AND entry_id=$2 AND execution_id=$3 AND graph_run_id=$4 AND node_id=$5
+              AND attempt=$6 AND unit_id=$7 AND agent_id=$8 AND issue_id=$9 AND fence=$10`,
+          [companyId,key.entryId,binding.execution_id,key.runId,key.nodeId,key.attempt,key.unitId,binding.agent_id,binding.issue_id,observationFence]);
+          if (!observations.some(item => item.kind === 'start') || !observations.some(item => item.kind === 'finish')) return reject('durable_start_or_finish_missing');
+        }
+        // A heartbeat run is not proof of a fresh isolated model session.
+        if (binding.role_class === 'review') return reject('review_session_isolation_unproven');
+        return { verified:true, entryId:key.entryId, executionId:binding.execution_id };
+      };
+    },
+  };
+}

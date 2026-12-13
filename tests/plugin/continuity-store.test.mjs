@@ -45,6 +45,17 @@ test('invalid identifiers and unsafe fence values fail closed', async () => {
   await assert.rejects(appendEvent(db,'c','d',{epoch:0,revision:0},{...event,deliveryId:'other'},{}),/fence/);
 });
 
+test('generic Graph append cannot forge ownership or handoff controls', async () => {
+  const db=fixture(), expected={epoch:1,revision:0,writerInstanceId:'instance-1'};
+  await createOwner(db,'c','d','instance-1',state);
+  for (const type of ['handoff.frozen','handoff.voided','handoff.accepted','owner.freeze','owner.thaw','owner.acquire']) {
+    const event=createEvent({binding,events:[],eventId:type,type,epoch:1,actor:{ref:'a'},body:{handoffId:'h'},at:'2026-12-13T01:00:00Z'});
+    await assert.rejects(appendEvent(db,'c','d',expected,event,binding),/dedicated operation/);
+  }
+  assert.equal(db.events.length,0);
+  assert.equal((await readOwner(db,'c','d')).revision,0);
+});
+
 test('trusted import admits only the continuity entry point', async () => {
   const { continuityKernel } = await import('../../src/plugin/trusted-pack-adapters.mjs');
   assert.equal(continuityKernel.CONTINUITY_VERSION, '1.0.0');

@@ -302,6 +302,14 @@ export function implementationServices(host, { companyId, run }, engineFor) {
   };
 }
 
+// Scheduled runs cannot use the legacy merge path until the host can derive
+// candidate-bound obligation receipts and independent review identities.
+export function assertSchedulingApplyReady(run) {
+  const graph = run?.graph;
+  if (run?.scheduling || graph?.compatibility?.requiredCapabilities?.['delivery-scheduling'] ||
+      graph?.id === 'implementation-continue' || graph?.id === 'implementation' && graph.version === '0.2.0')
+    throw new Error('Scheduled candidate obligation verification is unavailable');
+}
 export async function executeImplementationRequests({ host, engineFor, resolveAdapter, runtimeBindingError }) {
   const queue = table(host.db.namespace, 'adlc_merge_requests');
   const rows = await host.db.query('SELECT * FROM ' + queue +
@@ -318,6 +326,7 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
         const state = await new PaperclipStore(host.db, companyId).read();
         const run = state?.runs[runId];
         if (!run) throw new Error('Unknown run');
+        assertSchedulingApplyReady(run);
         const config = await host.config.get(companyId);
         const settings = config?.adlcProjects?.[run.input.projectId];
         if (settings?.implementationMergeEnabled !== true || settings.githubAccess === 'paperclip') return null;

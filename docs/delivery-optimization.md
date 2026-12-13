@@ -53,3 +53,17 @@ Attach accessible results for every case on both hosts. Empty cells mean unverif
 | 03 | Pending | Pending | Unverified | Unverified | Pending | Disabled |
 
 Keep old runs pinned. Read old storage before enabling changes per project. On incompatibility, overdispatch or invalid signoff stop new dispatch, preserve active work and evidence and follow the phase rollback procedure.
+
+## Host foundation status
+
+The repair adds atomic capacity and continuity components, private decision export
+storage, native execution observations and authenticated inspection routes. Source
+validation is separate from production activation: the native reader still lacks
+complete authoritative eligibility and a demonstrated legacy/native-wake exclusion
+mechanism. Scheduled apply and Creative 0.2 remain unavailable. Review run IDs are
+not treated as proof of isolated model sessions.
+
+The paired Stacks implementation records the remaining interfaces in
+[Host capability gaps](../../PolyForge-Stacks/docs/delivery-optimization/design/host-capability-gaps.md).
+Paperclip live testing is paused. Disposable PostgreSQL and fake-SDK results do
+not replace the 130 required live-host records or a new independent Council verdict.

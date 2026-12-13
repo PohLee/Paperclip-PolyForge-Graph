@@ -56,9 +56,10 @@ export function occupancyForKernel(row, companyId) {
     scopes.push(`pool:${pool}`);
   }
   if (sameCompany) for (const resource of resources) scopes.push(`resource:${resource.kind}`);
-  return { ...request, entryId: row.entry_id, state, projectId: row.project_id,
+  return { ticketId: request.ticketId, attempt: request.attempt, companyId: row.company_id, entryId: row.entry_id, state, projectId: row.project_id,
     deliveryKey: row.delivery_key, role: row.role_class, pool,
-    resources: sameCompany ? resources : [], scopes, fence: Number(row.fence) };
+    resources: sameCompany ? resources : [], scopes, holds: scopes, fence: Number(row.fence),
+    commitment: parse(row.commitment), costSettlement: parse(row.cost_settlement), costReconciled: row.cost_reconciled === true };
 }
 
 export async function listActiveOccupancy(db, companyId, poolId) {
@@ -98,3 +99,71 @@ export async function listEvents(db, companyId, deliveryKey) { return db.query(`
 export async function enqueuePromotion(db, companyId, repositoryId, targetBranch, seq, candidateId, promotionKey) { return db.execute(`INSERT INTO ${schedulingTable(db, 'graph_promotion_queue')} (company_id,repository_id,target_branch,seq,candidate_id,state,promotion_key) VALUES ($1,$2,$3,$4,$5,'queued',$6) ON CONFLICT DO NOTHING`, [companyId,repositoryId,targetBranch,seq,candidateId,promotionKey]); }
 export async function listPromotions(db, companyId, repositoryId, targetBranch) { return db.query(`SELECT seq,candidate_id,state,promotion_key FROM ${schedulingTable(db, 'graph_promotion_queue')} WHERE company_id=$1 AND repository_id=$2 AND target_branch=$3 ORDER BY seq`, [companyId,repositoryId,targetBranch]); }
 export async function transitionPromotion(db, companyId, promotionKey, fromState, toState) { const result = await db.execute(`UPDATE ${schedulingTable(db, 'graph_promotion_queue')} SET state=$4 WHERE company_id=$1 AND promotion_key=$2 AND state=$3`, [companyId,promotionKey,fromState,toState]); return result.rowCount === 1; }
+
+// The instance fence is mandatory: legacy writers and resource holds invalidate it.
+export const CAPACITY_INSTANCE_ID = '00000000-0000-0000-0000-000000000000';
+export function capacityGuardsForEntries(entries) {
+  if (!Array.isArray(entries) || !entries.length) throw new TypeError('Capacity entries required');
+  const scopes = new Map();
+  const add = (companyId, scopeKey) => scopes.set(JSON.stringify([companyId,scopeKey]), { companyId,scopeKey });
+  add(CAPACITY_INSTANCE_ID, 'instance');
+  const ids = new Set(), executions = new Set();
+  for (const e of entries) {
+    if (!e.company_id || !e.entry_id || !e.project_id || !e.delivery_key || !e.pool_id || !e.role_class || !Array.isArray(e.resources)) throw new TypeError('Incomplete capacity entry');
+    const id = JSON.stringify([e.company_id,e.entry_id]), execution = JSON.stringify([e.company_id,e.execution_id]);
+    if (ids.has(id) || (e.execution_id && executions.has(execution))) throw new TypeError('Duplicate capacity entry');
+    ids.add(id); if (e.execution_id) executions.add(execution);
+    add(e.company_id,'company'); add(e.company_id,`project:${e.project_id}`); add(e.company_id,`delivery:${e.delivery_key}`);
+    add(e.company_id,`provider:${e.project_id}:${e.pool_id}`); add(CAPACITY_INSTANCE_ID,`pool:${e.pool_id}`);
+    if (e.wave_id) add(e.company_id,`wave:${e.wave_id}`);
+    if (e.role_class === 'review') add(e.company_id,`role:review:${e.project_id}`);
+    for (const r of e.resources) {
+      if (!r?.kind || !['shared','exclusive'].includes(r.mode)) throw new TypeError('Invalid capacity resource');
+      add(CAPACITY_INSTANCE_ID,`resource:${r.kind}`);
+    }
+  }
+  return [...scopes.values()];
+}
+export async function readCapacityGuards(db, guards) {
+  if (!Array.isArray(guards) || !guards.length || new Set(guards.map(g => JSON.stringify([g.companyId,g.scopeKey]))).size !== guards.length ||
+      !guards.some(g => g.companyId === CAPACITY_INSTANCE_ID && g.scopeKey === 'instance')) throw new TypeError('Invalid capacity guards');
+  for (const g of guards) await ensureScope(db, g.companyId, g.scopeKey);
+  const rows = await db.query(`SELECT s.company_id,s.scope_key,s.revision FROM ${schedulingTable(db, 'graph_capacity_scope')} s JOIN jsonb_to_recordset($1::jsonb) AS g(company_id uuid,scope_key text) USING(company_id,scope_key) ORDER BY s.company_id,s.scope_key`,
+    [json(guards.map(g => ({ company_id:g.companyId,scope_key:g.scopeKey })))]);
+  if (rows.length !== guards.length) throw new Error('Capacity guard missing');
+  return rows.map(row => ({ company_id:row.company_id,scope_key:row.scope_key,revision:Number(row.revision) }));
+}
+
+// A unique violation aborts the entire statement, including every earlier row;
+// ON CONFLICT DO NOTHING would silently admit only part of a coupled group.
+export async function insertCapacityGroup(db, entries, guards) {
+  if (!Array.isArray(entries) || !entries.length || !Array.isArray(guards) || !guards.length ||
+      new Set(guards.map(g => JSON.stringify([g.company_id,g.scope_key]))).size !== guards.length ||
+      !guards.some(g => g.company_id === CAPACITY_INSTANCE_ID && g.scope_key === 'instance') ||
+      guards.some(g => !Number.isSafeInteger(g.revision) || g.revision < 0)) throw new TypeError('Invalid capacity group or guards');
+  const required = capacityGuardsForEntries(entries);
+  const supplied = new Set(guards.map(g => JSON.stringify([g.company_id,g.scope_key])));
+  if (required.some(g => !supplied.has(JSON.stringify([g.companyId,g.scopeKey])))) throw new TypeError('Incomplete capacity guards');
+  const result = await db.execute(`INSERT INTO ${schedulingTable(db, 'graph_capacity_entry')} (company_id,entry_id,delivery_key,project_id,wave_id,role_class,pool_id,resources,state,execution_id,reserved_at,fence,request,scopes,commitment)
+ SELECT e.company_id,e.entry_id,e.delivery_key,e.project_id,e.wave_id,e.role_class,e.pool_id,e.resources,'reserved',e.execution_id,e.reserved_at,0,e.request,e.scopes,e.commitment
+ FROM (SELECT count(*) AS n FROM (SELECT s.company_id FROM ${schedulingTable(db, 'graph_capacity_scope')} s JOIN jsonb_to_recordset($2::jsonb) AS g(company_id uuid,scope_key text,revision bigint) USING(company_id,scope_key) WHERE s.revision=g.revision ORDER BY s.company_id,s.scope_key FOR UPDATE OF s) locked) c
+ CROSS JOIN jsonb_to_recordset($1::jsonb) AS e(company_id uuid,entry_id text,delivery_key text,project_id text,wave_id text,role_class text,pool_id text,resources jsonb,execution_id text,reserved_at timestamptz,request jsonb,scopes jsonb,commitment jsonb)
+ WHERE c.n=$3`, [json(entries),json(guards),guards.length]);
+  if (result.rowCount !== 0 && result.rowCount !== entries.length) throw new Error('Incomplete capacity group');
+  return result.rowCount === entries.length;
+}
+
+export async function readCapacityHistory(db) {
+  const entries = await db.query(`SELECT * FROM ${schedulingTable(db, 'graph_capacity_entry')} ORDER BY company_id,entry_id`, []);
+  const starts = await db.query(`SELECT pool_id,entry_id,started_at FROM ${schedulingTable(db, 'graph_pool_start')} ORDER BY pool_id,started_at`, []);
+  const holds = await db.query(`SELECT company_id,resource_kind,resource_id,entry_id,mode FROM ${schedulingTable(db, 'graph_capacity_resource_hold')} ORDER BY company_id,resource_kind,entry_id`, []);
+  return { entries, starts, holds };
+}
+
+export async function confirmCapacityGroup(db, entries, guards) {
+  const result = await db.execute(`UPDATE ${schedulingTable(db, 'graph_capacity_entry')} e SET fence=e.fence
+   FROM (SELECT count(*) n FROM (SELECT s.company_id FROM ${schedulingTable(db, 'graph_capacity_scope')} s JOIN jsonb_to_recordset($2::jsonb) AS g(company_id uuid,scope_key text,revision bigint) USING(company_id,scope_key) WHERE s.revision=g.revision ORDER BY s.company_id,s.scope_key FOR UPDATE OF s) locked) c
+   CROSS JOIN (SELECT count(*) n FROM (SELECT x.entry_id FROM ${schedulingTable(db, 'graph_capacity_entry')} x JOIN jsonb_to_recordset($1::jsonb) AS a(company_id uuid,entry_id text,fingerprint text) ON x.company_id=a.company_id AND x.entry_id=a.entry_id WHERE x.state='reserved' AND x.request->>'admissionFingerprint'=a.fingerprint ORDER BY x.company_id,x.entry_id FOR UPDATE OF x) locked) p
+   WHERE c.n=$3 AND p.n=$4 AND e.company_id=($1::jsonb->0->>'company_id')::uuid AND e.entry_id=($1::jsonb->0->>'entry_id') AND e.state='reserved' AND e.request->>'admissionFingerprint'=($1::jsonb->0->>'fingerprint')`, [json(entries),json(guards),guards.length,entries.length]);
+  return result.rowCount === 1;
+}

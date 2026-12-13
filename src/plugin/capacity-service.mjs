@@ -1,15 +1,74 @@
 import { randomUUID } from 'node:crypto';
 import { schedulingKernel } from './trusted-pack-adapters.mjs';
-import { getPool, listEntries, schedulingTable, transitionEntry as writeTransition, writePool } from './scheduling-store.mjs';
+import { getPool, listEntries, schedulingTable, transitionEntry as writeTransition, writePool, capacityGuardsForEntries, readCapacityGuards, insertCapacityGroup, confirmCapacityGroup, readCapacityHistory, occupancyForKernel } from './scheduling-store.mjs';
+import { isCapacityFactService } from './capacity-facts.mjs';
 
 const parse = value => typeof value === 'string' ? JSON.parse(value) : value;
 
 // Admission stays closed until the host can prove a consistent instance-wide
 // occupancy snapshot, including legacy dispatchers.
-export function createCapacityService({ db, kernel = schedulingKernel, verifyExecutionProof }) {
+export function createCapacityService({ db, kernel = schedulingKernel, verifyExecutionProof, facts }) {
   return {
-    async admit() {
-      return { admitted: false, refusal: { status: 'deferred_policy', code: 'policy_unverifiable' } };
+    async admit(input = {}) {
+      const refuse = code => ({ admitted:false, refusal:{ status:'deferred_policy', code } });
+      if (!isCapacityFactService(facts)) return refuse('policy_unverifiable');
+      const requestId = input.requestId ?? input.request?.requestId;
+      if (!requestId) return refuse('request_unverified');
+      for (let attempt = 0; attempt < 8; attempt++) {
+        try {
+          const initial = await facts.load(requestId);
+          if (initial.error) return refuse(initial.error);
+          const makeEntry = r => ({ company_id:initial.companyId, entry_id:r.requestId,
+            delivery_key:initial.deliveryKey, project_id:initial.projectId, wave_id:r.waveId ?? null,
+            role_class:r.role, pool_id:r.pool, resources:r.resources, execution_id:r.executionId ?? null,
+            reserved_at:new Date().toISOString(), request:r, scopes:[] });
+          const proposed = initial.requests.map(makeEntry);
+          const guards = await readCapacityGuards(db, capacityGuardsForEntries(proposed));
+          const current = await facts.load(requestId);
+          if (current.error) return refuse(current.error);
+          if (schedulingKernel.canonical(initial) !== schedulingKernel.canonical(current)) continue;
+          const { entries, starts, holds } = await readCapacityHistory(db);
+          const existing = proposed.map(e => entries.find(row => row.company_id === e.company_id && row.entry_id === e.entry_id));
+          if (existing.some(Boolean)) {
+            const same = existing.every((row,i) => row && row.state === 'reserved' && row.request &&
+              parse(row.request).admissionFingerprint === schedulingKernel.sha256(initial.requests[i]) &&
+              row.project_id === initial.projectId && row.delivery_key === initial.deliveryKey && row.pool_id === proposed[i].pool_id &&
+              row.role_class === proposed[i].role_class && row.wave_id === proposed[i].wave_id && row.execution_id === proposed[i].execution_id &&
+              schedulingKernel.canonical(parse(row.resources)) === schedulingKernel.canonical(proposed[i].resources) && !!row.commitment);
+            if (!same) return refuse('admission_conflict');
+            const claims = proposed.map((e,i) => ({company_id:e.company_id,entry_id:e.entry_id,fingerprint:schedulingKernel.sha256(initial.requests[i])}));
+            if (await confirmCapacityGroup(db, claims, guards)) return { admitted:true, entries:existing.map(row => row.entry_id), idempotent:true };
+            continue;
+          }
+          const requestedKinds = new Set(initial.requests.flatMap(r => r.resources.map(x => x.kind)));
+          if (holds.some(h => requestedKinds.has(h.resource_kind)) || entries.some(row => row.company_id !== initial.companyId && row.state !== 'released' &&
+              (parse(row.resources) ?? []).some(r => requestedKinds.has(r.kind)))) return refuse('resource_unavailable');
+          const poolIds = new Set(initial.requests.map(r => r.pool));
+          const relevant = entries.filter(row => row.company_id === initial.companyId || poolIds.has(row.pool_id));
+          const ledger = relevant.map(row => occupancyForKernel(row, initial.companyId));
+          const now = new Date().toISOString();
+          const pools = current.pools.map(pool => {
+            const history = entries.filter(row => row.pool_id === pool.poolId && !(row.state === 'released' && row.release_cause === 'never_started_proved'));
+            const entryStarts = history.map(row => ['reserved','sent','unknown','cancel_requested'].includes(row.state) && !row.started_at ? now : row.started_at ?? row.sent_at ?? row.released_at ?? row.reserved_at);
+            const legacyStarts = starts.filter(row => row.pool_id === pool.poolId).map(row => row.started_at);
+            return { ...pool, startLog:[...(pool.startLog ?? []), ...entryStarts, ...legacyStarts] };
+          });
+          const plan = schedulingKernel.planDispatch({ companyId:initial.companyId, now, policy:current.policy, writerLease:true,
+            legacyDispatchers:'drained', ledger, pools, requests:current.requests, eligibility:current.eligibility });
+          if (plan.reservations.length !== proposed.length) return refuse(plan.blocks[0]?.cause ?? plan.waits[0]?.cause ?? 'coupled_incomplete');
+          const reservations = new Map(plan.reservations.map(r => [r.requestId,r]));
+          const group = proposed.map((entry,i) => {
+            const reservation = reservations.get(entry.entry_id);
+            if (!reservation || reservation.pool !== entry.pool_id || !reservation.commitment) throw new Error('Incomplete capacity reservation');
+            return { ...entry, reserved_at:now, scopes:reservation.scopes,
+              commitment:reservation.commitment, request:{ ...initial.requests[i], admissionFingerprint:schedulingKernel.sha256(initial.requests[i]) } };
+          });
+          if (await insertCapacityGroup(db, group, guards)) return { admitted:true, entries:group.map(e => e.entry_id) };
+        } catch (error) {
+          if (!['23505','40001','40P01'].includes(error?.code)) throw error;
+        }
+      }
+      return refuse('admission_conflict');
     },
     async transitionEntry({ companyId, entryId, fromState, toState, fence, at, proof }) {
       const allowed = {

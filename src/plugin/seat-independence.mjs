@@ -15,7 +15,7 @@ export function createReviewIndependenceCheck({ loadTeam, kernel = efficiencyKer
     if (!text(author) || !text(current?.agentId) || !text(current?.executionId)) return false;
     if (team.receipts.some(r => {
       const identity = r.executed ?? r.identity;
-      const trusted = identity?.source === 'harness-receipt' && team.capabilities?.executedModelReceipt === true;
+      const trusted = identity?.source === 'harness-receipt' && identity?.state !== 'unverified' && identity?.verified !== false && team.capabilities?.executedModelReceipt === true;
       return !text(r.seat ?? r.name) || !text(r.agentId) || !text(r.executionId) || !text(r.sessionId) || !r.isolationEvidence || r.agentId === author || !trusted;
     })) return false;
     if (new Set(team.receipts.map(r => r.seat ?? r.name)).size !== team.receipts.length) return false;

@@ -4,6 +4,12 @@ import { githubAppConfigErrors } from './github-app-config.mjs';
 import { projectGitHubAccess } from './project-github.mjs';
 import { createAdlcContractVerify } from './adlc-contract-verify.mjs';
 import { reconcileSeatRuntime } from './seat-runtime.mjs';
+import { createUnitExecutionVerifier } from './scheduling-verify.mjs';
+import { recordExecutionEvent } from './execution-facts.mjs';
+import { createNativeCapacityReader } from './native-capacity-reader.mjs';
+// Ship the private component inside the integrity-checked worker artifact.
+// Exporting a factory does not register an unauthenticated command or capability.
+export { createGraphDecisionExports, createGraphContinuityHost } from './decisions-export.mjs';
 import { createSeatDispatch } from './seat-dispatch.mjs';
 import { implementationServices, executeImplementationRequests } from './adlc-implementation.mjs';
 import { discoverAdlcMerges } from './adlc-merge-discovery.mjs';
@@ -492,6 +498,35 @@ async function command({ companyId, issueId, body, hostActor }) {
     if (!dispatchRun || dispatchRun.input.paperclipIssueId !== issueId || actor.kind !== 'human' ||
       !actor.roles.includes('human-owner')) throw new AuthorizationError('Dispatch must use the root issue and a human owner');
   }
+  if (operation === 'schedule-status' || operation === 'schedule-admit') {
+    const run = await engine.getRun(runId);
+    if (actor.kind !== 'agent' || run?.input?.paperclipCompanyId !== companyId || nodeId !== 'build-tickets' ||
+        !Number.isSafeInteger(payload.attempt) || payload.attempt !== expectedDispatch?.attempt ||
+        !run.input?.projectId || !run.deliveryKey) throw new AuthorizationError('Scheduling requires the authenticated Lead build and project');
+    const reader = createNativeCapacityReader({ctx:host,runId,nodeId,attempt:payload.attempt});
+    const result = await reader.inspect({companyId,projectId:run.input.projectId,deliveryKey:run.deliveryKey,actor});
+    if (!result.authorized) throw new AuthorizationError('Scheduling caller is not the current native checkout owner');
+    if (operation === 'schedule-status') return { result };
+    return { admitted:false, refusal:{status:'deferred_policy',code:result.reason} };
+  }
+  if (operation === 'schedule-enable') {
+    if (actor.kind !== 'human' || !actor.roles.includes('human-owner')) throw new AuthorizationError('Project owner required to enable scheduling');
+    // No host-enforced exclusion or authoritative parent-obligation reader is
+    // available yet. Refuse enable instead of accepting a supplied report.
+    return { enabled:false, code:'legacy_exclusion_unverified' };
+  }
+  if (operation === 'verify-unit-execution') {
+    const run = await engine.getRun(runId);
+    if (actor.kind !== 'agent' || run?.input?.paperclipCompanyId !== companyId || run.packId !== 'adlc' ||
+        !['implementation', 'implementation-continue'].includes(run.graph?.id) || nodeId !== 'build-tickets')
+      throw new AuthorizationError('Unit verification requires the authenticated Lead build in this company');
+    if (!nodeId || !Number.isSafeInteger(payload.attempt) || payload.attempt < 1 ||
+        payload.attempt !== expectedDispatch?.attempt || !string(payload.unitId) || !string(payload.entryId))
+      throw new Error('Current build attempt, unitId and entryId are required');
+    const result = await engine.verifyUnitExecution({ runId, nodeId, actor, attempt: payload.attempt,
+      unitId: string(payload.unitId), entryId: string(payload.entryId) });
+    return { result };
+  }
   if ((operation === 'decide' && payload.outcome !== 'human') || operation === 'resolve-human-gate') {
     const run = await engine.getRun(runId);
     const node = run.graph.nodes.find(item => item.id === nodeId);
@@ -752,11 +787,13 @@ const plugin = definePlugin({
     host = ctx;
     const packageRoot = await findPackageRoot();
     const creative = await createCreativeHostServices({ root: packageRoot });
+    const unitExecutionVerifier = createUnitExecutionVerifier({ ctx, engineFor });
     creativeHostServices = {
       ...creative,
       forRun: scope => ({
         ...(creative.forRun?.(scope) ?? creative.services),
         ...implementationServices(ctx, scope, engineFor),
+        verifyUnitExecution: unitExecutionVerifier.forRun(scope),
         getProjectConfig: async projectId => (await ctx.config?.get(scope.companyId))?.adlcProjects?.[projectId] ?? {},
       }),
     };
@@ -854,10 +891,12 @@ const plugin = definePlugin({
     ctx.events.on('issue.comment.created', async (event) => {
       await channelBridge.handleEvent(event);
     });
+    ctx.events.on('agent.run.started', event => recordExecutionEvent(ctx, event));
     for (const type of ['agent.run.finished', 'agent.run.failed', 'agent.run.cancelled']) {
       ctx.events.on(type, async event => {
         if (!event.companyId) return;
         const companyId = event.companyId;
+        await recordExecutionEvent(ctx, event);
         if (await isRecoveryHeartbeat(host, event)) {
           const { engine, control } = await engineFor(companyId);
           const config = await getGraphConfig(host.db, companyId);
