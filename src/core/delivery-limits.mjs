@@ -127,6 +127,9 @@ export function initDelivery(state, run, at, configuredLimits = {}) {
   };
   delivery.limits ??= { ...DELIVERY_LIMITS };
   const pinnedLimits = normalizeDeliveryLimits(delivery.limits);
+  const chainRoot = run.scheduling?.chainRoot ?? run.input?.segment_resume?.chainRoot;
+  if (chainRoot && delivery.resetChains?.[chainRoot]?.stopped) throw new Error('Run reset limit reached for linked chain');
+  if (chainRoot) run.chainRoot = chainRoot;
   if (delivery.status !== 'active') throw new Error('Delivery limit reached; scope a new delivery goal');
   if (delivery.noProgressRuns >= pinnedLimits.noProgressRuns) throw new Error('No-progress run limit reached for delivery');
   if (delivery.runIds.filter((id) => ['running', 'paused'].includes(state.runs[id]?.status) &&
@@ -160,7 +163,8 @@ export function initDelivery(state, run, at, configuredLimits = {}) {
   run.deliveryKey = key;
   run.deliveryLimits = { ...pinnedLimits };
   run.deliveryClock = { activeMs: 0, activeSince: at, ...(run.parentWorkflow && { ancestorHoldsAccounted: true }),
-    lastProgressActiveMs: -(delivery.unproductiveActiveMs ?? 0), progress: [] };
+    lastProgressActiveMs: -(delivery.unproductiveActiveMs ?? 0), progress: [],
+    ...(run.scheduling && { waits: [], pausedMs: 0 }) };
   return delivery;
 }
 
@@ -175,6 +179,17 @@ export function syncDeliveryClock(run, ticking, at) {
   }
 }
 
+// A scheduler snapshot must explicitly account for every unfinished path and
+// every occupied entry. Missing evidence never pauses the clock.
+export function schedulingControlledWait(state, run) {
+  const snapshot = run.scheduling?.snapshot;
+  const paths = snapshot?.paths, entries = snapshot?.entries;
+  return Array.isArray(paths) && paths.length > 0 && Array.isArray(entries) &&
+    !entries.some(entry => ['running', 'sent', 'starting', 'cancel-pending', 'unknown'].includes(entry.state)) &&
+    paths.every(path => path.controlled === true && !(path.reason?.startsWith('dependency:') &&
+      ['running', 'unknown'].includes(path.upstreamState)));
+}
+
 export function settleDeliveryTransitions(state, previousStatuses, at, stopRun, isClockTicking) {
   for (const run of Object.values(state.runs)) {
     if (['running', 'paused'].includes(run.status) && workflowAvailability(state, run) === 'detached') {
@@ -184,7 +199,20 @@ export function settleDeliveryTransitions(state, previousStatuses, at, stopRun, 
       if (run.deliveryClock) run.deliveryClock.outcomeCounted = true;
       state.audit.push({ id: randomUUID(), kind: 'workflow.child_retired', runId: run.id, parentWorkflow: { ...run.parentWorkflow }, at });
     }
-    if (run.deliveryClock) syncDeliveryClock(run, isClockTicking(state, run), at);
+    if (run.deliveryClock) {
+      const clock = run.deliveryClock;
+      if (run.scheduling) {
+        clock.waits ??= []; clock.pausedMs ??= 0;
+        const controlled = run.status === 'running' && schedulingControlledWait(state, run);
+        const open = clock.waits.at(-1);
+        if (controlled && (!open || open.to)) clock.waits.push({ from: at, to: null });
+        if (!controlled && open && !open.to) {
+          open.to = at;
+          clock.pausedMs += Math.max(0, Date.parse(at) - Date.parse(open.from));
+        }
+      }
+      syncDeliveryClock(run, isClockTicking(state, run), at);
+    }
   }
   for (const [id, run] of Object.entries(state.runs)) {
     if (!run.deliveryClock || run.deliveryClock.outcomeCounted ||
@@ -193,6 +221,9 @@ export function settleDeliveryTransitions(state, previousStatuses, at, stopRun, 
     run.deliveryClock.outcomeCounted = true;
     const delivery = state.deliveries?.[run.deliveryKey];
     if (!delivery) continue;
+    // A run which spent its entire active lifetime in controlled wait did not
+    // fail to make progress; it had no opportunity to do so.
+    if (run.scheduling && run.deliveryClock.activeMs === 0 && run.deliveryClock.waits?.length) continue;
     delivery.unproductiveActiveMs = run.deliveryClock.progress.length
       ? Math.max(0, run.deliveryClock.activeMs - run.deliveryClock.lastProgressActiveMs)
       : (delivery.unproductiveActiveMs ?? 0) + run.deliveryClock.activeMs;
@@ -215,9 +246,21 @@ export function consumeDeliveryReset(state, run) {
     state.deliveries?.[run.deliveryKey]?.limits?.runResets ?? run.deliveryLimits?.runResets ?? DELIVERY_LIMITS.runResets);
   // Older pinned runs derive their counter from durable audit history once.
   const count = run.resetCount ?? state.audit.filter((event) => event.runId === run.id && RESET_EVENTS.has(event.kind)).length;
-  if (count >= limit) return { allowed: false, count, limit };
-  run.resetCount = count + 1;
-  return { allowed: true, count: count + 1, limit };
+  const delivery = state.deliveries?.[run.deliveryKey];
+  const root = run.chainRoot ?? run.scheduling?.chainRoot;
+  let chain;
+  if (root && delivery) {
+    delivery.resetChains ??= {};
+    chain = delivery.resetChains[root] ??= { chainRoot: root, count: 0, eventIds: [] };
+  }
+  const total = Math.max(count, chain?.count ?? 0);
+  if (total >= limit || chain?.stopped) {
+    if (chain) chain.stopped = 'run_reset_limit';
+    return { allowed: false, count: total, limit };
+  }
+  run.resetCount = total + 1;
+  if (chain) { chain.count = run.resetCount; chain.eventIds.push(randomUUID()); }
+  return { allowed: true, count: total + 1, limit };
 }
 
 export function deliveryExpiry(state, run, at) {
@@ -289,6 +332,10 @@ export function deliverySnapshot(state, run, at) {
       testDatabases: Object.keys(delivery?.resources?.testDatabase ?? {}),
       sourceSnapshots: Object.keys(delivery?.resources?.sourceSnapshot ?? {}),
     },
+    ...(run.scheduling && { scheduling: { ...structuredClone(run.scheduling.snapshot ?? {}),
+      waits: structuredClone(run.deliveryClock.waits ?? []),
+      pausedMs: (run.deliveryClock.pausedMs ?? 0) + (run.deliveryClock.waits?.at(-1)?.to === null
+        ? Math.max(0, Date.parse(at) - Date.parse(run.deliveryClock.waits.at(-1).from)) : 0) } }),
   };
 }
 

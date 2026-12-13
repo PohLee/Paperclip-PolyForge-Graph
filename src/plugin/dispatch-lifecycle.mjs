@@ -23,6 +23,7 @@ export async function assessDispatchLifecycle({ host, companyId, run, node, atte
   const blocked = dependencyReadiness !== 'ready' || (privileged && finalize !== 'confirmed_success');
   return { managed: true, workStatus: run.nodeStates[node.id]?.status ?? 'unknown', executionStage: phase,
     dependencyReadiness, reviewPath: phase === 'supervisor' ? 'supervisor' : 'work', workspaceFinalize: finalize,
+    ...(run.scheduling && { capacity: facts?.capacity ?? 'unknown', checkpointed: facts?.checkpointed === true }),
     admission: blocked ? 'blocked' : 'admitted',
     reason: dependencyReadiness !== 'ready' ? 'dependency_' + dependencyReadiness
       : privileged && finalize !== 'confirmed_success' ? 'workspace_finalize_' + finalize : undefined };

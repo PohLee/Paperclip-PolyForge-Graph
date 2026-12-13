@@ -6,6 +6,26 @@ const attemptKey = (runId, nodeId, attempt, phase) => JSON.stringify([runId, nod
 
 export function createDispatchAdmission(persistence, currentDispatches) {
   async function prepare(companyId, run) {
+    if (run.scheduling) {
+      const workspace = (nodeId, attempt, phase) => checkPinnedWorkspacePolicy({ companyId, run, nodeId, attempt, phase });
+      return {
+        workspace,
+        async admit(nodeId, attempt, phase) {
+          const policy = await workspace(nodeId, attempt, phase);
+          if (!policy.admitted) return policy;
+          if (!persistence.capacityService?.admit) return {
+            admitted: false, status: 'deferred_policy', code: 'policy_unverifiable',
+          };
+          const unit = run.scheduling.activeUnit;
+          const request = { ...(unit ?? {}),
+            requestId: unit?.unitId ? JSON.stringify([run.id, nodeId, attempt, phase, unit.unitId]) : attemptKey(run.id, nodeId, attempt, phase),
+            runId: run.id, nodeId, attempt, phase, deliveryKey: run.deliveryKey,
+            projectId: run.input?.projectId };
+          const result = await persistence.capacityService.admit({ companyId, run, request });
+          return result.admitted ? result : { admitted: false, ...result.refusal };
+        },
+      };
+    }
     const cap = run.deliveryLimits?.parallelAgents ?? DELIVERY_LIMITS.parallelAgents;
     const state = persistence.readDeliveryRuns ? await persistence.readDeliveryRuns(companyId, run.deliveryKey)
       : await persistence.readState?.(companyId);
