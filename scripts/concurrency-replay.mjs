@@ -1,5 +1,3 @@
-import { schedulingKernel } from '../src/plugin/trusted-pack-adapters.mjs';
-
 // Pick the first ready jobs in plan order. Reserving each selection also prevents conflicts within a batch.
 export function selectReady(pending, running, done, slots, now) {
   const occupied = [...running], selected = [];
@@ -7,7 +5,7 @@ export function selectReady(pending, running, done, slots, now) {
     if (occupied.length >= slots) break;
     if (job.ready > now || !job.deps.every(id => done.has(id))) continue;
     if (occupied.some(other => job.locks.some(lock => other.locks.includes(lock)) ||
-      schedulingKernel.writesOverlap(job.files, other.files))) continue;
+      job.files.some(a => other.files.some(b => a === b || a.startsWith(b + '/') || b.startsWith(a + '/'))))) continue;
     selected.push(job);
     occupied.push(job);
   }

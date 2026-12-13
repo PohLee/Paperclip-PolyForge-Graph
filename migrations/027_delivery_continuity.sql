@@ -1,7 +1,7 @@
 CREATE TABLE plugin_polyforge_graph_ff7d84e8bb.graph_delivery_owner (
  company_id uuid NOT NULL, delivery_id text NOT NULL, writer_instance_id text NOT NULL,
- epoch bigint NOT NULL CHECK (epoch >= 0), revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0),
- state jsonb NOT NULL, freeze jsonb, PRIMARY KEY (company_id, delivery_id));
+ epoch bigint NOT NULL CHECK (epoch >= 1), revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0),
+ state jsonb NOT NULL, "freeze" jsonb, PRIMARY KEY (company_id, delivery_id));
 CREATE TABLE plugin_polyforge_graph_ff7d84e8bb.graph_cont_event (
  company_id uuid NOT NULL, delivery_id text NOT NULL, seq bigint NOT NULL CHECK (seq > 0),
  event_id text NOT NULL, type text NOT NULL, epoch bigint NOT NULL, actor jsonb NOT NULL,

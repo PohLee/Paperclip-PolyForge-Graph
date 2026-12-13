@@ -127,7 +127,9 @@ export function initDelivery(state, run, at, configuredLimits = {}) {
   };
   delivery.limits ??= { ...DELIVERY_LIMITS };
   const pinnedLimits = normalizeDeliveryLimits(delivery.limits);
-  const chainRoot = run.scheduling?.chainRoot ?? run.input?.segment_resume?.chainRoot;
+  // Segment names from run input cannot create a fresh retry allowance.
+  if (run.input?.segment_resume && !run.scheduling) throw new Error('Verified scheduling state required for continuation');
+  const chainRoot = run.scheduling ? key : null;
   if (chainRoot && delivery.resetChains?.[chainRoot]?.stopped) throw new Error('Run reset limit reached for linked chain');
   if (chainRoot) run.chainRoot = chainRoot;
   if (delivery.status !== 'active') throw new Error('Delivery limit reached; scope a new delivery goal');
@@ -247,7 +249,7 @@ export function consumeDeliveryReset(state, run) {
   // Older pinned runs derive their counter from durable audit history once.
   const count = run.resetCount ?? state.audit.filter((event) => event.runId === run.id && RESET_EVENTS.has(event.kind)).length;
   const delivery = state.deliveries?.[run.deliveryKey];
-  const root = run.chainRoot ?? run.scheduling?.chainRoot;
+  const root = run.scheduling ? run.deliveryKey : null;
   let chain;
   if (root && delivery) {
     delivery.resetChains ??= {};
@@ -259,7 +261,7 @@ export function consumeDeliveryReset(state, run) {
     return { allowed: false, count: total, limit };
   }
   run.resetCount = total + 1;
-  if (chain) { chain.count = run.resetCount; chain.eventIds.push(randomUUID()); }
+  if (chain) { chain.count = run.resetCount; chain.eventIds.push(`${run.id}:${run.resetCount}`); }
   return { allowed: true, count: total + 1, limit };
 }
 

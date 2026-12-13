@@ -6,7 +6,7 @@ const parse = value => typeof value === 'string' ? JSON.parse(value) : value;
 
 // Admission stays closed until the host can prove a consistent instance-wide
 // occupancy snapshot, including legacy dispatchers.
-export function createCapacityService({ db, kernel = schedulingKernel }) {
+export function createCapacityService({ db, kernel = schedulingKernel, verifyExecutionProof }) {
   return {
     async admit() {
       return { admitted: false, refusal: { status: 'deferred_policy', code: 'policy_unverifiable' } };
@@ -20,14 +20,21 @@ export function createCapacityService({ db, kernel = schedulingKernel }) {
         unknown: ['exit_confirmed', 'never_started_proved', 'cancel_requested'],
       };
       if (!companyId || !entryId || !Number.isSafeInteger(fence) || fence < 0 || !at || !allowed[fromState]?.includes(toState)) throw new TypeError('Invalid capacity transition');
-      if (['exit_confirmed', 'never_started_proved'].includes(toState) && !proof) throw new TypeError('Execution proof required');
+      if (['exit_confirmed', 'never_started_proved'].includes(toState)) {
+        const context = { companyId, entryId, fromState, toState, fence, at };
+        if (!proof || typeof verifyExecutionProof !== 'function' ||
+            await verifyExecutionProof(proof, context) !== true) throw new TypeError('Verified execution proof required');
+        const result = await db.execute(`UPDATE ${schedulingTable(db, 'graph_capacity_entry')} SET state=$4,fence=fence+1,transition_proof=$6::jsonb WHERE company_id=$1 AND entry_id=$2 AND state=$3 AND fence=$5`,
+          [companyId, entryId, fromState, toState, fence, JSON.stringify({ proof, context })]);
+        return result.rowCount === 1;
+      }
       return writeTransition(db, companyId, entryId, fromState, toState, fence, at);
     },
     async releaseSlot({ companyId, entryId, fromState, fence, at }) {
       if (!companyId || !entryId || !Number.isSafeInteger(fence) || fence < 0 || !at || !['exit_confirmed', 'never_started_proved'].includes(fromState)) throw new TypeError('Release proof required');
       // A row with resource holds needs an atomic multi-row release. Leave it
       // occupied until that operation is available.
-      const result = await db.execute(`UPDATE ${schedulingTable(db, 'graph_capacity_entry')} SET state='released',released_at=$5,release_cause=$3 WHERE company_id=$1 AND entry_id=$2 AND state=$3 AND fence=$4 AND NOT EXISTS (SELECT 1 FROM ${schedulingTable(db, 'graph_capacity_resource_hold')} h WHERE h.company_id=$1 AND h.entry_id=$2)`, [companyId, entryId, fromState, fence, at]);
+      const result = await db.execute(`UPDATE ${schedulingTable(db, 'graph_capacity_entry')} SET state='released',released_at=$5,release_cause=$3 WHERE company_id=$1 AND entry_id=$2 AND state=$3 AND fence=$4 AND transition_proof IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${schedulingTable(db, 'graph_capacity_resource_hold')} h WHERE h.company_id=$1 AND h.entry_id=$2)`, [companyId, entryId, fromState, fence, at]);
       return result.rowCount === 1;
     },
     async reconcile(companyId, deliveryKey) {

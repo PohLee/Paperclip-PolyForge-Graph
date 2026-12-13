@@ -681,7 +681,8 @@ function GraphSurface({ companyId, issueId = undefined, title: pageTitle, initia
   const activeId = selected || listedRuns[0]?.id;
   const notice = scopedNotice && scopedNotice.runId === activeId ? scopedNotice.text : '';
   const setNotice = (text, runId = activeId) => setScopedNotice({ runId, text });
-  const detail = useGraph(activeId ? companyId : null, issueId, activeId);
+  const activeProjectId = listedRuns.find(run => run.id === activeId)?.input?.projectId;
+  const detail = useGraph(activeId ? companyId : null, issueId, activeId, activeProjectId);
   const receiptNotice = dispatchReceiptNotice(detail.data?.dispatches?.map(({ nodeId, receiptStatus }) => ({ nodeId, status: receiptStatus })));
   // A child task can point to a parent run outside its ordinary task list.
   const linkedRun = selected && detail.data?.runs?.find(run => run.id === selected);

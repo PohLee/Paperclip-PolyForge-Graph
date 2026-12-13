@@ -1,12 +1,14 @@
 import { infrastructureFailure } from './model-seats.mjs';
+import { randomInt } from 'node:crypto';
 
 // IDs, time and observations are supplied by the host for deterministic replay.
-export function poolEventFromFailure(poolId, error, at, eventId) {
+export function poolEventFromFailure(poolId, error, at, eventId, jitter = randomInt(0, 250001) / 1000000) {
   if (!eventId) throw new TypeError('Event ID required');
   const cause = infrastructureFailure(error);
   if (cause === 'provider_quota') return { eventId, type: 'pool.exhausted', poolId, at, cause, resetAt: error.resetAt ?? null };
   if (cause !== 'http_429') return null;
-  return { eventId, type: 'pool.rate_limited', poolId, at, cause, ...(error.retryAt && { retryAt: error.retryAt }) };
+  if (!Number.isFinite(jitter) || jitter < 0 || jitter > .25) throw new TypeError('Invalid jitter');
+  return { eventId, type: 'pool.rate_limited', poolId, at, cause, jitter, ...(error.retryAt && { retryAt: error.retryAt }) };
 }
 export function poolEventFromBalance(poolId, observation, at, eventId) {
   if (!eventId) throw new TypeError('Event ID required');

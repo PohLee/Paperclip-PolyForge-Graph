@@ -65,13 +65,17 @@ test('capacity transitions are fenced and release requires a terminal proof stat
     validatePluginRuntimeExecute(sql, this.namespace);
     calls.push({ sql, params }); return { rowCount: 1 };
   } };
-  const service = createCapacityService({ db });
+  const service = createCapacityService({ db, verifyExecutionProof: async (proof, context) => proof.exit === true && context.entryId === 'entry' });
   const base = { companyId: 'company', entryId: 'entry', fence: 2, at: '2026-01-01T00:00:00Z' };
   await assert.rejects(service.transitionEntry({ ...base, fromState: 'started', toState: 'exit_confirmed' }), /proof/i);
   await assert.rejects(service.releaseSlot({ ...base, fromState: 'unknown' }), /proof/i);
+  await assert.rejects(createCapacityService({ db }).transitionEntry({ ...base, fromState: 'started', toState: 'exit_confirmed', proof: { exit: true } }), /verified.*proof/i);
+  await assert.rejects(service.transitionEntry({ ...base, fromState: 'started', toState: 'exit_confirmed', proof: { exit: false } }), /verified.*proof/i);
   assert.equal(await service.transitionEntry({ ...base, fromState: 'started', toState: 'exit_confirmed', proof: { exit: true } }), true);
   assert.equal(await service.releaseSlot({ ...base, fromState: 'exit_confirmed' }), true);
   assert.match(calls[1].sql, /NOT EXISTS/);
+  assert.match(calls[0].sql, /transition_proof/);
+  assert.match(calls[1].sql, /transition_proof IS NOT NULL/);
   assert.equal(calls[1].params[3], 2);
   db.execute = async () => ({ rowCount: 0 });
   assert.equal(await service.releaseSlot({ ...base, fromState: 'exit_confirmed' }), false);

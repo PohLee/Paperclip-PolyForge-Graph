@@ -10,3 +10,7 @@ test('balance without a unit remains unknown', () => {
   assert.equal(poolEventFromBalance('p',{value:5,total:10,source:'s',ttlMs:100},'t','e'),null);
   assert.equal(poolEventFromBalance('p',{value:0,total:10,unit:'credits',source:'s',ttlMs:100},'t','e').value,0);
 });
+test('host records bounded jitter for deterministic quota replay', () => {
+  assert.equal(poolEventFromFailure('p',{status:429},'t','e',.1).jitter,.1);
+  assert.throws(()=>poolEventFromFailure('p',{status:429},'t','e',1),/Invalid jitter/);
+});
