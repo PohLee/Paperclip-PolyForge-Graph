@@ -1,0 +1,49 @@
+# Paperclip Graph Runner · Delivery optimization index
+
+2026-12-13 · Companion to Stacks PRD v0.5
+
+The adjacent PolyForge-Stacks repository owns the [release contract](../../PolyForge-Stacks/docs/delivery-optimization/README.md), shared requirements and acceptance fixtures. Links assume sibling checkouts. For standalone use, read docs/delivery-optimization at the Stacks commit in the release manifest.
+
+| Phase | Graph deliverables | Cases |
+|---|---|---|
+| [01 Scheduling](../../PolyForge-Stacks/docs/delivery-optimization/01-flow.md) | Project controls, cross-run reservations, cooldowns, dependencies, candidate queues and independent seats | F01–F27 |
+| [02 Continuity](../../PolyForge-Stacks/docs/delivery-optimization/02-continuity.md) | Resumable jobs, evidence, invalidation, amendments, decisions, design checks and handoff | R01–R26 |
+| [03 Efficiency](../../PolyForge-Stacks/docs/delivery-optimization/03-efficiency.md) | Explainable routing, scoped context, quota trends and reports | E01–E12 |
+
+## Phase 01
+
+- Consume versioned Pack policy. Preserve [Core dependency validation](../src/core/evidence-contracts.mjs) for each blocker format. Missing legacy fields never release edges. Require F27 baseline comparison before rollout. Keep mandatory per-ticket reviews, human gates, exact evidence and existing stops.
+- Show company, project, Wave and pool limits, reviewer capacity, rate and effective source. Preview effects on active and queued work and next dispatch. Enforce authority.
+- Apply [admission](../src/plugin/dispatch-admission.mjs) and [dispatch lifecycle](../src/plugin/dispatch-lifecycle.mjs) at all entry points. Reserve company, project, resource, Wave and role capacity together. Include retries, batches, child issues and recovery. Let existing work drain after reductions.
+- Version the implementation Pack. Lead requests work, the plugin dispatches and verifies non-Lead execution. End the waiting parent and reacquire on resume. Promote verified subsets in branch order. Preserve the full Epic ledger and gates. Internal review binds base and SHA separately from official PR review.
+- Preserve [delivery limits](../src/core/delivery-limits.mjs), formal regression budgets and stop decisions. Include legacy occupancy and shared accounts. Separate candidate and Epic budgets. Persist windows and clocks in the [engine](../src/core/engine.mjs) and seat handling. Distinguish queues, cooldown, absence and timeout. Require owner settlement and termination proof.
+- Estimate approved repair time. Credit first checks, verified repairs and promotions only. After reductions segment before unstarted Waves with approval. Carry idle time and cumulative counts. Distinguish local rework, explicit implementationCorrections and runResets. Excess reset stops the run and continuations. Excess correction stops delivery.
+- Reuse configured [host check runners](host-check-runner.md) and authorized handles. Track resources separately from agents. Show checked SHA, environment, exit status and next owner.
+- Create independent reviewer issues. Exclude developers and integrators. Check actual identities and isolate views. Verify critical behavior before reserving seats. Store original findings separately from the restricted merged ledger. Preserve votes, recheck isolation, closure evidence and no-improvement counts. Replay shared property fixtures against real scheduling paths.
+
+## Phase 02
+
+- Extend [review views](../src/plugin/review-context.mjs), [dispatch state](../src/plugin/dispatch-state.mjs) and [recovery store](../src/plugin/pack-runtime-recovery-store.mjs). Connect issues, heartbeat, attempts, resources, proof and decisions. Preview reconciliation. Preserve historical costs without overwriting current state.
+- Verify incoming project, contracts, digests, freeze and remaining budgets. Transfers convey no credentials. Freeze outbound dispatch and retain source history. Bind each freeze to one handoff ID and receiving instance. Require refusal proof from that ledger to thaw. Acceptance and refusal are exclusive. Support reverse transfer and R16 negative controls.
+- Keep exact-version gates and separate blind, differential and replacement reviews. Store decision events by delivery. Export scoped, rebuildable decisions.tsv with approval, execution and replacement links. Verify transferred sequence and digest.
+- Apply the [screenshot matrix contract](../../PolyForge-Stacks/docs/delivery-optimization/screenshot-matrix.md) only to confirmed frontend changes. Hold uncertain impact for PE. No matrix jobs or charges for unrelated work. Preserve baseline checks. Expose host and optional codex-capture providers, capability preview and explicit fallback policy. Verify the actual worker and same-session evidence. Track matrixRuns independently.
+- Version the Creative integration. Require independent initial visual observations before exposing automated details. Keep visual and behavioral opinions separate. Verify signed manifests and retain all attempts. Same-build retries cannot erase defects.
+- Use one snapshot and askId set for progress, the [four-part final message](../../PolyForge-Stacks/docs/delivery-optimization/voice.md) and scoped evidence. Refresh on reopening or invalidation.
+
+## Phase 03
+
+- Explain eligibility and fallback in [seat dispatch](../src/plugin/seat-dispatch.mjs). Compare requested models and heartbeat identities. Separate unknown identity, quota and price. Cooldown delays startup without changing diversity eligibility.
+- Keep queues, handoffs, costs and quality scoped to the project. Protect restricted material in reports, issues, logs and exports. Do not expose other tenants' activity.
+- Export policy, cohort, coverage and denominators. Keep prior attempts, allocations and window sources. Reproduce E09 and measure P3-06 from existing events only. Count matrix rows separately by build. Disabling automation preserves history.
+
+## Paired release record
+
+Attach accessible results for every case on both hosts. Empty cells mean unverified.
+
+| Phase | Stacks commit and Pack digest | Graph commit and storage version | Portable results | Graph results | Differences | Decision |
+|---|---|---|---|---|---|---|
+| 01 | Pending | Pending | Unverified | Unverified | Pending | Disabled |
+| 02 | Pending | Pending | Unverified | Unverified | Pending | Disabled |
+| 03 | Pending | Pending | Unverified | Unverified | Pending | Disabled |
+
+Keep old runs pinned. Read old storage before enabling changes per project. On incompatibility, overdispatch or invalid signoff stop new dispatch, preserve active work and evidence and follow the phase rollback procedure.
