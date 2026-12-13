@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createOwner, readOwner, claimOwner, appendEvent, listEvents } from '../../src/plugin/continuity-store.mjs';
 import { validatePluginRuntimeExecute, validatePluginRuntimeQuery } from '../helpers/paperclip-sql-validator.mjs';
 
-import { createEvent } from '../../../PolyForge-Stacks/shared/adlc/continuity/index.mjs';
+import { createEvent, eventDigest } from '../../../PolyForge-Stacks/shared/adlc/continuity/index.mjs';
 const binding={projectId:'p',deliveryId:'d'};
 const state={activeOwner:{instanceId:'instance-1',epoch:1,state:'active'}};
 const makeEvent=(events, id, epoch=1)=>createEvent({binding,events,eventId:id,type:'delivery.started',epoch,actor:{ref:'a',kind:'agent'},body:{},at:'2026-12-13T01:00:00.000Z'});
@@ -61,4 +61,30 @@ test('trusted import admits only the continuity entry point', async () => {
     assert.throws(() => resolve({importer,path:`../../../PolyForge-Stacks/shared/adlc/${path}`}), /Unrecognized/);
   }
   assert.throws(() => resolve({importer:root,path:'../../../PolyForge-Stacks/shared/adlc/continuity/index.mjs'}), /Unrecognized/);
+});
+
+
+test('noncanonical rehashed timestamps are rejected before database writes', async()=>{
+ const db=fixture(), expected={epoch:1,revision:0,writerInstanceId:'instance-1'};
+ await createOwner(db,'c','d','instance-1',state);
+ for (const at of ['2026-12-13T01:00:00Z','2026-02-30T01:00:00.000Z','invalid',null]) {
+  const event={...makeEvent([],'bad'),at}; event.digest=eventDigest(event);
+  assert.equal((await appendEvent(db,'c','d',expected,event,binding)).status,'stale_or_invalid_chain');
+ }
+ assert.equal(db.events.length,0); assert.equal(db.quarantine.length,0); assert.equal((await readOwner(db,'c','d')).revision,0);
+ assert.equal((await appendEvent(db,'c','d',expected,makeEvent([],'good'),binding)).status,'appended');
+});
+
+
+test('Graph append replays decision authority using only injected policy', async()=>{
+ const db=fixture(), expected={epoch:1,revision:0,writerInstanceId:'instance-1'};
+ await createOwner(db,'c','d','instance-1',state);
+ const row={schemaVersion:1,seq:1,eventId:'row1',decisionId:'D',atUtc:'2026-12-13T01:00:00Z',projectId:'p',deliveryId:'d',actorRef:'a',role:'agent',action:'scope',status:'proposed'};
+ const proposal=createEvent({binding,events:[],eventId:'proposal',type:'decision.recorded',epoch:1,actor:{ref:'a'},body:{row},at:'2026-12-13T01:00:00Z'});
+ const approval=createEvent({binding,events:[proposal],eventId:'approval',type:'decision.approved',epoch:1,actor:{ref:'a'},body:{row:{...row,seq:2,eventId:'row2',status:'approved',authorityRef:'approval:A'}},at:'2026-12-13T01:00:01Z'});
+ assert.equal((await appendEvent(db,'c','d',expected,proposal,binding)).status,'appended');
+ const next={...expected,revision:1};
+ assert.equal((await appendEvent(db,'c','d',next,approval,binding)).status,'stale_or_invalid_chain');
+ assert.equal(db.events.length,1);
+ assert.equal((await appendEvent(db,'c','d',next,approval,binding,{authorityStore:{verify:ref=>ref==='approval:A'}})).status,'appended');
 });

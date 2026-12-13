@@ -28,3 +28,18 @@ test('review requires a trusted independence check and quarantine must succeed',
   assert.equal((await verifyUnitExecution({ ...args, checkReviewIndependence: async () => true })).verified, true);
   await assert.rejects(verifyUnitExecution({ ...args, agentId: 'lead', quarantine: async () => { throw new Error('unavailable'); } }), /unavailable/);
 });
+
+test('host API uses injected trusted execution service and fails closed without it', async () => {
+  const { createAdlcHostApi } = await import('../../../PolyForge-Stacks/shared/adlc/runtime/host-api.mjs');
+  const { createReviewIndependenceCheck } = await import('../../src/plugin/seat-independence.mjs');
+  const receipts = ['a','b','c'].map((seat,i) => ({seat,agentId:i ? seat : 'worker',executionId:i ? seat : 'execution',sessionId:seat,isolationEvidence:'host',executed:{state:'verified',source:'harness-receipt',ref:seat,provider:seat,family:seat,version:'1'}}));
+  const loadTeam = async () => ({receipts,declarations:[{name:'a',minSeats:3}],capabilities:{executedModelReceipt:true},authorAgentId:'lead',executionReceiptsVerified:true,currentExecution:{agentId:'worker',executionId:'execution'}});
+  const { args } = setup([{...row,role_class:'review'}]);
+  const checkReviewIndependence = createReviewIndependenceCheck({loadTeam});
+  const hostOptions = { engine: {}, runValidationDigest: () => 'digest' };
+  const api = createAdlcHostApi({...hostOptions,services:{verifyUnitExecution: request => verifyUnitExecution({...args,...request,checkReviewIndependence})}});
+  assert.equal((await api.verifyUnitExecution({})).verified,true);
+  const noSource = createAdlcHostApi({...hostOptions,services:{verifyUnitExecution: request => verifyUnitExecution({...args,...request})}});
+  assert.equal((await noSource.verifyUnitExecution({})).reason,'review_not_independent');
+  await assert.rejects(createAdlcHostApi(hostOptions).verifyUnitExecution({}), /Trusted verifyUnitExecution service is required/);
+});

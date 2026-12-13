@@ -30,7 +30,7 @@ export async function verifyUnitExecution({ db, companyId, runId, nodeId, attemp
   if (Number(row.fence) !== fence) return reject('fenced');
   if (row.execution_id !== executionId || row.agent_run_id !== executionId || row.agent_id !== agentId) return reject('identity_mismatch');
   if (row.role_class === 'review') {
-    if (typeof checkReviewIndependence !== 'function' || await checkReviewIndependence({ companyId, runId, nodeId, attempt, unitId, entryId, agentId, executionId }) !== true) return reject('review_not_independent');
+    if (typeof checkReviewIndependence !== 'function' || await checkReviewIndependence({ companyId, runId, nodeId, attempt, unitId, entryId, verifiedExecution: { agentId, executionId } }) !== true) return reject('review_not_independent');
   }
   return { verified: true, entryId, executionId };
 }

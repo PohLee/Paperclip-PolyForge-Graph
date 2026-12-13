@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { createReviewIndependenceCheck, executionProvenance } from '../../src/plugin/seat-independence.mjs';
 
 test('independence is fail-closed until the shared kernel can prove it', async () => {
-  const loadTeam=async()=>({receipts:[{seat:'a',agentId:'a',executionId:'e',sessionId:'s',isolationEvidence:'proof',executed:{source:'harness-receipt'}}],declarations:[{}],capabilities:{executedModelReceipt:true},authorAgentId:'author'});
-  const context={agentId:'a',executionId:'e'};
+  const loadTeam=async()=>({receipts:[{seat:'a',agentId:'a',executionId:'e',sessionId:'s',isolationEvidence:'proof',executed:{source:'harness-receipt'}}],declarations:[{}],capabilities:{executedModelReceipt:true},authorAgentId:'author',executionReceiptsVerified:true,currentExecution:{agentId:'a',executionId:'e'}});
+  const context={verifiedExecution:{agentId:'a',executionId:'e'}};
   assert.equal(await createReviewIndependenceCheck({loadTeam,kernel:{}})({}),false);
   for (const status of ['unproven','violated','proven']) {
     const check=createReviewIndependenceCheck({loadTeam,kernel:{proveTeamIndependence:()=>({status})}});

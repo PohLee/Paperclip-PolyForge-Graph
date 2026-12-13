@@ -3,9 +3,74 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { createOwner, claimOwner, appendEvent, readOwner, listEvents } from '../../src/plugin/continuity-store.mjs';
-import { createEvent, foldDelivery } from '../../../PolyForge-Stacks/shared/adlc/continuity/index.mjs';
+import { createEvent, eventDigest, foldDelivery } from '../../../PolyForge-Stacks/shared/adlc/continuity/index.mjs';
 import { createPostgresShadowDatabase } from '../helpers/postgres-shadow.mjs';
 const migration = await readFile(new URL('../../migrations/035_continuity_owner_epoch.sql', import.meta.url), 'utf8');
+
+test('PostgreSQL rejects handcrafted noncanonical timestamps before durable mutation', {skip:process.env.POLYFORGE_RUN_POSTGRES_TESTS !== '1'}, async t=>{
+ const {db,companyId}=await createPostgresShadowDatabase(t,{full:true});
+ const binding={projectId:'p',deliveryId:'timestamps'}, expected={epoch:1,revision:0,writerInstanceId:'a'};
+ await createOwner(db,companyId,binding.deliveryId,'a',{activeOwner:{instanceId:'a',epoch:1,state:'active'}});
+ const canonical=createEvent({binding,events:[],eventId:'start',type:'delivery.started',epoch:1,actor:{ref:'a'},body:{},at:'2026-12-13T01:00:00.000Z'});
+ for (const at of ['2026-12-13T01:00:00Z','2026-12-13T02:00:00+01:00','not-a-date']) {
+  const event={...canonical,at}; event.digest=eventDigest(event);
+  const result=await appendEvent(db,companyId,binding.deliveryId,expected,event,binding).catch(()=>({status:'rejected'}));
+  assert.notEqual(result.status,'appended',at);
+  assert.deepEqual(await listEvents(db,companyId,binding.deliveryId),[]);
+  assert.equal((await readOwner(db,companyId,binding.deliveryId)).revision,0);
+ }
+ assert.equal((await appendEvent(db,companyId,binding.deliveryId,expected,canonical,binding)).status,'appended');
+ assert.equal(foldDelivery(await listEvents(db,companyId,binding.deliveryId),binding).head.digest,canonical.digest);
+});
+
+test('PostgreSQL cannot bypass reconciliation through an unknown job', {skip:process.env.POLYFORGE_RUN_POSTGRES_TESTS !== '1'}, async t=>{
+ const {db,companyId}=await createPostgresShadowDatabase(t,{full:true});
+ const binding={projectId:'p',deliveryId:'recovery'};
+ await createOwner(db,companyId,binding.deliveryId,'a',{activeOwner:{instanceId:'a',epoch:1,state:'active'}});
+ const steps=[
+  ['job.intent_written',{operationId:'op',kind:'dispatch',subject:{sha:'a'},resources:[],evidenceDigests:['sha']}],
+  ['job.blocked',{operationId:'op'}],['job.unknown',{operationId:'op'}],
+  ['job.finished',{operationId:'op',proof:{operationId:'op',observedState:'finished',receiptRef:'forged'}}],
+  ['job.verified',{operationId:'op'}],['job.receipted',{operationId:'op'}],
+ ];
+ let rejected=false;
+ for (const [index,[type,body]] of steps.entries()) {
+  const prior=await listEvents(db,companyId,binding.deliveryId),owner=await readOwner(db,companyId,binding.deliveryId);
+  const event=createEvent({binding,events:prior,eventId:`recovery-${index}`,type,epoch:owner.epoch,actor:{ref:'a'},body,at:'2026-12-13T01:00:00.000Z'});
+  const result=await appendEvent(db,companyId,binding.deliveryId,owner,event,binding).catch(()=>({status:'rejected'}));
+  if(result.status!=='appended') {
+   rejected=true;
+   assert.deepEqual(await listEvents(db,companyId,binding.deliveryId),prior);
+   assert.equal((await readOwner(db,companyId,binding.deliveryId)).revision,owner.revision);
+   break;
+  }
+ }
+ assert.equal(rejected,true,'a fabricated receipt must not become authoritative');
+ assert.ok(!['finished','verified','receipted'].includes(foldDelivery(await listEvents(db,companyId,binding.deliveryId),binding).jobs.op.state));
+});
+
+test('PostgreSQL rejects invalid authoritative decisions and conflicting quota usage', {skip:process.env.POLYFORGE_RUN_POSTGRES_TESTS !== '1'}, async t=>{
+ const {db,companyId}=await createPostgresShadowDatabase(t,{full:true});
+ const binding={projectId:'p',deliveryId:'authoritative'};
+ await createOwner(db,companyId,binding.deliveryId,'a',{activeOwner:{instanceId:'a',epoch:1,state:'active'}});
+ const append=async(type,body,id)=>{
+  const owner=await readOwner(db,companyId,binding.deliveryId), events=await listEvents(db,companyId,binding.deliveryId);
+  const event=createEvent({binding,events,eventId:id,type,epoch:owner.epoch,actor:{ref:'a'},body,at:'2026-12-13T01:00:00.000Z'});
+  return appendEvent(db,companyId,binding.deliveryId,owner,event,binding).catch(()=>({status:'rejected'}));
+ };
+ const row={schemaVersion:1,seq:1,eventId:'approval',decisionId:'D',atUtc:'2026-12-13T01:00:00.000Z',projectId:'p',deliveryId:binding.deliveryId,actorRef:'owner',role:'owner',action:'scope',status:'approved',authorityRef:'forged'};
+ const bad=[['decision.approved',{decisionId:'D'}],['decision.approved',{row}],['pool.usage_recorded',{poolId:'a',entryRef:'e',usageKey:'cost',units:1,window:1}]];
+ for(const [index,[type,body]] of bad.entries()){
+  assert.notEqual((await append(type,body,`bad-${index}`)).status,'appended');
+  assert.equal((await readOwner(db,companyId,binding.deliveryId)).revision,0);
+  assert.deepEqual(await listEvents(db,companyId,binding.deliveryId),[]);
+ }
+ const usage={poolId:'a',entryRef:'e',usageKey:'cost',units:1,window:{start:'2026-12-13T00:00:00Z',end:'2026-12-13T05:00:00Z'}};
+ assert.equal((await append('pool.usage_recorded',usage,'usage')).status,'appended');
+ assert.notEqual((await append('pool.usage_recorded',{...usage,units:2},'conflict')).status,'appended');
+ assert.equal((await readOwner(db,companyId,binding.deliveryId)).revision,1);
+ assert.equal(foldDelivery(await listEvents(db,companyId,binding.deliveryId),binding).pools.a.usage[0].units,1);
+});
 
 test('PostgreSQL enforces persistent writer, epoch, revision and freeze fences', {skip:process.env.POLYFORGE_RUN_POSTGRES_TESTS !== '1'}, async t=>{
  const {sql,db,namespace,companyId:company}=await createPostgresShadowDatabase(t,{full:true});

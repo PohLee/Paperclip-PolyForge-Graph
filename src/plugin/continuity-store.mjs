@@ -37,22 +37,23 @@ export async function listEvents(db, companyId, deliveryId) {
 // Reconciliation is a read-only preview over the verified durable event chain.
 export async function previewContinuityReconciliation(db, companyId, binding, options = {}) {
   const events = await listEvents(db, companyId, binding.deliveryId);
-  const state = continuityKernel.foldDelivery(events, binding);
+  const state = continuityKernel.foldDelivery(events, binding, options);
   return continuityKernel.previewReconciliation({ state, observations: options.observations,
     limits: options.limits, now: options.now });
 }
 
 // All writes in this operation are single SQL statements. The event insert locks
 // and checks the owner; its trigger atomically advances the projection.
-export async function appendEvent(db, companyId, deliveryId, expected, event, binding) {
+export async function appendEvent(db, companyId, deliveryId, expected, event, binding, policy = {}) {
   if (!fence(expected?.epoch) || !fence(expected?.revision) || event.epoch !== expected.epoch || event.deliveryId !== deliveryId || !Number.isSafeInteger(event.seq) || event.seq < 1 || !event.eventId || !event.digest || !event.prev) throw new Error('Invalid continuity event or fence');
   if (!expected.writerInstanceId || !binding || binding.deliveryId !== deliveryId) throw new Error('Writer and delivery binding required');
+  if (!continuityKernel.isCanonicalEventTime(event.at)) return { status:'stale_or_invalid_chain' };
   const owner = await readOwner(db, companyId, deliveryId);
   const active = owner?.state?.activeOwner;
   if (!owner || owner.writerInstanceId !== expected.writerInstanceId || owner.epoch !== expected.epoch || owner.revision < expected.revision || owner.freeze != null || active?.instanceId !== owner.writerInstanceId || active?.epoch !== owner.epoch || active?.state !== 'active' || active?.freeze != null) return { status:'stale_or_invalid_chain' };
   const existingEvents = await listEvents(db, companyId, deliveryId);
   let projection;
-  try { projection = continuityKernel.foldDelivery([...existingEvents, event], binding); }
+  try { projection = continuityKernel.foldDelivery([...existingEvents, event], binding, policy); }
   catch {
     const prior = existingEvents.find(row => row.eventId === event.eventId);
     if (prior && prior.digest === event.digest && continuityKernel.eventDigest(event) === event.digest) return {status:'duplicate'};

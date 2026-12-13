@@ -9,7 +9,9 @@ export function createReviewIndependenceCheck({ loadTeam, kernel = efficiencyKer
     if (!team || !Array.isArray(team.receipts) || !Array.isArray(team.declarations) || !team.receipts.length) return false;
     const text = value => typeof value === 'string' && !!value.trim();
     const author = team.authorAgentId;
-    const current = context?.verifiedExecution ?? context;
+    const current = team.currentExecution;
+    if (team.executionReceiptsVerified !== true || !context?.verifiedExecution ||
+        current?.agentId !== context.verifiedExecution.agentId || current?.executionId !== context.verifiedExecution.executionId) return false;
     if (!text(author) || !text(current?.agentId) || !text(current?.executionId)) return false;
     if (team.receipts.some(r => {
       const identity = r.executed ?? r.identity;
