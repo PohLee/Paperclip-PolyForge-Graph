@@ -14,7 +14,7 @@ function fixture() {
       if (sql.startsWith('INSERT INTO plugin_test.graph_delivery_owner')) { if(owner)return {rowCount:0}; owner={writer_instance_id:a[2],epoch:1,revision:0,state:JSON.parse(a[3]),freeze:null}; return {rowCount:1}; }
       if (sql.startsWith('UPDATE plugin_test.graph_delivery_owner')) { if(!owner||owner.epoch!==a[2]||owner.revision!==a[3]||owner.writer_instance_id!==a[5]||owner.freeze!==null||owner.state.activeOwner?.instanceId!==owner.writer_instance_id||owner.state.activeOwner?.epoch!==owner.epoch||owner.state.activeOwner?.state!=='active')return {rowCount:0}; owner.writer_instance_id=a[4]; owner.epoch++; owner.revision++; owner.state.activeOwner={instanceId:a[4],epoch:owner.epoch,state:'active'}; return {rowCount:1}; }
       if (sql.startsWith('INSERT INTO plugin_test.graph_cont_event')) { if(!owner||owner.epoch!==a[2]||owner.revision!==a[3]||owner.writer_instance_id!==a[13]||owner.freeze!==null||owner.state.activeOwner?.instanceId!==owner.writer_instance_id||owner.state.activeOwner?.epoch!==owner.epoch||owner.state.activeOwner?.state!=='active'||a[4]!==events.length+1||(events.length&&events.at(-1).digest!==a[9]))return {rowCount:0}; events.push({seq:a[4],event_id:a[5],type:a[6],epoch:a[2],actor:JSON.parse(a[7]),body:JSON.parse(a[8]),prev:a[9],digest:a[10],at:a[11]}); owner.revision++;owner.state=JSON.parse(a[12]);return {rowCount:1}; }
-      if(sql.startsWith('INSERT INTO plugin_test.graph_cont_quarantine')){quarantine.push({reason:a[3]});return {rowCount:1};} throw new Error(sql);
+      if(sql.startsWith('INSERT INTO plugin_test.graph_cont_quarantine')){if(owner.epoch!==a[5]||owner.revision!==a[6]||owner.writer_instance_id!==a[7])return {rowCount:0}; quarantine.push({reason:a[3]});return {rowCount:1};} throw new Error(sql);
     },
     async query(sql,a){ if(sql.includes('graph_delivery_owner'))return owner?[structuredClone(owner)]:[]; if(sql.startsWith('SELECT digest'))return events.filter(e=>e.event_id===a[2]).map(e=>({digest:e.digest})); if(sql.includes('graph_cont_event'))return structuredClone(events);throw new Error(sql); }
   };
@@ -26,7 +26,9 @@ test('fenced append, replay, conflict and takeover',async()=>{
  assert.equal((await appendEvent(db,'c','d',expected,first,binding)).status,'appended');
  assert.equal((await appendEvent(db,'c','d',expected,first,binding)).status,'duplicate');
  const conflict=makeEvent([],'e1',1); conflict.body={changed:true};
- assert.equal((await appendEvent(db,'c','d',expected,conflict,binding)).status,'event_conflict');
+ assert.equal((await appendEvent(db,'c','d',expected,conflict,binding)).status,'stale_or_invalid_chain');
+ assert.equal(db.quarantine.length,0);
+ assert.equal((await appendEvent(db,'c','d',{...expected,revision:1},conflict,binding)).status,'event_conflict');
  assert.equal(await claimOwner(db,'c','d',{...expected,revision:1,authorizeTakeover:()=>true},'instance-2'),true);
  assert.equal(await claimOwner(db,'c','d',{...expected,revision:1,authorizeTakeover:()=>true},'instance-3'),false);
  const next=makeEvent([first],'e2',2);

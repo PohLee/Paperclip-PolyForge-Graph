@@ -7,7 +7,22 @@ export function createReviewIndependenceCheck({ loadTeam, kernel = efficiencyKer
     if (typeof kernel.proveTeamIndependence !== 'function') return false;
     const team = await loadTeam(context);
     if (!team || !Array.isArray(team.receipts) || !Array.isArray(team.declarations) || !team.receipts.length) return false;
-    return kernel.proveTeamIndependence(team.receipts, team.declarations)?.status === 'proven';
+    const text = value => typeof value === 'string' && !!value.trim();
+    const author = team.authorAgentId;
+    const current = context?.verifiedExecution ?? context;
+    if (!text(author) || !text(current?.agentId) || !text(current?.executionId)) return false;
+    if (team.receipts.some(r => {
+      const identity = r.executed ?? r.identity;
+      const trusted = identity?.source === 'harness-receipt' && team.capabilities?.executedModelReceipt === true;
+      return !text(r.seat ?? r.name) || !text(r.agentId) || !text(r.executionId) || !text(r.sessionId) || !r.isolationEvidence || r.agentId === author || !trusted;
+    })) return false;
+    if (new Set(team.receipts.map(r => r.seat ?? r.name)).size !== team.receipts.length) return false;
+    for (const key of ['agentId', 'executionId', 'sessionId'])
+      if (new Set(team.receipts.map(r => r[key])).size !== team.receipts.length) return false;
+    if (!team.receipts.some(r => r.agentId === current.agentId && r.executionId === current.executionId)) return false;
+    return kernel.proveTeamIndependence(team.receipts, team.declarations, {
+      executionReceiptsVerified: true, authorAgentId: author, currentExecution: current,
+    })?.status === 'proven';
   };
 }
 
