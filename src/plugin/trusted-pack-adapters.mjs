@@ -1,4 +1,7 @@
 import * as modelSeatContracts from '../../../PolyForge-Stacks/shared/adlc/product-method-contracts.mjs';
+export * as schedulingKernel from '../../../PolyForge-Stacks/shared/adlc/scheduling/index.mjs';
+export * as efficiencyKernel from '../../../PolyForge-Stacks/shared/adlc/efficiency/index.mjs';
+export * as continuityKernel from '../../../PolyForge-Stacks/shared/adlc/continuity/index.mjs';
 export const modelSeatRules = modelSeatContracts;
 export { checkCompatibilityProof, checkModernizeBasis } from '../../../PolyForge-Stacks/shared/adlc/runtime/technical-workflow.mjs';
 import { createHash } from 'node:crypto';

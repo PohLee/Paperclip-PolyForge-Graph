@@ -15,7 +15,7 @@ import { authorizeWorkPlanRun, linkWorkPlanRun } from './work-plan.mjs';
 import { validateWorkflowContract, validateWorkflowInput, projectWorkflowOutput, resolveWorkflowMapping } from './workflow-contracts.mjs';
 import { workflowChildInput } from './workflow-child-input.mjs';
 import { DELIVERY_LIMIT_HARD_MAX, normalizeDeliveryLimits, deliveryAdmission, deliverySnapshot, initDelivery,
-  workflowAvailability, restoreHeldClock, settleDeliveryTransitions, consumeDeliveryReset, recordMilestone, declaredDeliveryEvent, countDeliveryEvent } from './delivery-limits.mjs';
+  workflowAvailability, restoreHeldClock, settleDeliveryTransitions, consumeDeliveryReset, recordMilestone, declaredDeliveryEvent, countDeliveryEvent, schedulingControlledWait } from './delivery-limits.mjs';
 
 const copy = (value) => structuredClone(value);
 const required = (value, name) => { if (value === undefined || value === null || value === '') throw new Error(`${name} is required`); return value; };
@@ -423,6 +423,7 @@ function workItems(run) {
 // A parent follows its child; only an owner or the system can release a blocked child.
 export function deliveryClockTicking(state, run) {
   if (run.status !== 'running' || workflowAvailability(state, run) !== 'active') return false;
+  if (schedulingControlledWait(state, run)) return false;
   const nodeStates = Object.values(run.nodeStates);
   if (nodeStates.some((ns) => ns.status === 'awaiting_self_review')) return true;
   const items = workItems(run);
@@ -905,6 +906,13 @@ export class GraphEngine {
         }
       }
       assertCompatible(pack, graph, { availableCapabilities: this.availableCapabilities });
+      const requiredCapabilities = graph.compatibility?.requiredCapabilities;
+      if (Array.isArray(requiredCapabilities) ? requiredCapabilities.includes('delivery-scheduling')
+        : Object.hasOwn(requiredCapabilities ?? {}, 'delivery-scheduling')) {
+        // The host has not yet supplied a trusted, project-scoped baseline
+        // comparison. Do not accept a report supplied as arbitrary run input.
+        throw new Error('Delivery scheduling baseline verification is unavailable');
+      }
       if (graph.hostAdmission && (admission?.outcome !== 'eligible' || mode !== 'manual' || parentWorkflow)) {
         throw new Error('This Graph needs trusted admission for a standalone manual run');
       }
@@ -1135,6 +1143,23 @@ export class GraphEngine {
       if (!delivery || delivery.status !== 'active') throw new Error('Delivery is stopped');
       return this.#recordDeliveryEvent(state, run, event, identity);
     }, { runId, actor: identity, event });
+  }
+  async recordSchedulingProgress({ runId, receipt }) {
+    const fields = { 'first-check': ['ticketId'], promotion: ['candidateId'], 'verified-repair': ['scopeKey', 'round'] }[receipt?.kind];
+    if (!fields || fields.some(key => receipt[key] === undefined || receipt[key] === null || receipt[key] === '')) {
+      throw new Error('Invalid progress receipt');
+    }
+    const key = JSON.stringify([receipt.kind, ...fields.map(field => receipt[field])]);
+    return this.#change(null, state => {
+      const run = state.runs[runId];
+      if (!run?.scheduling || run.status !== 'running') throw new Error('Active scheduled run required');
+      const delivery = state.deliveries?.[run.deliveryKey];
+      if (!delivery || delivery.status !== 'active') throw new Error('Delivery is stopped');
+      const artifact = { kind: 'scheduling-progress', id: key, version: '1' };
+      const duplicate = Boolean(delivery.milestoneRefs?.[JSON.stringify([artifact.kind, artifact.id, artifact.version])]);
+      recordMilestone(run, receipt.nodeId ?? 'scheduling', [artifact], this.now(), delivery, workflowAncestors(state, run));
+      return { recorded: !duplicate };
+    });
   }
   async getReadyNodes(runId) { const run = await this.getRun(runId); if (!run) throw new Error('Run not found'); return await this.isDispatchEligible(runId) ? readyNodes(run) : []; }
   async getWorkItems(runId) { const run = await this.getRun(runId); if (!run) throw new Error('Run not found'); return run.parentWorkflow && !await this.isDispatchEligible(runId) ? [] : workItems(run); }

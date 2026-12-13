@@ -1,4 +1,17 @@
 import { normalizeDeliveryLimits } from '../core/delivery-limits.mjs';
+import { schedulingKernel } from './trusted-pack-adapters.mjs';
+
+// Authority must be resolved by the host, never supplied by a request.
+export function validateSchedulingPolicy({ before = {}, policy, authority = {} }) {
+  const previous = schedulingKernel.normalizePolicy(before);
+  const normalized = schedulingKernel.normalizePolicy(policy);
+  const change = schedulingKernel.classifyChange(previous, normalized);
+  if (!authority.projectOwner && !authority.projectSettings) throw new Error('Project owner authority required for scheduling policy');
+  const ownerFields = new Set(['revision', 'paused', 'maxAgentsPerProject', 'maxAgentsPerWave', 'maxAgentsPerProvider', 'maxReviewers', 'maxDatabaseJobs', 'maxFullSuites', 'maxTicketsPerWave', 'maxStartsPerPoolPerMinute', 'finishReservePercent', 'waveOverrides', 'legacy']);
+  const otherChange = Object.keys(normalized).some(key => !ownerFields.has(key) && JSON.stringify(previous[key]) !== JSON.stringify(normalized[key]));
+  if ((change === 'raise' || change === 'mixed' || otherChange) && !authority.projectSettings) throw new Error('Project settings authority required to raise or change scheduling policy');
+  return { policy: normalized, change };
+}
 
 export function settingsRoles(catalog, config = {}) {
   const roles = new Map([['ceo', { id: 'ceo', name: 'Company CEO', packId: null }]]);
@@ -14,6 +27,8 @@ export function settingsRoles(catalog, config = {}) {
 }
 
 export async function validateSettings({ payload, config, catalog, host, companyId }) {
+  // Company settings cannot persist project scheduling policy yet.
+  if (payload.scheduling !== undefined) throw new Error('Project scheduling settings are unavailable');
   const object = (value, label) => {
     if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error(`${label} must be an object`);
     return value;

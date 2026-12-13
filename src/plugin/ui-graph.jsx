@@ -1,5 +1,6 @@
 import React, { useId, useMemo, useRef, useState } from 'react';
 import { layoutGraph, graphNodeState } from './graph-layout.mjs';
+import { SchedulingSummary } from './ui-workspace.jsx';
 
 const human = value => String(value ?? '').replaceAll(/[-_]/g, ' ').replace(/^./, c => c.toUpperCase());
 const css = `
@@ -20,6 +21,7 @@ export function GraphDiagram({ graph, run, ready = [], blocked = [], dispatches 
   const attempts = state?.attempts ?? [];
   const dispatch = node && dispatches.filter(item => item.nodeId === node.id);
   return <section className="pfg-map" aria-label="Workflow graph"><style>{css}</style>
+    <SchedulingSummary scheduling={run?.scheduling} />
     <div className="pfg-map-head"><h3>Workflow graph</h3><div className="pfg-map-tools">
       <button type="button" onClick={() => setScale(Math.max(.15, Math.min(1, ((viewport.current?.clientWidth ?? 620) - 20) / layout.width)))}>Fit width</button>
       {run && <label><input type="checkbox" checked={definition} onChange={e => setDefinition(e.target.checked)} /> Definition only</label>}

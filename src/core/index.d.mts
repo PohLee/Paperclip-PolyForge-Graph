@@ -111,6 +111,7 @@ export class GraphEngine {
   getDeliveryStatus(runId: string): Promise<any | null>;
   reconcileDeliveryLimit(runId: string): Promise<any>;
   recordDeliveryEvent(args: { runId: string; actor: Actor; event: { kind: 'fix_reverify' | 'full_regression' | 'implementation_correction' | 'resource'; rootCauseId?: string; agentId?: string; receipt?: { id: string; version: string; candidateId: string }; resourceKind?: 'testDatabase' | 'sourceSnapshot'; resourceId?: string; action?: 'acquire' | 'release' }; idempotencyKey?: string }): Promise<{ allowed: boolean; count: number; limit?: string }>;
+  recordSchedulingProgress(args: { runId: string; receipt: ({ kind: 'first-check'; ticketId: string } | { kind: 'promotion'; candidateId: string } | { kind: 'verified-repair'; scopeKey: string; round: number }) & { nodeId?: string } }): Promise<{ recorded: boolean }>;
   getReadyNodes(runId: string): Promise<Node[]>;
   getWorkItems(runId: string): Promise<{ nodeId: string | null; phase: 'work' | 'supervisor' | 'decision'; kind: 'automatic' | 'agent' | 'human' | 'blocked'; operation: string; role?: string | null; outcomes?: string[]; conflictId?: string; reason?: string; requiredEvidence?: string[]; candidateRefs?: EvidenceSubjectRef[]; selfReviewRef?: SelfReviewRef | null; reportKind?: string; acceptedSourceRefs?: { nodeId: string; kind: string; ref: { kind: string; id: string; version: string } | null; decisionId: string | null }[] }[]>;
   getBlockedNodes(runId: string): Promise<(Node & { status: 'blocked'; missingInputs: string[] })[]>;

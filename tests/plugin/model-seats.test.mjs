@@ -85,6 +85,8 @@ test('fallback requires infrastructure failure and rechecks vendors with existin
     failureBySeat: { b: { status: 429 } } }), null);
   assert.equal(seatUnavailable({ onUnavailable: 'wait', waitDeadlineMs: 100 }, 1, 100), 'waiting_seats');
   assert.equal(seatUnavailable({ onUnavailable: 'wait', waitDeadlineMs: 100 }, 1, 101), 'escalate');
+  assert.equal(seatUnavailable({ onUnavailable: 'wait', waitDeadlineMs: 100 }, 1, 150, 50), 'waiting_seats');
+  assert.equal(seatUnavailable({ onUnavailable: 'wait', waitDeadlineMs: 100 }, 1, 151, 50), 'escalate');
   assert.equal(seatUnavailable({ onUnavailable: 'block' }, 1, 101), 'blocked');
 });
 

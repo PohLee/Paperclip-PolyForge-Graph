@@ -12,6 +12,8 @@ The adjacent PolyForge-Stacks repository owns the [release contract](../../PolyF
 
 ## Phase 01
 
+The [Phase 01 design](../../PolyForge-Stacks/docs/delivery-optimization/design/01-flow-design.md) defines the paired release and baseline gate. Project activation remains disabled until a trusted project-scoped baseline report can be verified; the paired-release record below remains unverified.
+
 - Consume versioned Pack policy. Preserve [Core dependency validation](../src/core/evidence-contracts.mjs) for each blocker format. Missing legacy fields never release edges. Require F27 baseline comparison before rollout. Keep mandatory per-ticket reviews, human gates, exact evidence and existing stops.
 - Show company, project, Wave and pool limits, reviewer capacity, rate and effective source. Preview effects on active and queued work and next dispatch. Enforce authority.
 - Apply [admission](../src/plugin/dispatch-admission.mjs) and [dispatch lifecycle](../src/plugin/dispatch-lifecycle.mjs) at all entry points. Reserve company, project, resource, Wave and role capacity together. Include retries, batches, child issues and recovery. Let existing work drain after reductions.
@@ -23,6 +25,8 @@ The adjacent PolyForge-Stacks repository owns the [release contract](../../PolyF
 
 ## Phase 02
 
+See the [Phase 02 continuity design](../../PolyForge-Stacks/docs/delivery-optimization/design/02-continuity-design.md).
+
 - Extend [review views](../src/plugin/review-context.mjs), [dispatch state](../src/plugin/dispatch-state.mjs) and [recovery store](../src/plugin/pack-runtime-recovery-store.mjs). Connect issues, heartbeat, attempts, resources, proof and decisions. Preview reconciliation. Preserve historical costs without overwriting current state.
 - Verify incoming project, contracts, digests, freeze and remaining budgets. Transfers convey no credentials. Freeze outbound dispatch and retain source history. Bind each freeze to one handoff ID and receiving instance. Require refusal proof from that ledger to thaw. Acceptance and refusal are exclusive. Support reverse transfer and R16 negative controls.
 - Keep exact-version gates and separate blind, differential and replacement reviews. Store decision events by delivery. Export scoped, rebuildable decisions.tsv with approval, execution and replacement links. Verify transferred sequence and digest.
@@ -31,6 +35,8 @@ The adjacent PolyForge-Stacks repository owns the [release contract](../../PolyF
 - Use one snapshot and askId set for progress, the [four-part final message](../../PolyForge-Stacks/docs/delivery-optimization/voice.md) and scoped evidence. Refresh on reopening or invalidation.
 
 ## Phase 03
+
+See the [Phase 03 efficiency design](../../PolyForge-Stacks/docs/delivery-optimization/design/03-efficiency-design.md).
 
 - Explain eligibility and fallback in [seat dispatch](../src/plugin/seat-dispatch.mjs). Compare requested models and heartbeat identities. Separate unknown identity, quota and price. Cooldown delays startup without changing diversity eligibility.
 - Keep queues, handoffs, costs and quality scoped to the project. Protect restricted material in reports, issues, logs and exports. Do not expose other tenants' activity.
