@@ -270,6 +270,7 @@ test('native overlap exception rejects malformed boundary evidence', {skip:proce
  for (const [label,boundaries,combinedCheck,admitted] of [
   ['missing',undefined,'joint',false], ['object',{length:1},'joint',false],
   ['string','approved','joint',false], ['bad-ref',[null],'joint',false],
+  ['sparse',new Array(1),'joint',false], ['partly sparse',[, 'approved'],'joint',false],
   ['bad-check',['approved'],true,false], ['valid',['approved'],'joint',true],
  ]) await t.test(label,async t=>{
   const {db,companyId}=await createPostgresShadowDatabase(t,{full:true});
@@ -279,6 +280,7 @@ test('native overlap exception rejects malformed boundary evidence', {skip:proce
   });
   const result=await service.admit({requestId:'a'});
   assert.equal(result.admitted,admitted,JSON.stringify(result));
+  if (!admitted && label !== 'missing') assert.equal(result.refusal?.code,'dependency_facts_missing');
  });
 });
 

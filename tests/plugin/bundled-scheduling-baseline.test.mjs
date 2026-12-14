@@ -24,5 +24,6 @@ test('the integrity-checked worker ships private decision export factories witho
 
 test('the shipped scheduling adapter enforces typed write-boundary evidence', () => {
   assert.equal(schedulingKernel.validWriteBoundaryEvidence({boundaries:{length:1},combinedCheck:'joint'}),false);
+  assert.equal(schedulingKernel.validWriteBoundaryEvidence({boundaries:new Array(1),combinedCheck:'joint'}),false);
   assert.equal(schedulingKernel.validWriteBoundaryEvidence({boundaries:['approved-ref'],combinedCheck:'joint'}),true);
 });
