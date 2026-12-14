@@ -266,6 +266,22 @@ test('retry binds original group claims and complete membership', {skip:process.
  }
 });
 
+test('native overlap exception rejects malformed boundary evidence', {skip:process.env.POLYFORGE_RUN_POSTGRES_TESTS !== '1'}, async t=>{
+ for (const [label,boundaries,combinedCheck,admitted] of [
+  ['missing',undefined,'joint',false], ['object',{length:1},'joint',false],
+  ['string','approved','joint',false], ['bad-ref',[null],'joint',false],
+  ['bad-check',['approved'],true,false], ['valid',['approved'],'joint',true],
+ ]) await t.test(label,async t=>{
+  const {db,companyId}=await createPostgresShadowDatabase(t,{full:true});
+  const ticket={id:'T1',deliverable:'feature',owner:'dev',risk:'low',verification:'test',blockers:[],writes:['src/shared'],boundaries:['approved'],combinedCheck:'joint',review:{scope:'ticket',seats:3}};
+  const service=await setupAdmission(db,companyId,[request('a')],1,undefined,{tickets:[ticket]}, {
+   nativeFacts:()=>({activeTickets:[{id:'other',writes:['src/shared'],boundaries,combinedCheck}]}),
+  });
+  const result=await service.admit({requestId:'a'});
+  assert.equal(result.admitted,admitted,JSON.stringify(result));
+ });
+});
+
 test('verified never-started state frees start rate but retains occupancy and commitment until release', {skip:process.env.POLYFORGE_RUN_POSTGRES_TESTS !== '1'}, async t=>{
  for (const cap of [1,2]) await t.test(`pool capacity ${cap}`,async t=>{
   const {db,companyId,sql,namespace}=await createPostgresShadowDatabase(t,{full:true});

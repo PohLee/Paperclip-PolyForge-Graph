@@ -150,3 +150,19 @@ test('worker retries transient observation writes before giving up without inven
  assert.equal(warnings.length,0);
  assert.equal((await f.verify(f.request)).startVerified,true);
 });
+
+test('checkout observation API transaction errors reach the bounded worker retry',async t=>{
+ const {default:plugin}=await import('../../src/plugin/worker.mjs');
+ const {default:manifest}=await import('../../src/plugin/manifest.mjs');
+ for (const [method,code] of [['get','40001'],['assertCheckoutOwner','40P01']]) for (const exhaust of [false,true]) await t.test(`${method}, exhausted=${exhaust}`,async()=>{
+  const f=fixture(),handlers={},warnings=[];
+  const original=f.ctx.issues[method];let calls=0;
+  f.ctx.issues[method]=async(...args)=>{calls++;if(exhaust || calls<3){const error=new Error('transaction conflict');error.code=code;throw error;}return original(...args);};
+  await plugin.definition.setup({...f.ctx,manifest,logger:{warn:(...args)=>warnings.push(args)},events:{on:(name,fn)=>{handlers[name]=fn;}},jobs:{register(){}},actions:{register(){}},tools:{register(){}}});
+  await handlers['agent.run.started']({companyId:'company',eventType:'agent.run.started',payload:{runId:'exec'}});
+  assert.equal(calls,3);
+  assert.equal(f.observations.length,exhaust?0:1);
+  assert.equal(warnings.length,exhaust?1:0);
+  if(exhaust) assert.equal(warnings[0][1].attempts,3);
+ });
+});

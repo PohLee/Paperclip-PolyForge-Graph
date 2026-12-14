@@ -70,6 +70,7 @@ export function createCapacityFacts({ ctx, nativeReader, companyId, projectId, d
         const native = facts[request.requestId];
         if (!native) return { error:'native_facts_missing' };
         if (!Array.isArray(native.activeTickets) || native.activeTickets.some(ticket => !ticket || typeof ticket !== 'object' || Array.isArray(ticket) || typeof ticket.id !== 'string' || !ticket.id || !Array.isArray(ticket.writes) || ticket.writes.some(path => typeof path !== 'string' || !path))) return { error:'dependency_facts_missing' };
+        if (native.activeTickets.some(ticket => !schedulingKernel.validWriteBoundaryEvidence(ticket))) return { error:'dependency_facts_missing' };
         const digest = schedulingKernel.sha256(doc.plan);
         const binding = { requestId:request.requestId, ticketId:request.ticketId, projectId, planDigest:digest, planRevision:doc.approvedPlan.revision, graphDigest:doc.pin.graphDigest };
         if (native.binding != null && (typeof native.binding !== 'object' || Array.isArray(native.binding) || Object.entries(native.binding).some(([key, value]) => Object.hasOwn(binding, key) && value !== binding[key]))) return { error:'native_binding_mismatch' };

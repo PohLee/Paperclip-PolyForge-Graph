@@ -98,3 +98,9 @@ at most three times. A final failure is logged as not recorded, not deferred;
 legacy recovery still proceeds and missing execution evidence still blocks
 verification. Durable retry/backfill is not implemented, and later heartbeat
 snapshots cannot manufacture historical checkout proof.
+
+The issue lookup and checkout-owner APIs propagate transaction deadlocks and
+serialization errors to that same bounded retry. Other checkout failures remain
+unproved and receive a scoped warning. Native overlap exceptions require typed
+boundary reference arrays and a nonempty named combined check; the shared
+kernel applies this shape requirement to both the planned and active tickets.

@@ -50,7 +50,13 @@ export async function recordExecutionEvent(ctx, event) {
         const checkout = await ctx.issues.assertCheckoutOwner({issueId:binding.issue_id,companyId:key.companyId,actorAgentId:binding.agent_id,actorRunId:executionId});
         if ((checkout?.assigneeAgentId != null && checkout.assigneeAgentId !== binding.agent_id) ||
             (checkout?.checkoutRunId != null && checkout.checkoutRunId !== executionId)) continue;
-      } catch { continue; }
+      } catch (error) {
+        if (['40001', '40P01'].includes(error?.code)) throw error;
+        ctx.logger?.warn?.('Execution checkout observation not recorded', {
+          companyId:key.companyId, entryId:key.entryId, reason:'checkout_unverified',
+        });
+        continue;
+      }
     }
     const actual = { harness: typeof event.payload?.adapterType === 'string' ? event.payload.adapterType : 'unverified',
       model: typeof event.payload?.model === 'string' ? event.payload.model : 'unverified' };
