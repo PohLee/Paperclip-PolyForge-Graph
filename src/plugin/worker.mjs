@@ -891,12 +891,16 @@ const plugin = definePlugin({
     ctx.events.on('issue.comment.created', async (event) => {
       await channelBridge.handleEvent(event);
     });
-    ctx.events.on('agent.run.started', event => recordExecutionEvent(ctx, event));
+    const recordExecutionEventSafely = async event => {
+      try { await recordExecutionEvent(ctx, event); }
+      catch (error) { ctx.logger.warn('Execution observation deferred', { companyId:event.companyId, error:errorMessage(error) }); }
+    };
+    ctx.events.on('agent.run.started', recordExecutionEventSafely);
     for (const type of ['agent.run.finished', 'agent.run.failed', 'agent.run.cancelled']) {
       ctx.events.on(type, async event => {
         if (!event.companyId) return;
         const companyId = event.companyId;
-        await recordExecutionEvent(ctx, event);
+        await recordExecutionEventSafely(event);
         if (await isRecoveryHeartbeat(host, event)) {
           const { engine, control } = await engineFor(companyId);
           const config = await getGraphConfig(host.db, companyId);

@@ -12,9 +12,9 @@ function fixture() {
   if(q.includes('FROM public.heartbeat_runs')) return native && args[0]==='company' && args[1]==='worker' && args[2]==='exec' && args[3]==='issue' ? [native] : [];
   if(q.includes('SELECT e.entry_id,e.state')) return binding.entry_id===args[5] ? [binding] : [];
   if(q.includes('SELECT e.entry_id,d.graph_run_id')) return [{entry_id:'entry',graph_run_id:'run',node_id:'node',attempt:1,unit_id:'unit'}];
-  if(q.includes('SELECT kind FROM')) return observations;
+  if(q.includes('SELECT kind,fence FROM')) return observations;
   throw new Error(q);
- }, async execute(q,args) { if(q.includes('graph_sched_quarantine')) quarantine.push(args); else if(q.includes('graph_execution_observation') && !observations.some(x=>x.kind===args[10])) observations.push({kind:args[10]}); else if(!q.includes('graph_execution_observation')) throw new Error(q); return {rowCount:1}; }};
+ }, async execute(q,args) { if(q.includes('graph_sched_quarantine')) quarantine.push(args); else if(q.includes('graph_execution_observation') && !observations.some(x=>x.kind===args[10])) observations.push({kind:args[10],fence:args[9]}); else if(!q.includes('graph_execution_observation')) throw new Error(q); return {rowCount:1}; }};
  const ctx={db,issues:{get:async()=>({assigneeAgentId:assignment}),assertCheckoutOwner:async()=>{}}};
  const scope={companyId:'company',run:{id:'run'},actor:{kind:'agent',id:'lead',executionId:'lead-run'}};
  const service=createUnitExecutionVerifier({ctx,engineFor:async()=>({})});
@@ -23,26 +23,31 @@ function fixture() {
 }
 test('host service uses scoped caller and reservation, not caller fence or lead claims',async()=>{
  const f=fixture();
- assert.equal((await f.verify({...f.request,fence:999,leadAgentId:'worker'})).verified,true);
+ assert.equal((await f.verify(f.request)).reason,'durable_start_missing');
+ await recordExecutionEvent(f.ctx,{companyId:'company',eventType:'agent.run.started',payload:{runId:'exec'}});
+ assert.deepEqual(await f.verify({...f.request,fence:999,leadAgentId:'worker'}),{verified:false,phase:'in_flight',startVerified:true,entryId:'entry',executionId:'exec'});
  assert.equal((await f.verify({...f.request,executionId:'foreign'})).reason,'identity_mismatch');
  assert.equal((await f.service.forRun({...f.scope,actor:{kind:'agent',id:'other',executionId:'lead-run'}})(f.request)).reason,'caller_mismatch');
  assert.equal((await f.service.forRun({...f.scope,companyId:'foreign'})(f.request)).reason,'native_run_missing_or_invalid');
  assert.equal((await f.verify({...f.request,entryId:'absent'})).reason,'reservation_missing');
- assert.equal(f.quarantine.length,4);
+ assert.equal(f.quarantine.length,5);
 });
 test('finished execution needs idempotent native start and finish plus checkout proof',async()=>{
  const f=fixture(), event={companyId:'company',eventType:'agent.run.started',payload:{runId:'exec'}};
  await recordExecutionEvent(f.ctx,event); await recordExecutionEvent(f.ctx,event);
  f.setNative({id:'exec',status:'succeeded'});
- assert.equal((await f.verify(f.request)).reason,'durable_start_or_finish_missing');
+ assert.equal((await f.verify(f.request)).reason,'terminal_transition_proof_missing');
  await recordExecutionEvent(f.ctx,{...event,eventType:'agent.run.finished'});
+ f.binding.state='exit_confirmed'; f.binding.fence=5; f.binding.transition_proof={proof:{exit:true},context:{companyId:'company',entryId:'entry',fromState:'started',toState:'exit_confirmed',fence:4}};
  assert.equal((await f.verify(f.request)).verified,true);
+ f.setNative({id:'exec',status:'running'});
+ assert.equal((await f.verify(f.request)).reason,'terminal_native_run_required');
  assert.deepEqual(f.observations.map(x=>x.kind),['start','finish']);
 });
 test('checkout and review session isolation fail closed',async()=>{
  const f=fixture(); f.setAssignment('someone');
  assert.equal((await f.verify(f.request)).reason,'checkout_mismatch');
- f.setAssignment('worker'); f.binding.role_class='review';
+ f.setAssignment('worker'); await recordExecutionEvent(f.ctx,{companyId:'company',eventType:'agent.run.started',payload:{runId:'exec'}}); f.binding.role_class='review';
  assert.equal((await f.verify(f.request)).reason,'review_session_isolation_unproven');
 });
 
@@ -64,11 +69,11 @@ test('isolated PostgreSQL checks reservation and persists native observations', 
  const ctx={db,issues:{get:async()=>({assigneeAgentId:worker}),assertCheckoutOwner:async()=>{}}};
  const verify=createUnitExecutionVerifier({ctx,engineFor:async()=>({})}).forRun({companyId,run:{id:'run'},actor:{kind:'agent',id:lead,executionId:leadRun}});
  const req={nodeId:'node',attempt:1,unitId:'unit',entryId:'entry'};
- assert.equal((await verify(req)).verified,true);
+ assert.equal((await verify(req)).reason,'durable_start_missing');
  await recordExecutionEvent(ctx,{companyId,eventType:'agent.run.started',payload:{runId:execution}});
  await sql.unsafe(`UPDATE ${namespace}.heartbeat_runs SET status='succeeded',finished_at=now() WHERE id=$1`,[execution]);
  await recordExecutionEvent(ctx,{companyId,eventType:'agent.run.finished',payload:{runId:execution}});
- assert.equal((await verify(req)).verified,true);
+ assert.equal((await verify(req)).reason,'terminal_transition_proof_missing');
  const capacity = createCapacityService({ db, verifyExecutionProof: async () => true });
  assert.equal(await capacity.transitionEntry({ companyId, entryId:'entry', fromState:'started', toState:'exit_confirmed', fence:4,
    at:'2026-12-14T00:00:00.000Z', proof:{ fixture:'independently-verified-terminal' } }), true);
@@ -78,7 +83,7 @@ test('isolated PostgreSQL checks reservation and persists native observations', 
  assert.equal((await verify(req)).reason,'terminal_transition_proof_missing');
  await sql.unsafe(`UPDATE ${namespace}.graph_capacity_entry SET transition_proof=$2::jsonb WHERE company_id=$1`,[companyId,JSON.stringify(original)]);
  assert.equal((await verify({...req,entryId:'missing'})).reason,'reservation_missing');
- assert.equal(Number((await sql.unsafe(`SELECT count(*) AS n FROM ${namespace}.graph_sched_quarantine`))[0].n),2);
+ assert.equal(Number((await sql.unsafe(`SELECT count(*) AS n FROM ${namespace}.graph_sched_quarantine`))[0].n),4);
 });
 
 test('worker registers native start handler backed by execution observations',async()=>{
@@ -88,4 +93,41 @@ test('worker registers native start handler backed by execution observations',as
  await plugin.definition.setup({...f.ctx,manifest,logger:{warn(){}},events:{on:(name,fn)=>{handlers[name]=fn;}},jobs:{register(){}},actions:{register(){}},tools:{register(){}}});
  await handlers['agent.run.started']({companyId:'company',eventType:'agent.run.started',payload:{runId:'exec'}});
  assert.deepEqual(f.observations.map(x=>x.kind),['start']);
+});
+
+test('start at sent fence and finish at later legal fence remain valid',async()=>{
+ const f=fixture(), event={companyId:'company',eventType:'agent.run.started',payload:{runId:'exec'}};
+ f.binding.fence=1; await recordExecutionEvent(f.ctx,event);
+ f.binding.fence=3; f.setNative({id:'exec',status:'succeeded'});
+ await recordExecutionEvent(f.ctx,{...event,eventType:'agent.run.finished'});
+ f.binding.state='exit_confirmed'; f.binding.fence=4; f.binding.transition_proof={proof:{exit:true},context:{companyId:'company',entryId:'entry',fromState:'unknown',toState:'exit_confirmed',fence:3}};
+ assert.equal((await f.verify(f.request)).verified,true);
+ f.observations[0].fence=4; assert.equal((await f.verify(f.request)).reason,'durable_start_missing');
+});
+
+test('a delayed native finish observation may arrive after the verified terminal transition',async()=>{
+ const f=fixture(), event={companyId:'company',eventType:'agent.run.started',payload:{runId:'exec'}};
+ await recordExecutionEvent(f.ctx,event);
+ f.setNative({id:'exec',status:'succeeded'});
+ f.binding.state='exit_confirmed'; f.binding.fence=5;
+ f.binding.transition_proof={proof:{exit:true},context:{companyId:'company',entryId:'entry',fromState:'started',toState:'exit_confirmed',fence:4}};
+ await recordExecutionEvent(f.ctx,{...event,eventType:'agent.run.finished'});
+ assert.equal((await f.verify(f.request)).verified,true);
+ f.observations.find(item=>item.kind==='finish').fence=6;
+ assert.equal((await f.verify(f.request)).reason,'durable_start_or_finish_missing');
+});
+
+test('observation failures warn without rejecting start or blocking heartbeat recovery',async()=>{
+ const {default:plugin}=await import('../../src/plugin/worker.mjs');
+ const {default:manifest}=await import('../../src/plugin/manifest.mjs');
+ const f=fixture(), handlers={}, warnings=[];
+ let recovered=false;
+ f.ctx.db.query=async sql=>{if(sql.includes('SELECT e.entry_id,d.graph_run_id')) {const error=new Error('deadlock'); error.code='40P01'; throw error;} return [];};
+ f.ctx.db.execute=async sql=>{if(sql.includes('last_recovery_check=now()')) recovered=true; return {rowCount:1};};
+ await plugin.definition.setup({...f.ctx,manifest,agents:{managed:{get:async()=>({agentId:'recovery'})}},logger:{warn:(...args)=>warnings.push(args)},events:{on:(name,fn)=>{handlers[name]=fn;}},jobs:{register(){}},actions:{register(){}},tools:{register(){}}});
+ await handlers['agent.run.started']({companyId:'company',eventType:'agent.run.started',payload:{runId:'exec'}});
+ assert.equal(warnings.length,1);
+ await handlers['agent.run.finished']({companyId:'company',eventType:'agent.run.finished',entityType:'heartbeat_run',actorId:'recovery',payload:{runId:'exec',agentId:'recovery',invocationSource:'timer'}});
+ assert.equal(warnings.filter(args=>args[0]==='Execution observation deferred').length,2);
+ assert.equal(recovered,true);
 });

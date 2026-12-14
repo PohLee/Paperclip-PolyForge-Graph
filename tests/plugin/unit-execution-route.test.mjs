@@ -11,6 +11,7 @@ import { createPackHostAdapterRegistry } from '../../src/plugin/pack-host-suppor
 import { trustedPackAdapters, adapterBundleDigest } from '../../src/plugin/trusted-pack-adapters.mjs';
 import { runValidationDigest } from '../../src/core/index.mjs';
 import { recordPackRuntime } from '../../src/plugin/store.mjs';
+import { createCapacityService } from '../../src/plugin/capacity-service.mjs';
 import { pack } from '../../../PolyForge-Stacks/shared/adlc/index.mjs';
 
 test('authenticated worker command verifies only the bound Lead build and native unit', {skip:process.env.POLYFORGE_RUN_POSTGRES_TESTS!=='1'}, async t=>{
@@ -45,9 +46,19 @@ test('authenticated worker command verifies only the bound Lead build and native
  await recordPackRuntime(db,companyId,runId,adapters.resolve(pack).identity);
  const issues={get:async(id,co)=>co===companyId && [issue,rootIssue,unitIssue].includes(id) ? {id,assigneeAgentId:id===unitIssue?worker:lead}:null,
   assertCheckoutOwner:async({issueId,actorAgentId,actorRunId})=>{if(issueId===issue && actorAgentId===lead && actorRunId===leadRun) return {assigneeAgentId:lead,checkoutRunId:leadRun}; if(issueId===unitIssue && actorAgentId===worker && actorRunId===execution) return; throw new Error('checkout mismatch');}};
- await plugin.definition.setup({manifest,db,issues,logger:{warn(){}},config:{get:async()=>({})},events:{on(){}},jobs:{register(){}},actions:{register(){}},tools:{register(){}}});
+ const handlers={};
+ await plugin.definition.setup({manifest,db,issues,logger:{warn(){}},config:{get:async()=>({})},events:{on:(name,fn)=>{handlers[name]=fn;}},jobs:{register(){}},actions:{register(){}},tools:{register(){}}});
  const body={operation:'verify-unit-execution',runId,nodeId:'build-tickets',attempt:1,unitId:'unit',entryId:'entry'};
  const invoke=(changes={})=>plugin.definition.onApiRequest({routeKey:'graph-command',companyId:changes.companyId??companyId,params:{issueId:changes.issueId??issue},actor:changes.actor??{actorType:'agent',agentId:lead,runId:leadRun},body:{...body,...changes.body}});
+ assert.equal((await invoke()).body.result?.reason,'durable_start_missing');
+ await handlers['agent.run.started']({companyId,eventType:'agent.run.started',payload:{runId:execution}});
+ const inFlight=await invoke();
+ assert.deepEqual(inFlight.body.result,{verified:false,phase:'in_flight',startVerified:true,entryId:'entry',executionId:execution});
+ await sql.unsafe(`UPDATE ${namespace}.heartbeat_runs SET status='succeeded',finished_at=now() WHERE id=$1`,[execution]);
+ await handlers['agent.run.finished']({companyId,eventType:'agent.run.finished',payload:{runId:execution}});
+ assert.equal((await invoke()).body.result?.reason,'terminal_transition_proof_missing');
+ const capacity=createCapacityService({db,verifyExecutionProof:async()=>true});
+ assert.equal(await capacity.transitionEntry({companyId,entryId:'entry',fromState:'started',toState:'exit_confirmed',fence:4,at:new Date().toISOString(),proof:{fixture:'trusted-terminal-observer'}}),true);
  const scheduling=await invoke({body:{operation:'schedule-status'}});
  assert.equal(scheduling.body.result?.authorized,true,JSON.stringify(scheduling));
  assert.equal(scheduling.body.result?.projectId,'project');
@@ -61,7 +72,7 @@ test('authenticated worker command verifies only the bound Lead build and native
  const wrong=await invoke({actor:{actorType:'agent',agentId:other,runId:leadRun},body:{operation:'schedule-status'}});
  assert.ok(wrong.body.error);
  const success=await invoke({body:{leadAgentId:worker,fence:900,actor:{id:worker},companyId:otherCompanyId}});
- assert.deepEqual(success.body.result,{verified:true,entryId:'entry',executionId:execution},JSON.stringify(success));
+ assert.deepEqual(success.body.result,{verified:true,phase:'completed',entryId:'entry',executionId:execution},JSON.stringify(success));
  for(const changes of [{companyId:otherCompanyId},{issueId:rootIssue},{actor:{actorType:'agent',agentId:other,runId:leadRun}},{body:{attempt:2}}]) {
    const result=await invoke(changes); assert.ok(result.body.error,JSON.stringify(result));
  }

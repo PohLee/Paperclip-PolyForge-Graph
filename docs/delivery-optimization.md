@@ -67,3 +67,22 @@ The paired Stacks implementation records the remaining interfaces in
 [Host capability gaps](../../PolyForge-Stacks/docs/delivery-optimization/design/host-capability-gaps.md).
 Paperclip live testing is paused. Disposable PostgreSQL and fake-SDK results do
 not replace the 130 required live-host records or a new independent Council verdict.
+
+Council R4 follow-up binds admission identity to the retained approved plan,
+graph pin and complete group. Native fact contradictions are rejected. Pending
+starts are counted once by the shared kernel; durable actual starts remain in
+the rolling history. Candidate completion requires terminal native state,
+proof-backed transition and bound start/finish observations. An active execution
+can only return an in-flight result. Observation-recording errors are warned
+without interrupting the pre-existing recovery handler.
+
+The requested main baseline has no `implementation-continue` workflow: its
+0.1.0 version is a new scheduled continuation, so its activation gate remains.
+Existing `implementation@0.1.14` keeps its legacy admission path. Host-persisted
+capacity, unit dispatch and ancestor bindings also fence scheduled work even if
+its optional scheduling marker is absent.
+
+Post-thaw capacity remains blocked until an epoch-aware bridge is integrated.
+Takeover after a persisted freeze/thaw also remains unavailable until acquisition
+is represented by an authorized replayable event. These are explicit recovery
+capability gaps; this repair does not claim to have implemented either path.

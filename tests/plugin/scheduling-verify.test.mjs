@@ -7,10 +7,10 @@ function setup(rows = [row]) {
   const rejected = [];
   return { rejected, args: { db: { namespace: 'plugin_test', query: async () => rows }, companyId: 'company', runId: 'run', nodeId: 'node', attempt: 1, unitId: 'unit', entryId: 'entry', executionId: 'execution', agentId: 'worker', leadAgentId: 'lead', fence: 4, role: 'development', result: { value: 1 }, quarantine: async event => rejected.push(event) } };
 }
-test('accepts a started reservation bound to the observed unit execution', async () => {
+test('reservation identity alone does not verify execution completion', async () => {
   const { args, rejected } = setup();
-  assert.deepEqual(await verifyUnitExecution(args), { verified: true, entryId: 'entry', executionId: 'execution' });
-  assert.equal(rejected.length, 0);
+  assert.equal((await verifyUnitExecution(args)).reason, 'durable_execution_proof_unavailable');
+  assert.equal(rejected.length, 1);
 });
 test('quarantines missing, mismatched, lead, and fenced executions', async () => {
   for (const [rows, overrides, reason] of [[[], {}, 'reservation_missing'], [[{ ...row, agent_run_id: 'other' }], {}, 'identity_mismatch'], [[row], { agentId: 'lead' }, 'lead_execution'], [[{ ...row, fence: 5 }], {}, 'fenced'], [[{ ...row, state: 'reserved' }], {}, 'reservation_not_started']]) {
@@ -25,7 +25,7 @@ test('quarantines missing, mismatched, lead, and fenced executions', async () =>
 test('review requires a trusted independence check and quarantine must succeed', async () => {
   const { args } = setup([{ ...row, role_class: 'review' }]);
   assert.equal((await verifyUnitExecution({ ...args, role: 'development' })).reason, 'review_not_independent');
-  assert.equal((await verifyUnitExecution({ ...args, checkReviewIndependence: async () => true })).verified, true);
+  assert.equal((await verifyUnitExecution({ ...args, checkReviewIndependence: async () => true })).reason, 'durable_execution_proof_unavailable');
   await assert.rejects(verifyUnitExecution({ ...args, agentId: 'lead', quarantine: async () => { throw new Error('unavailable'); } }), /unavailable/);
 });
 
@@ -38,7 +38,7 @@ test('host API uses injected trusted execution service and fails closed without 
   const checkReviewIndependence = createReviewIndependenceCheck({loadTeam});
   const hostOptions = { engine: {}, runValidationDigest: () => 'digest' };
   const api = createAdlcHostApi({...hostOptions,services:{verifyUnitExecution: request => verifyUnitExecution({...args,...request,checkReviewIndependence})}});
-  assert.equal((await api.verifyUnitExecution({})).verified,true);
+  assert.equal((await api.verifyUnitExecution({})).reason,'durable_execution_proof_unavailable');
   const noSource = createAdlcHostApi({...hostOptions,services:{verifyUnitExecution: request => verifyUnitExecution({...args,...request})}});
   assert.equal((await noSource.verifyUnitExecution({})).reason,'review_not_independent');
   await assert.rejects(createAdlcHostApi(hostOptions).verifyUnitExecution({}), /Trusted verifyUnitExecution service is required/);

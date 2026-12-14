@@ -58,6 +58,7 @@ export function occupancyForKernel(row, companyId) {
   if (sameCompany) for (const resource of resources) scopes.push(`resource:${resource.kind}`);
   return { ticketId: request.ticketId, attempt: request.attempt, companyId: row.company_id, entryId: row.entry_id, state, projectId: row.project_id,
     deliveryKey: row.delivery_key, role: row.role_class, pool,
+    everStarted: row.started_at != null, startedAt: row.started_at ?? null,
     resources: sameCompany ? resources : [], scopes, holds: scopes, fence: Number(row.fence),
     commitment: parse(row.commitment), costSettlement: parse(row.cost_settlement), costReconciled: row.cost_reconciled === true };
 }

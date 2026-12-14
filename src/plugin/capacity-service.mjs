@@ -23,6 +23,7 @@ export function createCapacityService({ db, kernel = schedulingKernel, verifyExe
             role_class:r.role, pool_id:r.pool, resources:r.resources, execution_id:r.executionId ?? null,
             reserved_at:new Date().toISOString(), request:r, scopes:[] });
           const proposed = initial.requests.map(makeEntry);
+          const fingerprint = schedulingKernel.sha256({ companyId:initial.companyId, projectId:initial.projectId, deliveryKey:initial.deliveryKey, approvedPlan:initial.approvedPlan, planDigest:initial.planDigest, pin:initial.pin, requests:[...initial.requests].sort((a,b) => a.requestId.localeCompare(b.requestId)) });
           const guards = await readCapacityGuards(db, capacityGuardsForEntries(proposed));
           const current = await facts.load(requestId);
           if (current.error) return refuse(current.error);
@@ -31,12 +32,12 @@ export function createCapacityService({ db, kernel = schedulingKernel, verifyExe
           const existing = proposed.map(e => entries.find(row => row.company_id === e.company_id && row.entry_id === e.entry_id));
           if (existing.some(Boolean)) {
             const same = existing.every((row,i) => row && row.state === 'reserved' && row.request &&
-              parse(row.request).admissionFingerprint === schedulingKernel.sha256(initial.requests[i]) &&
+              parse(row.request).admissionFingerprint === fingerprint &&
               row.project_id === initial.projectId && row.delivery_key === initial.deliveryKey && row.pool_id === proposed[i].pool_id &&
               row.role_class === proposed[i].role_class && row.wave_id === proposed[i].wave_id && row.execution_id === proposed[i].execution_id &&
               schedulingKernel.canonical(parse(row.resources)) === schedulingKernel.canonical(proposed[i].resources) && !!row.commitment);
             if (!same) return refuse('admission_conflict');
-            const claims = proposed.map((e,i) => ({company_id:e.company_id,entry_id:e.entry_id,fingerprint:schedulingKernel.sha256(initial.requests[i])}));
+            const claims = proposed.map((e,i) => ({company_id:e.company_id,entry_id:e.entry_id,fingerprint:fingerprint}));
             if (await confirmCapacityGroup(db, claims, guards)) return { admitted:true, entries:existing.map(row => row.entry_id), idempotent:true };
             continue;
           }
@@ -49,7 +50,9 @@ export function createCapacityService({ db, kernel = schedulingKernel, verifyExe
           const now = new Date().toISOString();
           const pools = current.pools.map(pool => {
             const history = entries.filter(row => row.pool_id === pool.poolId && !(row.state === 'released' && row.release_cause === 'never_started_proved'));
-            const entryStarts = history.map(row => ['reserved','sent','unknown','cancel_requested'].includes(row.state) && !row.started_at ? now : row.started_at ?? row.sent_at ?? row.released_at ?? row.reserved_at);
+            // Pending starts are reserved by the shared kernel from occupancy.
+            // Only completed start observations belong in the historical log.
+            const entryStarts = history.filter(row => row.started_at || row.state === 'released').map(row => row.started_at ?? row.released_at ?? row.reserved_at);
             const legacyStarts = starts.filter(row => row.pool_id === pool.poolId).map(row => row.started_at);
             return { ...pool, startLog:[...(pool.startLog ?? []), ...entryStarts, ...legacyStarts] };
           });
@@ -61,7 +64,7 @@ export function createCapacityService({ db, kernel = schedulingKernel, verifyExe
             const reservation = reservations.get(entry.entry_id);
             if (!reservation || reservation.pool !== entry.pool_id || !reservation.commitment) throw new Error('Incomplete capacity reservation');
             return { ...entry, reserved_at:now, scopes:reservation.scopes,
-              commitment:reservation.commitment, request:{ ...initial.requests[i], admissionFingerprint:schedulingKernel.sha256(initial.requests[i]) } };
+              commitment:reservation.commitment, request:{ ...initial.requests[i], admissionFingerprint:fingerprint } };
           });
           if (await insertCapacityGroup(db, group, guards)) return { admitted:true, entries:group.map(e => e.entry_id) };
         } catch (error) {

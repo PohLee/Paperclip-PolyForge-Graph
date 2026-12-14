@@ -23,9 +23,26 @@ export function createCapacityFacts({ ctx, nativeReader, companyId, projectId, d
       const matches = doc.requests.filter(r => r.requestId === requestId);
       if (matches.length !== 1) return { error:'request_unverified' };
       const requested = matches[0];
-      const requests = requested.groupId ? doc.requests.filter(r => r.groupId === requested.groupId) : [requested];
+      if (doc.plan.inseparableGroups !== undefined && !Array.isArray(doc.plan.inseparableGroups)) return { error:'coupled_incomplete' };
+      const groups = (doc.plan.inseparableGroups ?? []).map(group => group?.members ?? group?.tickets);
+      if (groups.some(members => !Array.isArray(members) || !members.length || new Set(members).size !== members.length || members.some(id => !doc.plan.tickets?.some(t => t.id === id)))) return { error:'coupled_incomplete' };
+      const selected = new Set([requested.requestId]);
+      let expanded;
+      do {
+        expanded = false;
+        for (const item of doc.requests.filter(r => selected.has(r.requestId))) {
+          const coupled = groups.filter(members => members.includes(item.ticketId)).flat();
+          if (coupled.some(id => !doc.requests.some(r => r.ticketId === id))) return { error:'coupled_incomplete' };
+          for (const other of doc.requests) if (item.groupId && item.groupId === other.groupId || coupled.includes(other.ticketId)) {
+            if (!selected.has(other.requestId)) { selected.add(other.requestId); expanded = true; }
+          }
+        }
+      } while (expanded);
+      const storedRequests = doc.requests.filter(r => selected.has(r.requestId));
+      const requests = storedRequests.map(r => storedRequests.length > 1 ? { ...r, groupId:`approved:${schedulingKernel.sha256([...selected].sort())}`, groupSize:storedRequests.length } : r);
       if (requests.some(r => !r.requestId || !r.ticketId || r.projectId !== projectId || r.deliveryKey !== deliveryKey || !r.role || !r.pool || !Array.isArray(r.resources) ||
           (r.groupId ? (!Number.isSafeInteger(r.groupSize) || r.groupSize < 1 || r.groupSize !== requests.length) : (r.groupSize != null && r.groupSize !== 1))) ||
+          storedRequests.some(r => r.groupId ? !Number.isSafeInteger(r.groupSize) || r.groupSize !== doc.requests.filter(other => other.groupId === r.groupId).length : r.groupSize != null && r.groupSize !== 1) ||
           new Set(requests.map(r => r.requestId)).size !== requests.length) return { error:'coupled_incomplete' };
       const owner = await readOwner(db, companyId, deliveryKey), active = owner?.state?.activeOwner;
       if (!owner || owner.writerInstanceId !== instanceId || owner.freeze != null || active?.instanceId !== instanceId || active?.epoch !== owner.epoch || active?.state !== 'active' || active?.freeze != null) return { error:'writer_lease_unverified' };
@@ -53,12 +70,15 @@ export function createCapacityFacts({ ctx, nativeReader, companyId, projectId, d
         const native = facts[request.requestId];
         if (!native) return { error:'native_facts_missing' };
         const digest = schedulingKernel.sha256(doc.plan);
+        const binding = { requestId:request.requestId, ticketId:request.ticketId, projectId, planDigest:digest, planRevision:doc.approvedPlan.revision, graphDigest:doc.pin.graphDigest };
+        if (native.binding != null && (typeof native.binding !== 'object' || Array.isArray(native.binding) || Object.entries(native.binding).some(([key, value]) => Object.hasOwn(binding, key) && value !== binding[key]))) return { error:'native_binding_mismatch' };
         eligibility[request.requestId] = schedulingKernel.deriveEligibility({ request, plan:doc.plan, facts: {
-          ...native, binding:{ requestId:request.requestId, ticketId:request.ticketId, projectId, planDigest:digest, planRevision:doc.approvedPlan.revision, graphDigest:doc.pin.graphDigest },
+          ...native, binding,
+          activeTickets: [...(native.activeTickets ?? []), ...requests.filter(other => other.requestId !== request.requestId).map(other => doc.plan.tickets.find(t => t.id === other.ticketId)).filter(Boolean)],
           approvedPlan:doc.approvedPlan, pin:doc.pin, proposalPack:doc.proposalPack, projectConfig:doc.projectConfig, deliveryLimits:doc.deliveryLimits,
         } });
       }
-      return { companyId, projectId, deliveryKey, requests, policy:policyRow.policy, pools, eligibility };
+      return { companyId, projectId, deliveryKey, requests, approvedPlan:doc.approvedPlan, planDigest:schedulingKernel.sha256(doc.plan), pin:doc.pin, policy:policyRow.policy, pools, eligibility };
     },
   };
   protectedServices.add(service);
