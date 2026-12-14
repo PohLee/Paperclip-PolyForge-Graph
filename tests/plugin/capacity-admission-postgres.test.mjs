@@ -239,6 +239,12 @@ test('native active-ticket facts must be complete and preserve write conflicts',
  for (const [label, activeTickets, admitted] of [
   ['missing', undefined, false], ['null', null, false], ['string', 'invalid', false],
   ['malformed member', [{id:'other'}], false], ['empty', [], true],
+  ['sparse tickets',new Array(1),false],
+  ['sparse writes',[{id:'other',writes:new Array(1)}],false],
+  ['partly sparse writes',[{id:'other',writes:[, 'elsewhere']}],false],
+  ['null write',[{id:'other',writes:[null]}],false],
+  ['blank write',[{id:'other',writes:['   ']}],false],
+  ['read-only',[{id:'other',writes:[]}],true],
   ['nonconflicting', [{id:'other',writes:['elsewhere']}], true],
   ['conflicting', [{id:'other',writes:['src/shared']}], false],
  ]) {
@@ -248,6 +254,7 @@ test('native active-ticket facts must be complete and preserve write conflicts',
    const service=await setupAdmission(db,companyId,[request('a')],1,undefined,plan,{nativeFacts:()=>({activeTickets})});
    const result=await service.admit({requestId:'a'});
    assert.equal(result.admitted,admitted,JSON.stringify(result));
+   if(!admitted && label !== 'conflicting')assert.equal(result.refusal?.code,'dependency_facts_missing');
   });
  }
 });

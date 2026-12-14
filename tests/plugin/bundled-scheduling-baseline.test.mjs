@@ -26,4 +26,7 @@ test('the shipped scheduling adapter enforces typed write-boundary evidence', ()
   assert.equal(schedulingKernel.validWriteBoundaryEvidence({boundaries:{length:1},combinedCheck:'joint'}),false);
   assert.equal(schedulingKernel.validWriteBoundaryEvidence({boundaries:new Array(1),combinedCheck:'joint'}),false);
   assert.equal(schedulingKernel.validWriteBoundaryEvidence({boundaries:['approved-ref'],combinedCheck:'joint'}),true);
+  assert.equal(schedulingKernel.validActiveTickets([{id:'other',writes:new Array(1)}]),false);
+  assert.equal(schedulingKernel.validActiveTickets(new Array(1)),false);
+  assert.equal(schedulingKernel.validActiveTickets([{id:'other',writes:[]}]),true);
 });

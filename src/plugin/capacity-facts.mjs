@@ -69,14 +69,14 @@ export function createCapacityFacts({ ctx, nativeReader, companyId, projectId, d
       for (const request of requests) {
         const native = facts[request.requestId];
         if (!native) return { error:'native_facts_missing' };
-        if (!Array.isArray(native.activeTickets) || native.activeTickets.some(ticket => !ticket || typeof ticket !== 'object' || Array.isArray(ticket) || typeof ticket.id !== 'string' || !ticket.id || !Array.isArray(ticket.writes) || ticket.writes.some(path => typeof path !== 'string' || !path))) return { error:'dependency_facts_missing' };
+        if (!schedulingKernel.validActiveTickets(native.activeTickets)) return { error:'dependency_facts_missing' };
         if (native.activeTickets.some(ticket => !schedulingKernel.validWriteBoundaryEvidence(ticket))) return { error:'dependency_facts_missing' };
         const digest = schedulingKernel.sha256(doc.plan);
         const binding = { requestId:request.requestId, ticketId:request.ticketId, projectId, planDigest:digest, planRevision:doc.approvedPlan.revision, graphDigest:doc.pin.graphDigest };
         if (native.binding != null && (typeof native.binding !== 'object' || Array.isArray(native.binding) || Object.entries(native.binding).some(([key, value]) => Object.hasOwn(binding, key) && value !== binding[key]))) return { error:'native_binding_mismatch' };
         eligibility[request.requestId] = schedulingKernel.deriveEligibility({ request, plan:doc.plan, facts: {
           ...native, binding,
-          activeTickets: [...native.activeTickets, ...requests.filter(other => other.requestId !== request.requestId).map(other => doc.plan.tickets.find(t => t.id === other.ticketId)).filter(Boolean)],
+          activeTickets: [...native.activeTickets, ...requests.filter(other => other.requestId !== request.requestId).map(other => doc.plan.tickets.find(t => t.id === other.ticketId)).filter(Boolean).map(ticket=>({...ticket,writes:ticket.writes === undefined ? [] : ticket.writes}))],
           approvedPlan:doc.approvedPlan, pin:doc.pin, proposalPack:doc.proposalPack, projectConfig:doc.projectConfig, deliveryLimits:doc.deliveryLimits,
         } });
       }
