@@ -42,7 +42,7 @@ export async function listEntries(db, companyId, deliveryKey) {
 // requesting company. Keep proof-pending entries occupied until released.
 export function occupancyForKernel(row, companyId) {
   const state = ({ started: 'running', exit_confirmed: 'unknown',
-    cancel_requested: 'cancel-pending', never_started_proved: 'unknown' })[row.state] ?? row.state;
+    cancel_requested: 'cancel-pending', never_started_proved: 'never-started-proved' })[row.state] ?? row.state;
   const request = parse(row.request) ?? {};
   const resources = parse(row.resources) ?? [];
   const pool = row.pool_id;

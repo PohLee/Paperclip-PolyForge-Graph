@@ -892,8 +892,20 @@ const plugin = definePlugin({
       await channelBridge.handleEvent(event);
     });
     const recordExecutionEventSafely = async event => {
-      try { await recordExecutionEvent(ctx, event); }
-      catch (error) { ctx.logger.warn('Execution observation deferred', { companyId:event.companyId, error:errorMessage(error) }); }
+      // Native observations are idempotent. Retry only transient transaction
+      // failures while this authenticated event is still available; never
+      // reconstruct checkout or start proof from a later heartbeat snapshot.
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try { await recordExecutionEvent(ctx, event); return; }
+        catch (error) {
+          if (attempt < 3 && ['40001', '40P01'].includes(error?.code)) continue;
+          ctx.logger.warn('Execution observation not recorded', {
+            companyId:event.companyId, attempts:attempt,
+            retryRequired:true, error:errorMessage(error),
+          });
+          return;
+        }
+      }
     };
     ctx.events.on('agent.run.started', recordExecutionEventSafely);
     for (const type of ['agent.run.finished', 'agent.run.failed', 'agent.run.cancelled']) {

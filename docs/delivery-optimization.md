@@ -86,3 +86,15 @@ Post-thaw capacity remains blocked until an epoch-aware bridge is integrated.
 Takeover after a persisted freeze/thaw also remains unavailable until acquisition
 is represented by an authorized replayable event. These are explicit recovery
 capability gaps; this repair does not claim to have implemented either path.
+
+The R5 follow-up refuses missing or malformed native active-ticket evidence;
+augmenting it with proposed tickets cannot turn unknown work into an empty
+snapshot. Retry fingerprints retain original request/group bindings as well as
+derived atomic membership. A proved-never-started entry retains occupancy and
+cost commitment until release and settlement, without consuming a pending start.
+
+Authenticated observation callbacks retry serialization failures and deadlocks
+at most three times. A final failure is logged as not recorded, not deferred;
+legacy recovery still proceeds and missing execution evidence still blocks
+verification. Durable retry/backfill is not implemented, and later heartbeat
+snapshots cannot manufacture historical checkout proof.

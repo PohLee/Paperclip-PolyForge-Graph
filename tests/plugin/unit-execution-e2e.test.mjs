@@ -128,6 +128,25 @@ test('observation failures warn without rejecting start or blocking heartbeat re
  await handlers['agent.run.started']({companyId:'company',eventType:'agent.run.started',payload:{runId:'exec'}});
  assert.equal(warnings.length,1);
  await handlers['agent.run.finished']({companyId:'company',eventType:'agent.run.finished',entityType:'heartbeat_run',actorId:'recovery',payload:{runId:'exec',agentId:'recovery',invocationSource:'timer'}});
- assert.equal(warnings.filter(args=>args[0]==='Execution observation deferred').length,2);
+ assert.equal(warnings.filter(args=>args[0]==='Execution observation not recorded').length,2);
+ assert.equal(warnings[0][1].attempts,3);
  assert.equal(recovered,true);
+});
+
+test('worker retries transient observation writes before giving up without inventing evidence',async()=>{
+ const {default:plugin}=await import('../../src/plugin/worker.mjs');
+ const {default:manifest}=await import('../../src/plugin/manifest.mjs');
+ const f=fixture(), handlers={}, warnings=[];
+ const query=f.ctx.db.query;
+ let attempts=0;
+ f.ctx.db.query=async(q,args)=>{
+  if(q.includes('SELECT e.entry_id,d.graph_run_id') && ++attempts<3) {const error=new Error('serialization retry');error.code='40001';throw error;}
+  return query(q,args);
+ };
+ await plugin.definition.setup({...f.ctx,manifest,logger:{warn:(...args)=>warnings.push(args)},events:{on:(name,fn)=>{handlers[name]=fn;}},jobs:{register(){}},actions:{register(){}},tools:{register(){}}});
+ await handlers['agent.run.started']({companyId:'company',eventType:'agent.run.started',payload:{runId:'exec'}});
+ assert.equal(attempts,3);
+ assert.deepEqual(f.observations.map(x=>x.kind),['start']);
+ assert.equal(warnings.length,0);
+ assert.equal((await f.verify(f.request)).startVerified,true);
 });

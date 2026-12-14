@@ -23,7 +23,7 @@ export function createCapacityService({ db, kernel = schedulingKernel, verifyExe
             role_class:r.role, pool_id:r.pool, resources:r.resources, execution_id:r.executionId ?? null,
             reserved_at:new Date().toISOString(), request:r, scopes:[] });
           const proposed = initial.requests.map(makeEntry);
-          const fingerprint = schedulingKernel.sha256({ companyId:initial.companyId, projectId:initial.projectId, deliveryKey:initial.deliveryKey, approvedPlan:initial.approvedPlan, planDigest:initial.planDigest, pin:initial.pin, requests:[...initial.requests].sort((a,b) => a.requestId.localeCompare(b.requestId)) });
+          const fingerprint = schedulingKernel.sha256({ companyId:initial.companyId, projectId:initial.projectId, deliveryKey:initial.deliveryKey, approvedPlan:initial.approvedPlan, planDigest:initial.planDigest, pin:initial.pin, originalRequests:[...initial.originalRequests].sort((a,b) => a.requestId.localeCompare(b.requestId)), requests:[...initial.requests].sort((a,b) => a.requestId.localeCompare(b.requestId)) });
           const guards = await readCapacityGuards(db, capacityGuardsForEntries(proposed));
           const current = await facts.load(requestId);
           if (current.error) return refuse(current.error);

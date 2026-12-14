@@ -37,7 +37,7 @@ import { createOwner } from '../../src/plugin/continuity-store.mjs';
 import { pack } from '../../../PolyForge-Stacks/shared/adlc/index.mjs';
 import { sha256 } from '../../../PolyForge-Stacks/shared/adlc/scheduling/canonical.mjs';
 
-async function setupAdmission(db, companyId, requests, poolCap=1, nativeBinding, approvedPlan) {
+async function setupAdmission(db, companyId, requests, poolCap=1, nativeBinding, approvedPlan, options={}) {
  const pin={packId:'adlc',packVersion:'1.1.0',graphId:'implementation',graphVersion:'0.2.0',graphDigest:'sha256:fa243a6977aa88fe5a6b527f2c4656fb18e6f376dc4bf090bb88231b0aad5382'};
  const plan=approvedPlan ?? {tickets:[{id:'T1',deliverable:'feature',owner:'dev',risk:'low',verification:'test',blockers:[],review:{scope:'ticket',seats:3}}]};
  const digest=sha256(plan);
@@ -47,9 +47,9 @@ async function setupAdmission(db, companyId, requests, poolCap=1, nativeBinding,
  await insertPolicy(db,companyId,'project','p',1,{maxAgentsPerProject:5,maxAgentsPerProvider:5,maxStartsPerPoolPerMinute:20,costEstimate:{'other-ready':1}},'digest','owner');
  await setPolicyHead(db,companyId,'project','p',1);
  await writePool(db,'pool',null,{maxAgents:poolCap},{observations:[{source:'provider',unit:'tokens',value:100,total:100,observedAt:new Date().toISOString(),ttlMs:3600000}]});
- const nativeReader={async authorize(){return true;},async verifyLegacyExclusion(){return true;},async readFacts(_ctx,{requests:items}) {return Object.fromEntries(items.map(r=>[r.requestId,{impact:{ticketId:r.ticketId,planDigest:digest,risk:'low'},completedIds:[],promotedIds:[],accessibleIds:[],activeTickets:[],seat:{requestId:r.requestId,planDigest:digest,graphDigest:pin.graphDigest,status:'available'},...(nativeBinding ? {binding:nativeBinding(r,digest,pin)} : {})}]));}};
+ const nativeReader={async authorize(){return true;},async verifyLegacyExclusion(){return true;},async readFacts(_ctx,{requests:items}) {return Object.fromEntries(items.map(r=>[r.requestId,{impact:{ticketId:r.ticketId,planDigest:digest,risk:'low'},completedIds:[],promotedIds:[],accessibleIds:[],activeTickets:[],seat:{requestId:r.requestId,planDigest:digest,graphDigest:pin.graphDigest,status:'available'},...(nativeBinding ? {binding:nativeBinding(r,digest,pin)} : {}), ...(options.nativeFacts ? options.nativeFacts(r) : {})}]));}};
  const facts=createCapacityFacts({ctx:{db},nativeReader,companyId,projectId:'p',deliveryKey:'d',actor:{id:'lead'},instanceId:'instance'});
- return createCapacityService({db,facts});
+ return createCapacityService({db,facts,verifyExecutionProof:options.verifyExecutionProof});
 }
 const request=(id,extra={})=>({requestId:id,ticketId:'T1',projectId:'p',deliveryKey:'d',role:'development',pool:'pool',resources:[],...extra});
 
@@ -232,4 +232,57 @@ test('native reader binding must agree with host facts', {skip:process.env.POLYF
  const {db,companyId}=await createPostgresShadowDatabase(t,{full:true});
  const service=await setupAdmission(db,companyId,[request('a')],1,()=>({ticketId:'other'}));
  assert.equal((await service.admit({requestId:'a'})).refusal.code,'native_binding_mismatch');
+});
+
+
+test('native active-ticket facts must be complete and preserve write conflicts', {skip:process.env.POLYFORGE_RUN_POSTGRES_TESTS !== '1'}, async t=>{
+ for (const [label, activeTickets, admitted] of [
+  ['missing', undefined, false], ['null', null, false], ['string', 'invalid', false],
+  ['malformed member', [{id:'other'}], false], ['empty', [], true],
+  ['nonconflicting', [{id:'other',writes:['elsewhere']}], true],
+  ['conflicting', [{id:'other',writes:['src/shared']}], false],
+ ]) {
+  await t.test(label, async t=>{
+   const {db,companyId}=await createPostgresShadowDatabase(t,{full:true});
+   const plan={tickets:[{id:'T1',deliverable:'feature',owner:'dev',risk:'low',verification:'test',blockers:[],writes:['src/shared'],review:{scope:'ticket',seats:3}}]};
+   const service=await setupAdmission(db,companyId,[request('a')],1,undefined,plan,{nativeFacts:()=>({activeTickets})});
+   const result=await service.admit({requestId:'a'});
+   assert.equal(result.admitted,admitted,JSON.stringify(result));
+  });
+ }
+});
+
+test('retry binds original group claims and complete membership', {skip:process.env.POLYFORGE_RUN_POSTGRES_TESTS !== '1'}, async t=>{
+ const {db,companyId,sql,namespace}=await createPostgresShadowDatabase(t,{full:true});
+ const group=[request('a',{groupId:'original',groupSize:2}),request('b',{groupId:'original',groupSize:2})];
+ const service=await setupAdmission(db,companyId,group,3);
+ assert.equal((await service.admit({requestId:'a'})).admitted,true);
+ assert.equal((await service.admit({requestId:'a'})).idempotent,true);
+ const original=(await sql.unsafe(`SELECT doc FROM ${namespace}.graph_sched_delivery WHERE company_id=$1`,[companyId]))[0].doc;
+ for (const mutate of [doc=>doc.requests.forEach(r=>r.groupId='updated'), doc=>{doc.requests[1].groupId='other';doc.requests.forEach(r=>r.groupSize=1)}]) {
+  const changed=structuredClone(original); mutate(changed);
+  await sql.unsafe(`UPDATE ${namespace}.graph_sched_delivery SET doc=$2::jsonb WHERE company_id=$1`,[companyId,JSON.stringify(changed)]);
+  assert.equal((await service.admit({requestId:'a'})).refusal?.code,'admission_conflict');
+ }
+});
+
+test('verified never-started state frees start rate but retains occupancy and commitment until release', {skip:process.env.POLYFORGE_RUN_POSTGRES_TESTS !== '1'}, async t=>{
+ for (const cap of [1,2]) await t.test(`pool capacity ${cap}`,async t=>{
+  const {db,companyId,sql,namespace}=await createPostgresShadowDatabase(t,{full:true});
+  const service=await setupAdmission(db,companyId,[request('a'),request('b')],cap,undefined,undefined,{verifyExecutionProof:async proof=>proof.token==='verified'});
+  await sql.unsafe(`UPDATE ${namespace}.graph_sched_policy SET policy=jsonb_set(policy,'{maxStartsPerPoolPerMinute}','1')`);
+  assert.equal((await service.admit({requestId:'a'})).admitted,true);
+  const transition={companyId,entryId:'a',fromState:'reserved',toState:'never_started_proved',fence:0,at:new Date().toISOString()};
+  await assert.rejects(service.transitionEntry({...transition,proof:{token:'claimed'}}),/Verified execution proof/);
+  assert.equal(await service.transitionEntry({...transition,proof:{token:'verified'}}),true);
+  const before=(await sql.unsafe(`SELECT commitment FROM ${namespace}.graph_capacity_entry WHERE entry_id='a'`))[0].commitment;
+  const result=await service.admit({requestId:'b'});
+  assert.equal(result.admitted,cap===2,JSON.stringify(result));
+  if (cap===1) {
+   assert.equal(await service.releaseSlot({companyId,entryId:'a',fromState:'never_started_proved',fence:1,at:new Date().toISOString()}),true);
+   assert.equal((await service.admit({requestId:'b'})).admitted,true);
+  }
+  const after=(await sql.unsafe(`SELECT commitment FROM ${namespace}.graph_capacity_entry WHERE entry_id='a'`))[0].commitment;
+  assert.deepEqual(after,before);
+ });
 });

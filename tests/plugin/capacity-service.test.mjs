@@ -22,7 +22,7 @@ test('occupancy includes shared pools without counting another company against l
   assert.equal(other.state, 'running');
   assert.ok(own.scopes.includes('project:project'));
   assert.ok(own.scopes.includes('role:review:project'));
-  assert.equal(own.state, 'unknown');
+  assert.equal(own.state, 'never-started-proved');
   assert.equal(schedulingKernel.occupies(own), true);
   assert.equal(schedulingKernel.occupies(exited), true);
 });
