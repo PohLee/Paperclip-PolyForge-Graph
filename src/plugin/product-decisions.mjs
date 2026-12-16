@@ -1,3 +1,4 @@
+import { ownerCopy } from './owner-language.mjs';
 import { createDecisionHandoff } from './decision-handoff.mjs';
 const finalStatus = { approve: 'approved', reject: 'rejected', defer: 'deferred' };
 // A configured project owner is part of the key, so a card addressed to anyone else is never reused.
@@ -6,41 +7,42 @@ const cardKey = (proposalId, deferrals, projectOwner) => `polyforge-product-deci
 const baselineIsActive = (proposal, active) => proposal.supersedes
   ? active.some((item) => item.id === proposal.supersedes) : active.length === 0;
 const staleWarning = 'The proposal baseline changed. Any existing question card is stale and cannot approve this proposal.';
-const proposalDescription = (proposal) => [
-  `Proposal ${proposal.id}`,
-  `Behavior: ${proposal.outcome}`,
-  `Supersedes: ${proposal.supersedes ?? 'no prior decision'}`,
-  `Scope: ${(proposal.changeScope ?? []).join(', ') || 'unspecified'}`,
-  `Reason: ${proposal.reason}`,
-  ...proposal.evidence.map((item) => `${item.kind}: ${item.summary ?? item.id ?? 'recorded evidence'}`),
+const proposalDescription = (proposal, copy) => [
+  copy.text('Proposal ', '提案 ') + `${proposal.id}`,
+  copy.text('Behavior: ', '拟议行为：') + `${proposal.outcome}`,
+  copy.text('Supersedes: ', '取代：') + `${proposal.supersedes ?? copy.text('no prior decision', '无历史决定')}`,
+  copy.text('Scope: ', '范围：') + `${(proposal.changeScope ?? []).join(', ') || copy.text('unspecified', '未说明')}`,
+  copy.text('Reason: ', '原因：') + `${proposal.reason}`,
+  ...proposal.evidence.map((item) => `${item.kind}: ${item.summary ?? item.id ?? copy.text('recorded evidence', '已记录依据')}`),
 ].join('\n').slice(0, 4000);
 
-async function proposalIssue(handoff, host, proposal) {
+async function proposalIssue(handoff, host, proposal, copy) {
   if (proposal.issueId) return proposal.issueId;
   return handoff.issue({
     originKind: `plugin:${host.manifest.id}:product-decision`, originId: proposal.id,
-    title: `Product Decision · ${proposal.feature}`,
-    description: proposalDescription(proposal),
+    title: copy.text('Review the proposed change to ', '确认产品变更：') + proposal.feature,
+    description: proposalDescription(proposal, copy),
     duplicateError: `Duplicate product Decision issue for ${proposal.id}` });
 }
 
 async function questionCard(handoff, targetIssueId, proposal, recipient, interactions, deferrals) {
+  const { copy } = recipient;
   const idempotencyKey = cardKey(proposal.id, deferrals, recipient.projectOwner);
   return handoff.card(targetIssueId, { interactions, idempotencyKey,
-    title: `Product Decision · ${proposal.feature}`,
-    summary: `Proposed behavior: ${proposal.outcome}`,
+    title: copy.text('Review the proposed change to ', '确认产品变更：') + proposal.feature,
+    summary: proposal.outcome,
     addresseeUserId: recipient.addresseeUserId,
-    payload: { version: 1, title: `Product Decision · ${proposal.feature}`, submitLabel: 'Record decision',
+    payload: { version: 1, title: copy.text('Review the proposed change to ', '确认产品变更：') + proposal.feature, submitLabel: copy.text('Record decision', '提交决定'),
       questionSet: { schema: 'paperclip.question_set.v1',
-        description: proposalDescription(proposal),
+        description: proposalDescription(proposal, copy),
         questions: [
-          { id: 'choice', prompt: 'What should happen to this proposed behavior?', required: true,
+          { id: 'choice', prompt: copy.text('What should happen to this proposed behavior?', '是否采用这项变更？拒绝将保留原有行为，暂缓则留待后续决定。'), required: true,
             answerMode: 'single_select', options: [
-              { id: 'approve', label: 'Approve change' },
-              { id: 'reject', label: 'Reject change' },
-              { id: 'defer', label: 'Defer decision' },
+              { id: 'approve', label: copy.text('Approve change', '批准变更') },
+              { id: 'reject', label: copy.text('Reject change', '拒绝变更') },
+              { id: 'defer', label: copy.text('Defer decision', '暂缓决定') },
             ] },
-          { id: 'reason', prompt: 'Why?', required: true, answerMode: 'text' },
+          { id: 'reason', prompt: copy.text('Why?', '请说明原因'), required: true, answerMode: 'text' },
         ] },
     },
   });
@@ -71,7 +73,8 @@ export async function syncProductDecisionCards({ host, companyId, engine, contro
       item.membershipRole === 'owner' && item.status === 'active');
     boardId = owners.length === 1 ? owners[0].principalId : null;
   }
-  const projects = (await host.config?.get(companyId))?.adlcProjects ?? {};
+  const settings = await host.config?.get(companyId);
+  const projects = settings?.adlcProjects ?? {};
   const result = [];
   for (const proposal of proposals) {
     const active = (await engine.getProductMemory(proposal.feature)).active;
@@ -82,11 +85,12 @@ export async function syncProductDecisionCards({ host, companyId, engine, contro
     const run = proposal.runId ? await engine.getRun(proposal.runId) : undefined;
     // Run-bound proposals go to the configured project owner, who alone may resolve them.
     const projectOwner = run?.input?.projectId ? projects[run.input.projectId]?.ownerId ?? null : null;
-    const recipient = { projectOwner, addresseeUserId: projectOwner || boardId };
+    const copy = ownerCopy(projects[run?.input?.projectId]?.ownerLocale ?? run?.input?.locale ?? settings?.ownerLocale);
+    const recipient = { copy, projectOwner, addresseeUserId: projectOwner || boardId };
     if (!recipient.addresseeUserId) continue;
     const handoff = createDecisionHandoff({ host, companyId, config,
       trustedActor: (...args) => trustedActor(...args, run) });
-    const targetIssueId = await proposalIssue(handoff, host, proposal);
+    const targetIssueId = await proposalIssue(handoff, host, proposal, copy);
     const interactions = await host.issues.listInteractions(targetIssueId, companyId);
     const deferrals = records.filter((item) => item.type === 'product' && item.proposalId === proposal.id &&
       item.status === 'deferred').length;

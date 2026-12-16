@@ -17,7 +17,7 @@ function gateCard(run, outcomes, generation = 'snapshot') {
 test('native Decision gathers candidate-bound human exception evidence', async () => {
   const run = { id: 'run-a', status: 'paused', pack: { decisionRules: [{ type: 'acceptance', mode: 'manual',
     requiredEvidence: ['verification_proof'] }] }, mode: 'manual',
-  input: { paperclipIssueId: 'issue-a' }, pendingHuman: { kind: 'decision', nodeId: 'acceptance',
+  input: { paperclipIssueId: 'issue-a', locale: 'zh-CN' }, pendingHuman: { kind: 'decision', nodeId: 'acceptance',
     escalationDecisionId: 'escalation-a' }, conflicts: [],
   graph: { id: 'verification', nodes: [{ id: 'acceptance', type: 'decision', decisionType: 'acceptance',
     outcomes: ['accept', 'rework'], candidateNodes: ['matrix'],
@@ -26,8 +26,10 @@ test('native Decision gathers candidate-bound human exception evidence', async (
     artifacts: [{ id: 'matrix-a', version: 'v2', kind: 'acceptance_matrix' }] } } };
   let questions, resolved;
   const host = { issues: { listInteractions: async () => [], askUserQuestions: async (_issue, card) => {
-    assert.equal(card.title, 'Review the acceptance evidence');
+    assert.equal(card.title, '核对验收证据');
     questions = card.payload.questionSet.questions;
+    assert.match(questions.find(q => q.id === 'exception-risk-0').prompt, /风险/);
+    assert.match(questions.find(q => q.id === 'evidence-0').prompt, /依据/);
     return { id: 'interaction-a', status: 'resolved', resolvedByUserId: 'owner-a',
       result: { answers: [
         { questionId: 'choice', optionIds: ['accept'] }, { questionId: 'reason', otherText: 'Accepted with risk' },

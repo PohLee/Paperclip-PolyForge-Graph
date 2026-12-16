@@ -1,3 +1,4 @@
+import { ownerCopy } from './owner-language.mjs';
 import { provisionRecovery } from './company-recovery.mjs';
 import { startRunReceipt } from '../core/workflow-runtime.mjs';
 import { automationMetrics } from '../core/automation-metrics.mjs';
@@ -183,22 +184,23 @@ export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, g
   async function nativeDecisions(companyId, controlState, config) {
     const handoff = createDecisionHandoff({ host, companyId, config, trustedActor });
     const result = [];
+    const copy = ownerCopy((await host.config?.get(companyId))?.ownerLocale);
     for (const escalation of list(controlState.escalations).filter((item) => item.eligibleRole === 'human-owner')) {
       const originKind = `plugin:${host.manifest.id}:decision`;
       const issueId = await handoff.issue({ originKind,
-        originId: escalation.id, title: `Decision · ${escalation.subjectType}`,
+        originId: escalation.id, title: escalation.question,
         description: escalation.question,
         duplicateError: `Duplicate Paperclip Decision issue for ${escalation.id}` });
       const card = await handoff.card(issueId, {
         idempotencyKey: `polyforge-decision:${escalation.id}`,
-        title: 'Board Decision', summary: escalation.question,
+        title: escalation.question, summary: copy.text('Choose how to resolve this request.', '请选择处理方式。'),
         addresseeUserId: controlState.organization?.board?.id ?? null,
-        payload: { version: 1, title: escalation.question, submitLabel: 'Record decision',
+        payload: { version: 1, title: escalation.question, submitLabel: copy.text('Record decision', '提交决定'),
           questionSet: { schema: 'paperclip.question_set.v1',
             questions: [
               { id: 'choice', prompt: escalation.question, required: true, answerMode: 'single_select',
                 options: escalation.options.map((option) => ({ id: option.id, label: option.label ?? option.id })) },
-              { id: 'reason', prompt: 'Why did you choose this?', required: true, answerMode: 'text' },
+              { id: 'reason', prompt: copy.text('Why did you choose this?', '请说明选择的原因'), required: true, answerMode: 'text' },
             ] },
         },
       });

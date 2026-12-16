@@ -63,6 +63,7 @@ const manifest = {
     type: 'object',
     properties: {
       githubApp: githubAppSchema,
+      ownerLocale: { type: 'string', description: 'Default language for owner cards (zh or en).' },
       adlcProjects: { type: 'object', additionalProperties: {
         type: 'object', properties: { ...githubPublicationProjectProperties,
           ownerLocale: { type: 'string', description: 'Language for new owner decision cards (zh or en).' },

@@ -49,7 +49,9 @@ export async function syncConfirmationGate({ host, companyId, run, node, engine,
     ?? await host.issues.requestConfirmation(issueId, {
       title: copy.title(node.id) ?? copy.text('Review this document version', '请核对这一版文档'), addresseeUserId: confirmation.ownerId, idempotencyKey: slot.key,
       resolverPolicy: 'human_only', continuationPolicy: 'none',
-      payload: { version: 1, target, prompt: copy.effect(node.id) + ' ' + copy.text('If you decline, explain why. Details', '如拒绝，请说明理由。详情') + ' · ' + key + '@' + revisionId,
+      payload: { version: 1, target, prompt: copy.effect(node.id) + ' ' +
+          copy.text('If you decline, explain why. Result: ', '如拒绝，请说明理由。拒绝后的处理方式：') +
+          copy.option({ id: reject, label: reject }, node.id).label + copy.text('. Details', '。详情') + ' · ' + key + '@' + revisionId,
         rejectRequiresReason: true, supersedeOnUserComment: false },
     }, companyId);
   const receipt = { status: card.status, interactionId: card.id, issueId, runId: run.id, runDigest, nodeId: node.id };

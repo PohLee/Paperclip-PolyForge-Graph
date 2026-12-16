@@ -315,4 +315,4 @@ Configure the project GitHub App with pull-request write access to the bound rep
 
 ## Owner-facing decisions
 
-Agents use the language of the owner’s message. Native decision and confirmation cards use adlcProjects[projectId].ownerLocale, then the run input locale (zh or en, with English fallback). The run view uses browser language for supported labels. Evidence, custom choices and technical fields retain their original text. Existing cards keep their original wording.
+Agents use the language of the owner’s message. Native decision and confirmation cards use adlcProjects[projectId].ownerLocale, then the run input locale, then the instance ownerLocale (zh or en, with English fallback). Company decisions use the instance setting. The run view uses browser language for supported labels. Evidence, custom choices and technical fields retain their original text. Existing cards keep their original wording.

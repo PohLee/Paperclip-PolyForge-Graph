@@ -220,15 +220,15 @@ function ReviewGuide({ candidate, choices }) {
   const text = value => typeof value === 'string' && value.trim() ? value : null;
   const versions = [...new Set(candidate.artifacts.map(item => item.version))];
   return <dl className="pfg-review-guide">
-    <div><dt>What to decide</dt><dd>{text(candidate.question) ?? 'No question provided.'}</dd></div>
-    {text(candidate.proposal) ? <div><dt>Proposed behavior</dt><dd>{candidate.proposal}</dd></div> : null}
-    {text(candidate.reason) && candidate.reason !== candidate.question ? <div><dt>Reason for review</dt><dd>{candidate.reason}</dd></div> : null}
-    {choices.length ? <div><dt>Available outcomes</dt><dd>{choices.join(' · ')}</dd></div> : null}
-    <div><dt>Candidate version</dt><dd>{versions.length ? versions.map((value, index) =>
+    <div><dt>{copy.text('What to decide', '需要决定的事项')}</dt><dd>{text(candidate.question) ?? 'No question provided.'}</dd></div>
+    {text(candidate.proposal) ? <div><dt>{copy.text('Proposed behavior', '拟议行为')}</dt><dd>{candidate.proposal}</dd></div> : null}
+    {text(candidate.reason) && candidate.reason !== candidate.question ? <div><dt>{copy.text('Reason for review', '评审原因')}</dt><dd>{candidate.reason}</dd></div> : null}
+    {choices.length ? <div><dt>{copy.text('Available outcomes', '可选操作')}</dt><dd>{choices.join(' · ')}</dd></div> : null}
+    <div><dt>{copy.text('Candidate version', '待确认版本')}</dt><dd>{versions.length ? versions.map((value, index) =>
       <React.Fragment key={value}>{index > 0 ? ' · ' : ''}<code className="pfg-code" title={value}>
         {value.length > 12 ? `${value.slice(0, 12)}…` : value}
       </code></React.Fragment>) : 'Unavailable'}</dd></div>
-    <div><dt>Candidate artifacts</dt><dd>{candidate.artifacts.length ? <>
+    <div><dt>{copy.text('Candidate artifacts', '待确认材料')}</dt><dd>{candidate.artifacts.length ? <>
       <ul>{candidate.artifacts.map(item => {
         const href = reviewSourceUrl(item.url ?? item.sourceRef?.url);
         const name = text(item.title) ?? title(text(item.kind) ?? item.id);
@@ -402,17 +402,17 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
   const candidate = needsAction ? reviewCandidate(data, humanWork, actionNode, request) : null;
   const refreshNeeded = handoff?.refreshNeeded;
   const actionTitles = {
-    'resolve-rework-limit': 'Rework limit needs a decision',
-    'resolve-conflict': 'CPO / CTO conflict needs a decision',
-    'resolve-product-decision': 'Review proposed product behavior',
-    'resolve-takeover': 'Human takeover needs a decision',
+    'resolve-rework-limit': copy.text('Rework limit needs a decision', '是否允许再次修改'),
+    'resolve-conflict': copy.text('CPO / CTO conflict needs a decision', '产品与技术负责人意见不一致，请决定如何处理'),
+    'resolve-product-decision': copy.text('Review proposed product behavior', '确认拟议的产品变更'),
+    'resolve-takeover': copy.text('Human takeover needs a decision', '决定是否恢复代理工作'),
     review: `Review ${title(actionNode?.id)}`,
   };
-  const actionTitle = actionTitles[operation] ?? `Decide ${title(actionNode?.id)}`;
+  const actionTitle = actionTitles[operation] ?? title(actionNode?.id);
   const conflictOptions = operation === 'resolve-conflict'
     ? waitingConflict?.options?.filter((item) => item && typeof item.id === 'string') ?? [] : [];
   const outcomes = conflictOptions.length ? conflictOptions.map((item) => item.id) : humanWork?.outcomes ?? [];
-  const outcomeLabel = value => conflictOptions.find(item => item.id === value)?.label ?? title(value);
+  const outcomeLabel = value => conflictOptions.find(item => item.id === value)?.label ?? copy.option({ id: value, label: title(value) }, actionNode?.id).label;
   const selectedConflictOption = operation === 'resolve-conflict' ? waitingConflict?.options?.find((item) => item.id === outcome) : null;
   const readyIds = new Set(data.ready?.map((node) => node.id) ?? []);
   const dispatchIds = new Set(data.dispatches?.map((item) => item.nodeId) ?? []);
@@ -554,12 +554,13 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
 
     {needsAction && issueId ? <section className="pfg-section" aria-label="Human decision">
       <h3>{actionTitle}</h3>
+      {operation === 'resolve-human-gate' && <p>{copy.effect(actionNode?.id, outcomes.map(id => ({ id, label: outcomeLabel(id) })))}</p>}
       <ReviewGuide candidate={candidate} choices={outcomes.map(outcomeLabel)} />
       {operation === 'resolve-conflict' && waitingConflict ? <ConflictDossier conflict={waitingConflict} /> : null}
       {handoff.outdated ? <Message kind={refreshNeeded ? 'error' : undefined}>
-        {handoff.replacement ? 'The previous review is out of date. Review the candidate above and open the new Paperclip Decision.'
-          : handoff.refreshed ? 'The previous review is out of date. Review the refreshed candidate above before recording a decision.'
-            : 'This review is out of date. Refresh the run to see the current candidate and decision.'}
+        {handoff.replacement ? copy.text('The previous review is out of date. Review the candidate above and open the new Paperclip Decision.', '之前的评审已过期。请核对上方的新版本，再打开新的审批请求。')
+          : handoff.refreshed ? copy.text('The previous review is out of date. Review the refreshed candidate above before recording a decision.', '之前的评审已过期，请核对上方的新版本后再决定。')
+            : copy.text('This review is out of date. Refresh the run to see the current candidate and decision.', '评审内容已过期，请刷新后核对最新版本。')}
       </Message> : null}
       {handoff.syncError || data.nativeDecisionError ? <Message kind="error">
         {handoff.syncError ?? data.nativeDecisionError}
@@ -567,45 +568,45 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
       <div className="pfg-review-actions">
         {handoff.native ? <a className="pfg-button pfg-button-primary"
           {...navigation.linkProps(`${handoff.native.url}#interaction-${encodeURIComponent(handoff.native.interactionId)}`)}>
-          {handoff.replacement ? 'Open new Paperclip Decision' : 'Open Paperclip Decision'}
+          {handoff.replacement ? copy.text('Open new Paperclip Decision', '打开新的审批请求') : copy.text('Open Paperclip Decision', '打开审批请求')}
         </a> : null}
         {!handoff.native || handoff.syncError || data.nativeDecisionError ? <button className="pfg-button" type="button"
-          onClick={() => { if (handoff.outdated) onStaleReview(handoff.outdated); refresh(); }}>Refresh run</button> : null}
+          onClick={() => { if (handoff.outdated) onStaleReview(handoff.outdated); refresh(); }}>{copy.text('Refresh run', '刷新进度')}</button> : null}
       </div>
       {!handoff.native && !handoff.outdated && !handoff.syncError && !data.nativeDecisionError
-        ? <p className="pfg-quiet" style={{ marginTop: 8 }}>A Paperclip Decision is unavailable for this request.</p> : null}
-      {hasAdvancedDecision ? <details className="pfg-disclosure"><summary>Advanced decision entry</summary><p className="pfg-quiet">Use this form to include additional evidence. Paperclip checks your identity and assigned roles.</p><form onSubmit={decide}>
+        ? <p className="pfg-quiet" style={{ marginTop: 8 }}>{copy.text('A Paperclip Decision is unavailable for this request.', '当前请求没有可用的审批卡片。')}</p> : null}
+      {hasAdvancedDecision ? <details className="pfg-disclosure"><summary>{copy.text('Advanced decision entry', '补充审批资料')}</summary><p className="pfg-quiet">{copy.text('Use this form to include additional evidence. Paperclip checks your identity and assigned roles.', '请在此补充依据。Paperclip 会核对你的身份和权限。')}</p><form onSubmit={decide}>
         <div className="pfg-form-grid">
-          <div><label htmlFor="graph-outcome" style={label}>Outcome</label><select id="graph-outcome" style={field} value={outcome} onChange={(event) => setOutcome(event.target.value)} required>
-            <option value="">Choose outcome</option>{outcomes.map((value) => {
+          <div><label htmlFor="graph-outcome" style={label}>{copy.text('Outcome', '处理方式')}</label><select id="graph-outcome" style={field} value={outcome} onChange={(event) => setOutcome(event.target.value)} required>
+            <option value="">{copy.text('Choose outcome', '选择处理方式')}</option>{outcomes.map((value) => {
               const option = operation === 'resolve-conflict' ? waitingConflict?.options?.find((item) => item.id === value) : null;
-              return <option key={value} value={value}>{outcomeLabel(value)}{option?.disposition ? ` — ${title(option.disposition)}` : value === 'human' ? ' — pause for human resolution' : ''}</option>;
+              return <option key={value} value={value}>{outcomeLabel(value)}{option?.disposition ? ` — ${title(option.disposition)}` : value === 'human' ? copy.text(' — pause for human resolution', ' — 暂停并等待负责人决定') : ''}</option>;
             })}
           </select></div>
-          <div><label htmlFor="graph-reason" style={label}>Reason</label><input id="graph-reason" style={field} value={reason} onChange={(event) => setReason(event.target.value)} required /></div>
+          <div><label htmlFor="graph-reason" style={label}>{copy.text('Reason', '原因')}</label><input id="graph-reason" style={field} value={reason} onChange={(event) => setReason(event.target.value)} required /></div>
         </div>
         {selectedConflictOption?.disposition ? <p className="pfg-quiet" role="status" style={{ margin: '10px 0' }}>{selectedConflictOption.disposition === 'rework'
           ? `This restarts ${title(selectedConflictOption.targetNodeId)} and invalidates affected downstream evidence.`
-          : selectedConflictOption.disposition === 'stop' ? 'This stops the Graph run.'
-            : 'This resumes the current gate. Its normal review and evidence checks still apply.'}</p> : null}
-        <label htmlFor="graph-evidence" style={{ ...label, marginTop: 12 }}>Evidence (JSON array)</label>
+          : selectedConflictOption.disposition === 'stop' ? copy.text('This stops the Graph run.', '这会停止当前流程。')
+            : copy.text('This resumes the current gate. Its normal review and evidence checks still apply.', '恢复当前步骤后仍需评审并核对证据。')}</p> : null}
+        <label htmlFor="graph-evidence" style={{ ...label, marginTop: 12 }}>{copy.text('Evidence (JSON array)', '证据（JSON 数组）')}</label>
         {operation === 'resolve-conflict' && waitingConflict?.escalationDecisionId ? <button className="pfg-button" type="button" style={{ marginBottom: 8 }} onClick={() => setEvidenceText(JSON.stringify([
           { kind: 'conflict_dossier', summary: 'Recorded CPO/CTO positions, negotiation and unresolved options', sourceRef: { kind: 'decision', id: waitingConflict.escalationDecisionId } },
-        ], null, 2))}>Attach conflict dossier</button> : null}
+        ], null, 2))}>{copy.text('Attach conflict dossier', '附上分歧记录')}</button> : null}
         <textarea id="graph-evidence" style={{ ...field, minHeight: 86, ...mono }} value={evidenceText} onChange={(event) => setEvidenceText(event.target.value)} spellCheck={false} />
         <button className="pfg-button pfg-button-primary" type="submit" style={{ marginTop: 12 }} disabled={busy || !outcome || refreshNeeded}>
-          {busy ? 'Recording…' : decisionError && decisionAttempt.current ? 'Retry decision' : 'Record decision'}
+          {busy ? copy.text('Recording…', '正在记录…') : decisionError && decisionAttempt.current ? copy.text('Retry decision', '重新提交决定') : copy.text('Record decision', '提交决定')}
         </button>
         <Message kind="error">{decisionError}</Message>
       </form></details> : null}
     </section> : null}
 
-    <section className="pfg-section" aria-label="Current Graph work"><h3>Current work</h3>
+    <section className="pfg-section" aria-label="Current Graph work"><h3>{copy.text('Current work', '当前工作')}</h3>
       {data.github?.mode === 'paperclip' && data.mergeRequests?.some(item => item.disposition === 'admitted' &&
         [undefined, 'verified', 'verification-failed'].includes(item.executionState)) &&
         <p>Paperclip received the publication or merge request. Its GitHub connection supports repository work during an agent task. Background verification and merge are unavailable through this connection on this host.</p>}
       {data.blocked?.length ? <div className="pfg-work-list">{data.blocked.map((item) => <div className="pfg-work-row" key={item.id}>
-        <span><strong>{title(item.id)}</strong><br /><span className="pfg-code">{item.id}</span><br /><span className="pfg-quiet">Missing: {item.missingInputs?.join(', ')}</span></span><Status value="blocked" />
+        <div><strong>{title(item.id)}</strong><br /><details><summary>{copy.text('Details', '详情')}</summary>{item.id}</details><span className="pfg-quiet">{copy.text('Please provide the missing inputs', '请补齐所需资料')} · {item.missingInputs?.map(title).join(', ')}</span></div><Status value="blocked" />
       </div>)}</div> : null}
       {current.length ? <div className="pfg-work-list">{current.map((node) => {
         const item = data.work?.find((entry) => entry.nodeId === node.id && entry.kind === 'blocked');
@@ -613,7 +614,7 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
           <div><strong>{title(node.id)}</strong><details><summary>{copy.text('Details', '详情')}</summary><span className="pfg-code">{node.id}</span>{node.purpose && <p className="pfg-quiet">{node.purpose}</p>}</details>{item?.reason ? <><br /><span className="pfg-quiet">{item.reason}</span></> : null}</div>
           <Status value={item ? 'blocked' : run.nodeStates[node.id]?.status === 'pending' ? 'ready' : run.nodeStates[node.id]?.status} />
         </div>;
-      })}</div> : !data.blocked?.length ? <p className="pfg-quiet">{hostActions.blocked ? 'Work is blocked by Pack host validation. See the explanation above.' : run.status === 'completed' ? 'All work in this run is complete.' : run.status === 'stopped' ? 'This run was stopped by a human decision. Previous node and dispatch records remain below.' : run.status === 'paused' ? 'This run is paused. See the decision or control record below.' : run.status === 'rework_required' ? 'This run requires rework. Previous work remains in the history below.' : 'No node is ready right now. Refresh to check for new work.'}</p> : null}
+      })}</div> : !data.blocked?.length ? <p className="pfg-quiet">{hostActions.blocked ? copy.text('Work is blocked by Pack host validation. See the explanation above.', '运行环境未通过检查，请按上方说明处理。') : run.status === 'completed' ? copy.text('All work in this run is complete.', '本次流程已全部完成。') : run.status === 'stopped' ? 'This run was stopped by a human decision. Previous node and dispatch records remain below.' : run.status === 'paused' ? copy.text('This run is paused. See the decision or control record below.', '流程已暂停，请查看下方的决定和操作记录。') : run.status === 'rework_required' ? copy.text('This run requires rework. Previous work remains in the history below.', '当前工作需要修改，之前的记录保留在下方历史中。') : 'No node is ready right now. Refresh to check for new work.'}</p> : null}
       {run.status === 'running' && data.dispatches?.length ? <p className="pfg-quiet" style={{ marginTop: 9 }}>Agent work is dispatched through Paperclip. A woken run may still be executing; inspect its host run before retrying.</p> : null}
       {canDispatch ? <div style={{ marginTop: 12 }}>
         <button className="pfg-button" type="button" onClick={dispatchReadyWork} disabled={busy}>{busy ? 'Dispatching…' : 'Dispatch ready work'}</button>
@@ -641,13 +642,13 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
       </div>)}
     </div></details> : null}
 
-    {canRetry ? <details className="pfg-disclosure"><summary>Retry a failed or interrupted node</summary><div className="pfg-disclosure-body">
-      <p className="pfg-quiet">Requires an authorized human owner and a reason. Check any woken Paperclip host run first.</p>
-      <form onSubmit={retry}><div className="pfg-form-grid"><div><label htmlFor="retry-node" style={label}>Node</label>
-        <select id="retry-node" style={field} value={retryNodeId} onChange={(event) => setRetryNodeId(event.target.value)} required><option value="">Choose node</option>
-          {retryOptions.map((node) => <option key={node.id} value={node.id}>{title(node.id)} ({node.id}) · {statusText(run.nodeStates[node.id]?.status)}</option>)}
+    {canRetry ? <details className="pfg-disclosure"><summary>{copy.text('Retry a failed or interrupted node', '重试失败或中断的步骤')}</summary><div className="pfg-disclosure-body">
+      <p className="pfg-quiet">{copy.text('Requires an authorized human owner and a reason. Check any woken Paperclip host run first.', '仅限获授权的负责人操作。请先检查代理是否仍在运行，再填写重试理由。')}</p>
+      <form onSubmit={retry}><div className="pfg-form-grid"><div><label htmlFor="retry-node" style={label}>{copy.text('Node', '步骤')}</label>
+        <select id="retry-node" style={field} value={retryNodeId} onChange={(event) => setRetryNodeId(event.target.value)} required><option value="">{copy.text('Choose node', '选择步骤')}</option>
+          {retryOptions.map((node) => <option key={node.id} value={node.id}>{title(node.id)} · {statusText(run.nodeStates[node.id]?.status)}</option>)}
         </select></div><div><label htmlFor="retry-reason" style={label}>Reason</label><input id="retry-reason" style={field} value={retryReason} onChange={(event) => setRetryReason(event.target.value)} required /></div></div>
-        <button className="pfg-button" type="submit" style={{ marginTop: 12 }} disabled={busy || !retryNodeId || !retryReason}>{busy ? 'Requesting…' : 'Retry node'}</button>
+        <button className="pfg-button" type="submit" style={{ marginTop: 12 }} disabled={busy || !retryNodeId || !retryReason}>{busy ? copy.text('Requesting…', '正在请求…') : copy.text('Retry step', '重试步骤')}</button>
         <Message kind={retryFeedback?.kind}>{retryFeedback?.message}</Message>
       </form>
     </div></details> : null}
