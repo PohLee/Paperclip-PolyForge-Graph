@@ -1,3 +1,4 @@
+import { ownerCopy } from './owner-language.mjs';
 import { createHash } from 'node:crypto';
 import { currentCandidates } from '../core/engine.mjs';
 import { decisionOutcomes, runValidationDigest } from '../core/index.mjs';
@@ -14,7 +15,8 @@ export async function confirmationGateConfig(host, companyId, run, node) {
   return { ...configured, ownerId: project.ownerId, requireManifestCandidate: g2 };
 }
 
-export async function syncConfirmationGate({ host, companyId, run, node, engine, trustedActor, config, confirmation }) {
+export async function syncConfirmationGate({ host, companyId, run, node, engine, trustedActor, config, confirmation, locale = run.input.locale }) {
+  const copy = ownerCopy(locale);
   const issueId = run.input.paperclipIssueId;
   if (!issueId) throw new Error('Confirmation gate requires a Paperclip issue');
   const key = confirmation.documentKey ?? 'approval-manifest';
@@ -45,9 +47,9 @@ export async function syncConfirmationGate({ host, companyId, run, node, engine,
   if (!matchesCandidate && existing?.status !== 'rejected') return { status: 'waiting_manifest_candidate' };
   const card = existing
     ?? await host.issues.requestConfirmation(issueId, {
-      title: 'Approve ' + key, addresseeUserId: confirmation.ownerId, idempotencyKey: slot.key,
+      title: copy.title(node.id) ?? copy.text('Review this document version', '请核对这一版文档'), addresseeUserId: confirmation.ownerId, idempotencyKey: slot.key,
       resolverPolicy: 'human_only', continuationPolicy: 'none',
-      payload: { version: 1, target, prompt: 'Review the pinned revision before deciding.',
+      payload: { version: 1, target, prompt: copy.effect(node.id) + ' ' + copy.text('If you decline, explain why. Details', '如拒绝，请说明理由。详情') + ' · ' + key + '@' + revisionId,
         rejectRequiresReason: true, supersedeOnUserComment: false },
     }, companyId);
   const receipt = { status: card.status, interactionId: card.id, issueId, runId: run.id, runDigest, nodeId: node.id };

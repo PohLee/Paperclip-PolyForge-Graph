@@ -26,6 +26,7 @@ test('native Decision gathers candidate-bound human exception evidence', async (
     artifacts: [{ id: 'matrix-a', version: 'v2', kind: 'acceptance_matrix' }] } } };
   let questions, resolved;
   const host = { issues: { listInteractions: async () => [], askUserQuestions: async (_issue, card) => {
+    assert.equal(card.title, 'Review the acceptance evidence');
     questions = card.payload.questionSet.questions;
     return { id: 'interaction-a', status: 'resolved', resolvedByUserId: 'owner-a',
       result: { answers: [

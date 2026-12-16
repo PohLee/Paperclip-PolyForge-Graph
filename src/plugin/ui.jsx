@@ -1,3 +1,4 @@
+import { ownerCopy } from './owner-language.mjs';
 import React, { useEffect, useRef, useState } from 'react';
 import { usePluginAction, useHostContext, useHostNavigation, useHostLocation } from '@paperclipai/plugin-sdk/ui';
 import { GraphDiagram } from './ui-graph.jsx';
@@ -33,8 +34,9 @@ const graphInputHelp = {
   'system-architecture': 'Include system_id and architecture_brief. For a revision, reference the previous accepted architecture and its decision.',
   'code-delivery': 'Include implementation_candidate, delivery_target (repository, PR URL, full head SHA), required_checks and required_approvals. This records code delivery evidence.',
 };
-const title = (value) => graphNames[value] ?? String(value ?? '').replaceAll(/[-_]/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
-const statusText = (value) => String(value ?? 'pending').replaceAll('_', ' ');
+const copy = ownerCopy(globalThis.navigator?.language);
+const title = (value) => copy.title(value) ?? graphNames[value] ?? String(value ?? '').replaceAll(/[-_]/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+const statusText = (value) => copy.title(value) ?? String(value ?? 'pending').replaceAll('_', ' ');
 const statusTone = (value) => value === 'completed' || value === 'accepted' ? 'done'
   : value === 'paused' || value === 'awaiting_supervisor_review' || value === 'awaiting_self_review' || value === 'blocked' ? 'attention'
     : value === 'running' || value === 'woken' || value === 'ready' ? 'active' : value === 'rework_required' || value === 'failed' ? 'error' : 'quiet';
@@ -608,7 +610,7 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
       {current.length ? <div className="pfg-work-list">{current.map((node) => {
         const item = data.work?.find((entry) => entry.nodeId === node.id && entry.kind === 'blocked');
         return <div className="pfg-work-row" key={node.id}>
-          <span><strong>{title(node.id)}</strong><br /><span className="pfg-code">{node.id}</span>{node.purpose ? <><br /><span className="pfg-quiet">{node.purpose}</span></> : null}{item?.reason ? <><br /><span className="pfg-quiet">{item.reason}</span></> : null}</span>
+          <div><strong>{title(node.id)}</strong><details><summary>{copy.text('Details', '详情')}</summary><span className="pfg-code">{node.id}</span>{node.purpose && <p className="pfg-quiet">{node.purpose}</p>}</details>{item?.reason ? <><br /><span className="pfg-quiet">{item.reason}</span></> : null}</div>
           <Status value={item ? 'blocked' : run.nodeStates[node.id]?.status === 'pending' ? 'ready' : run.nodeStates[node.id]?.status} />
         </div>;
       })}</div> : !data.blocked?.length ? <p className="pfg-quiet">{hostActions.blocked ? 'Work is blocked by Pack host validation. See the explanation above.' : run.status === 'completed' ? 'All work in this run is complete.' : run.status === 'stopped' ? 'This run was stopped by a human decision. Previous node and dispatch records remain below.' : run.status === 'paused' ? 'This run is paused. See the decision or control record below.' : run.status === 'rework_required' ? 'This run requires rework. Previous work remains in the history below.' : 'No node is ready right now. Refresh to check for new work.'}</p> : null}
