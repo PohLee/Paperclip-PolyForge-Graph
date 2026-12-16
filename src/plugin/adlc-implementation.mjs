@@ -221,6 +221,7 @@ export function implementationServices(host, { companyId, run }, engineFor) {
       const model = rows[0]?.model;
       return model && model === selection.requested?.model ? { model, vendor: selection.vendor,
         ...(selection.identity && { identity: selection.identity }),
+        ...(selection.reviewTier && { reviewTier: selection.reviewTier }),
         ...(selection.diversity && { diversity: selection.diversity }) } : null;
     },
     async confirmDeveloperExecutions({ nodeId, assignments, actor }) {

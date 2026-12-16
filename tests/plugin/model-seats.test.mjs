@@ -5,6 +5,7 @@ import * as seatRules from '../../../PolyForge-Stacks/shared/adlc/product-method
 import { planModelSeats, seatUnavailable } from '../../src/plugin/model-seats.mjs';
 import { createSeatDispatch } from '../../src/plugin/seat-dispatch.mjs';
 import { reconcileSeatRuntime } from '../../src/plugin/seat-runtime.mjs';
+import { projectReviewRun } from '../../src/plugin/review-context.mjs';
 
 const agents = [
   { id: 'claude', adapterType: 'claude_local', adapterConfig: { model: 'default-claude' } },
@@ -224,6 +225,60 @@ test('the product council plans all three declared vendors together even with a 
   assert.equal(fallback.vendorCount, 2);
   project.modelIdentities['default-open'].version = '6';
   assert.equal((await resolve({ ...args, node: members[0] })).status, 'waiting_seats');
+});
+
+test('arena uses three vendors, two blind judges, then P2/P3/P4 and human escalation', async () => {
+  const graph = pack.graphs.find(g => g.id === 'requirements-baseline' && g.version === '0.1.4');
+  const ids = ['a','b','c','d','e'];
+  const pool = ids.map(id => ({ id, adapterType: 'opencode_local', adapterConfig: { model: id } }));
+  const project = { arenaAgentIds: ids, modelVendors: { a: 'X', b: 'Y', c: 'X', d: 'Y', e: 'Z' },
+    modelIdentities: Object.fromEntries(ids.map(id => [id, { family: id }])) };
+  const resolve = createSeatDispatch({ config: { get: async () => ({ adlcProjects: { project } }) },
+    agents: { list: listing(pool) }, manifest: { id: 'plugin' } }, seatRules);
+  const decisions = [];
+  let paused = false;
+  const engine = { listDecisions: async () => decisions, pauseRun: async () => { paused = true; },
+    recordDecision: async () => ({ at: new Date().toISOString() }) };
+  const run = { id: 'arena', input: { projectId: 'project' }, packId: 'adlc', graph };
+  const seat = id => resolve({ run, engine, companyId: 'company', config: {}, attempt: 1,
+    node: graph.nodes.find(n => n.id === id) });
+  assert.equal((await seat('judge')).selection.vendor, 'Z');
+  pool.pop();
+  for (const nodeId of ['candidate-a', 'candidate-b', 'judge', 'judge-peer']) {
+    const { selection } = await seat(nodeId);
+    assert.equal(selection.reviewTier, 'dual');
+    decisions.push({ type: 'model-seat-dispatch', actor: { kind: 'system' }, nodeId, evidence: [{ selection, attempt: 1 }] });
+  }
+  assert.deepEqual(decisions.map(d => d.evidence[0].selection.vendor), ['X','Y','X','Y']);
+  decisions.length = 0;
+  pool.pop();
+  assert.equal((await seat('judge')).selection.reviewTier, 'P2');
+  project.seats = { 'candidate-b': { model: 'b' }, 'candidate-a': { model: 'a' }, judge: { model: 'c' } };
+  assert.equal((await seat('judge')).selection.reviewTier, 'P3');
+  project.modelVendors.b = 'X';
+  assert.equal((await seat('judge')).selection.reviewTier, 'P4');
+  project.strictReviewVendors = true;
+  assert.equal((await seat('judge')).status, 'waiting_human');
+  assert.ok(paused);
+  project.strictReviewVendors = false;
+  project.modelIdentities.c = project.modelIdentities.a;
+  assert.equal((await seat('judge')).status, 'waiting_human');
+});
+
+test('projected judge packets expose only the rubric and anonymous content in opposite orders', () => {
+  const graph = pack.graphs.find(g => g.id === 'requirements-baseline' && g.version === '0.1.4');
+  const completed = output => ({ attempts: [{ actor: { executionId: 'hidden-session' }, output, evidence: ['hidden'] }] });
+  const run = { graph, id: 'arena', packId: 'adlc', input: { reviewModels: ['hidden'] }, nodeStates: {
+    'classify-scope': completed({ adlcProductMethods: { product_scope: { rubric: ['a','b','c'] } } }),
+    'candidate-a': completed({ draft_a: { text: 'text one', vendor: 'hidden' } }),
+    'candidate-b': completed({ draft_b: { text: 'text two', model: 'hidden' } }),
+    judge: completed({ arena_report: { feedback: 'hidden' } }),
+  } };
+  const first = projectReviewRun(run, 'judge'), peer = projectReviewRun(run, 'judge-peer');
+  assert.doesNotMatch(JSON.stringify([first,peer]), /hidden/);
+  assert.equal(first.input.left, peer.input.right);
+  assert.equal(first.input.right, peer.input.left);
+  assert.deepEqual(new Set([first.input.left, first.input.right]), new Set(['text one','text two']));
 });
 
 test('review planning searches all eligible assignments before relaxing vendor diversity', () => {

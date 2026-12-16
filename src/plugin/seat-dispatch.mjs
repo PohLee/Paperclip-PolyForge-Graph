@@ -1,5 +1,13 @@
 import { planModelSeats, seatUnavailable } from './model-seats.mjs';
 
+const arenaIds = ['candidate-a', 'candidate-b', 'judge', 'judge-peer'];
+
+export function arenaAgents(run, nodeId, project) {
+  if (run.packId !== 'adlc' || run.graph.id !== 'requirements-baseline' || !arenaIds.includes(nodeId) ||
+      !run.graph.nodes.some(node => node.id === 'judge-peer')) return [];
+  return Array.isArray(project?.arenaAgentIds) ? project.arenaAgentIds : [];
+}
+
 export function createSeatDispatch(host, rules) {
   return async function resolveSeat({ companyId, engine, run, node, config, attempt }) {
     if (run.packId !== 'adlc' && run.packId !== 'creative-team') return null;
@@ -17,7 +25,10 @@ export function createSeatDispatch(host, rules) {
     const codeCouncil = run.packId === 'adlc' && run.graph.id === 'implementation' && run.graph.version === '0.1.14' &&
       ['council-a','council-b','council-c'].includes(node.id);
     const codeMembers = codeCouncil ? { 'council-a': true, 'council-b': true, 'council-c': true } : undefined;
-    const group = standalone ? { [node.id]: true } : codeMembers ?? councilMembers ?? configuredGroup;
+    const arena = run.graph.id === 'requirements-baseline' && arenaIds.includes(node.id) &&
+      run.graph.nodes.some(member => member.id === 'judge-peer');
+    const arenaMembers = arena ? Object.fromEntries(arenaIds.map(id => [id, true])) : undefined;
+    const group = standalone ? { [node.id]: true } : arenaMembers ?? codeMembers ?? councilMembers ?? configuredGroup;
     if (!group) return { status: 'blocked', reason: 'Declared model seat has no project configuration' };
     if (!rules.resolveSeatOrder || !rules.checkSeatConstraints) return { status: 'blocked', reason: 'Installed Pack does not support model seats' };
     const declarations = Object.keys(group).map(nodeId =>
@@ -27,7 +38,8 @@ export function createSeatDispatch(host, rules) {
     const declaration = declarations.find(([nodeId]) => nodeId === node.id)[1];
     const seats = declarations.map(([nodeId, declaration]) => {
       const role = run.graph.nodes.find(item => item.id === nodeId)?.role;
-      const roleAgentIds = [config.roleBindings?.[run.packId + ':' + role], config.roleBindings?.[role]].filter(Boolean);
+      const roleAgentIds = [config.roleBindings?.[run.packId + ':' + role], config.roleBindings?.[role],
+        ...arenaAgents(run, nodeId, project)].filter(Boolean);
       const slot = project?.seats?.[nodeId] ?? project?.seats?.[declaration.name];
       const profileName = typeof slot === 'string' ? slot : slot?.profile ?? declaration.name;
       return { name: declaration.name, declaration, roleAgentIds,
@@ -61,7 +73,8 @@ export function createSeatDispatch(host, rules) {
       const excluded = new Set([...producers, ...(plan?.tickets ?? []).map(ticket => ticket.assignee)]);
       agents = agents.filter(agent => !excluded.has(agent.id));
     }
-    const plan = planModelSeats({ seats, agents, project, rules, pinned, failureBySeat });
+    const plan = planModelSeats({ seats, agents, project, rules, pinned, failureBySeat,
+      requirePeer: node.id === 'judge-peer' });
     const actor = { id: host.manifest.id, kind: 'system', roles: [] };
     if (!plan) {
       const waiting = await engine.recordDecision({
@@ -70,10 +83,12 @@ export function createSeatDispatch(host, rules) {
         idempotencyKey: 'seat-wait:' + JSON.stringify([run.id, node.id, attempt, run.resumeCount ?? 0]),
       });
       const status = seatUnavailable(declaration, Date.parse(waiting.at), Date.now());
-      if (status === 'escalate') await engine.pauseRun({ runId: run.id, actor,
-        reason: 'Model seat wait deadline elapsed for ' + declaration.name,
+      const pause = status === 'escalate' || (status === 'blocked' &&
+        (arena || seats.some(seat => seat.declaration.preferVendorOutside)));
+      if (pause && engine.pauseRun) await engine.pauseRun({ runId: run.id, actor,
+        reason: 'Independent model seats unavailable for ' + declaration.name + '. Review identities and resume.',
         idempotencyKey: 'seat-escalation:' + JSON.stringify([run.id, node.id, attempt, run.resumeCount ?? 0]) });
-      return { status: status === 'escalate' ? 'waiting_human' : status, reason: 'Model seat constraints could not be satisfied' };
+      return { status: pause && engine.pauseRun ? 'waiting_human' : status, reason: 'Model seat constraints could not be satisfied' };
     }
     return { selection: plan.find(item => item.name === declaration.name) };
   };

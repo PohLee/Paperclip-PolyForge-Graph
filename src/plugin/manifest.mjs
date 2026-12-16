@@ -65,6 +65,9 @@ const manifest = {
       githubApp: githubAppSchema,
       adlcProjects: { type: 'object', additionalProperties: {
         type: 'object', properties: { ...githubPublicationProjectProperties,
+          strictReviewVendors: { type: 'boolean', default: false },
+          arenaAgentIds: { type: 'array', uniqueItems: true, items: { type: 'string', minLength: 1 },
+            description: 'Additional agents authorized for product draft and blind judge seats only.' },
           modelIdentities: { type: 'object', description: 'Trusted model IDs mapped to canonical family and optional version for independent review.',
             additionalProperties: { type: 'object', required: ['family'], properties: { family: { type: 'string' }, version: { type: 'string' } } } },
         },

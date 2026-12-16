@@ -1,4 +1,5 @@
 import { supervisorReviewRequirements } from '../core/engine.mjs';
+import { modelSeatRules } from './trusted-pack-adapters.mjs';
 import { latestAttemptArtifacts, artifactBody } from '../core/artifact-output.mjs';
 
 const copy = value => structuredClone(value);
@@ -21,6 +22,22 @@ export function reviewPacket(run, nodeId, phase = 'work', { includeSupervisorReq
       subject: pr && { repository: pr.repository, pullNumber: pr.pullNumber, headSha: pr.headSha },
       requirementsAndConstraints: { contract_pins: copy(run.input.contract_pins) },
       note: 'Inspect the complete diff at this exact head. Submit independent findings before reading peer opinions.' };
+  }
+  if (phase === 'work' && run.graph.id === 'requirements-baseline' && run.packId === 'adlc' &&
+      run.graph.nodes.some(item => item.id === 'judge-peer')) {
+    if (nodeId === 'judge' || nodeId === 'judge-peer') {
+      const source = modelSeatRules.paperclipArenaSource(run);
+      return { schemaVersion: 1, reviewNodeId: nodeId, phase, freshContextRequired: true,
+        instruction: node.purpose, produces: node.produces, candidates: [], sourceArtifacts: [],
+        requirementsAndConstraints: modelSeatRules.blindArenaPacket(source, nodeId === 'judge-peer') };
+    }
+    if (nodeId === 'candidate-b') {
+      const scope = run.nodeStates['classify-scope'].attempts.at(-1).output;
+      return { schemaVersion: 1, reviewNodeId: nodeId, phase, freshContextRequired: true,
+        instruction: node.purpose, candidates: [], sourceArtifacts: [],
+        requirementsAndConstraints: { scope: copy(scope.adlcProductMethods?.product_scope ?? scope.scope_record),
+          accepted_intent: copy(run.input.accepted_intent) } };
+    }
   }
   const candidateIds = phase === 'supervisor' ? [nodeId] : node.independentOf;
   const candidates = candidateIds.map(id => {
