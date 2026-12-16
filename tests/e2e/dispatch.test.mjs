@@ -635,6 +635,7 @@ test('dispatch carries the parent project and strategy and instructs native agen
       assert.match(request.description, /isolated child checkouts start from the project base/);
       assert.match(request.description, /push or merge the changes and cite the accessible commit or ref/);
       assert.match(request.description, /call submit/);
+      assert.match(request.description, /Keep internal codes/);
       assert.match(request.description, /get_task_context and call_api with operationId "POST \/api\/plugins\/tools\/execute"/);
       assert.match(request.description, /tool to "plugin:graph-command"/);
       assert.match(request.description, /use activeTask\.id as parameters\.issueId/i);
@@ -1078,7 +1079,7 @@ test('supervisor issue starts with complete review arguments and focuses on inde
   assert.match(issue.description, /Check the data flow\.[\s\S]*Inspect pinned evidence\.[\s\S]*Maintain independent disposition\./);
   assert.doesNotMatch(issue.description, /private author|author-run|"selfReviews"|Producer architecture submission contract|Submit structured output|Long unrelated role guide/);
   assert.equal(issue.inheritExecutionWorkspaceFromIssueId, 'root');
-  const preceding = { ...effect.request, description: issue.description.replace(`\n\n${reviewOnly}\n\n`, '\n\n') };
+  const preceding = { ...effect.request, description: issue.description.split('\n\nFor every owner-facing update')[0].replace(`\n\n${reviewOnly}\n\n`, '\n\n') };
   assert.equal(effect.previous.filter(item => item.description === preceding.description).length, 1);
   const db = { namespace: 'plugin_test', execute: async () => ({ rowCount: 0 }),
     query: async () => [{ outcome: 'unknown', request: JSON.stringify(preceding) }] };
