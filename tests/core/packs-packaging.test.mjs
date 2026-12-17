@@ -58,6 +58,9 @@ async function fixture(root, marker, mergeProducers = []) {
   await write(join(root, 'shared/adlc/marker.txt'), marker);
   await write(join(root, 'shared/adlc/runtime/technical-workflow.mjs'), `export const checkModernizeBasis = () => '${marker}', checkCompatibilityProof = () => '${marker}';`);
   await write(join(root, 'shared/adlc/product-method-contracts.mjs'), `export const marker = '${marker}';`);
+  await write(join(root, 'shared/adlc/scheduling/index.mjs'), `export const marker = '${marker}';`);
+  await write(join(root, 'shared/adlc/efficiency/index.mjs'), `export const marker = '${marker}';`);
+  await write(join(root, 'shared/adlc/continuity/index.mjs'), `export const marker = '${marker}';`);
   await write(join(root, 'shared/adlc/index.mjs'), `import { readFileSync } from 'node:fs';
     const marker = readFileSync(new URL('./marker.txt', import.meta.url), 'utf8');
     export const pack = ${JSON.stringify(adlc)};
@@ -99,7 +102,9 @@ test('selected Pack root supplies manifest, snapshot, digests and executable ada
   await build({ entryPoints: ['src/plugin/worker.mjs'], outfile: join(out, 'dist/worker.js'), bundle: true, packages: 'bundle', platform: 'node', format: 'esm', logLevel: 'silent',
     plugins: [compiledTrustedPackImportPlugin('./trusted-pack-adapters.mjs')], define: snapshotDefine });
   const manifest = (await import(pathToFileURL(join(out, 'dist/manifest.js')).href)).default;
-  const { trustedPackAdapters: adapters, mergeProducers, modelSeatRules, checkModernizeBasis, checkCompatibilityProof } = await import(pathToFileURL(join(out, 'dist/trusted-pack-adapters.mjs')).href);
+  const { trustedPackAdapters: adapters, mergeProducers, modelSeatRules, schedulingKernel, continuityKernel, checkModernizeBasis, checkCompatibilityProof } = await import(pathToFileURL(join(out, 'dist/trusted-pack-adapters.mjs')).href);
+  assert.equal(schedulingKernel.marker, 'from-B');
+  assert.equal(continuityKernel.marker, 'from-B');
   assert.deepEqual(mergeProducers, fixtureBProducers);
   assert.equal(checkModernizeBasis(), 'from-B');
   assert.equal(checkCompatibilityProof(), 'from-B');
@@ -118,9 +123,18 @@ test('selected Pack root supplies manifest, snapshot, digests and executable ada
   const probe = join(dir, 'probe.mjs');
   async function importFromSelectedPack(name) {
     await write(probe, `import '../../../PolyForge-Stacks/shared/adlc/${name}.mjs';`);
-    return build({ entryPoints: [probe], write: false, bundle: true, logLevel: 'silent', plugins: [trustedPackImportPlugin(b, probe)] });
+    return build({ entryPoints: [probe], write: false, bundle: true, metafile: true, logLevel: 'silent', plugins: [trustedPackImportPlugin(b, probe)] });
   }
+  const efficiencyBundle = await importFromSelectedPack('efficiency/index');
+  assert.ok(Object.keys(efficiencyBundle.metafile.inputs).some(path => resolve(path) === join(b, 'shared/adlc/efficiency/index.mjs')));
+  for (const path of ['efficiency/controls/fault', 'efficiency/fixtures/sample', 'efficiency/properties/check', 'efficiency/internal']) {
+    await assert.rejects(importFromSelectedPack(path), /Unrecognized/);
+  }
+  await write(probe, `import '../../../PolyForge-Stacks/shared/adlc/efficiency/index.mjs';`);
+  await assert.rejects(build({ entryPoints: [probe], write: false, bundle: true, logLevel: 'silent', plugins: [trustedPackImportPlugin(b)] }), /Unrecognized/);
   await assert.rejects(importFromSelectedPack('unlisted-module'), /Unrecognized|Unapproved|Unmapped|Unexpected|Unknown/i);
+  await assert.rejects(importFromSelectedPack('scheduling/controls/fault'), /Unrecognized/);
+  await assert.rejects(importFromSelectedPack('scheduling/admission'), /Unrecognized/);
   await rm(join(b, 'shared/adlc/product-method-contracts.mjs'));
   await assert.rejects(importFromSelectedPack('product-method-contracts'), /product-method-contracts/);
   const truncated = structuredClone(source.snapshot); truncated.packs.pop();

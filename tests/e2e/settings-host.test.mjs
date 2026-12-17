@@ -1,10 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCompanyApi } from '../../src/plugin/company-api.mjs';
-import { mappingSuggestions, settingsRoles, validateSettings } from '../../src/plugin/settings.mjs';
+import { mappingSuggestions, settingsRoles, validateSettings, validateSchedulingPolicy } from '../../src/plugin/settings.mjs';
 import { DELIVERY_LIMITS } from '../../src/core/delivery-limits.mjs';
 
 const catalog = [{ id: 'adlc', version: '1.0.0', roles: { maker: { name: 'Maker' } } }];
+test('scheduling policy validation checks bounds and trusted authority', () => {
+  assert.equal(validateSchedulingPolicy({ policy: { maxAgentsPerProject: 2 }, authority: { projectOwner: true } }).change, 'lower');
+  assert.throws(() => validateSchedulingPolicy({ policy: { maxAgentsPerProject: 0 }, authority: { projectSettings: true } }), /Invalid policy/);
+  assert.throws(() => validateSchedulingPolicy({ policy: { maxAgentsPerProject: 4 }, authority: { projectOwner: true } }), /Project settings authority/);
+  assert.throws(() => validateSchedulingPolicy({ policy: {}, authority: {} }), /Project owner authority/);
+  assert.equal(validateSchedulingPolicy({ policy: { maxAgentsPerProject: 4 }, authority: { projectSettings: true } }).change, 'raise');
+});
+test('company settings cannot silently discard scheduling changes', async () => {
+  const f = fixture();
+  await assert.rejects(f.call({ scheduling: { project: { maxAgentsPerProject: 1 } } }), /scheduling settings are unavailable/);
+  assert.equal(f.decisions.length, 0);
+});
 function fixture(initial = {}) {
   let config = { revision: 1, roleBindings: {}, userRoles: {}, defaultMode: 'manual', deliveryLimits: { ...DELIVERY_LIMITS }, ...initial };
   const decisions = [];

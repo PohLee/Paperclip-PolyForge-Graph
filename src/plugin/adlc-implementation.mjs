@@ -302,6 +302,29 @@ export function implementationServices(host, { companyId, run }, engineFor) {
   };
 }
 
+// Scheduled runs cannot use the legacy merge path until the host can derive
+// candidate-bound obligation receipts and independent review identities.
+export function assertSchedulingApplyReady(run, durableScheduled = false) {
+  const graph = run?.graph;
+  if (durableScheduled || run?.scheduling || graph?.compatibility?.requiredCapabilities?.['delivery-scheduling'] ||
+      graph?.id === 'implementation-continue' || graph?.id === 'implementation' && graph.version === '0.2.0')
+    throw new Error('Scheduled candidate obligation verification is unavailable');
+}
+// Follow the host-persisted run lineage as well as reservations: a continuation
+// cannot discard its parent's scheduling state to regain the legacy merge path.
+export async function assertSchedulingLineageReady(db, companyId, run, runs) {
+  const seen = new Set();
+  for (let current = run; current; ) {
+    if (!current.id || seen.has(current.id)) throw new Error('Scheduled candidate obligation verification is unavailable');
+    seen.add(current.id);
+    const capacity = await db.query('SELECT entry_id FROM ' + table(db.namespace, 'graph_capacity_entry') + " WHERE company_id=$1 AND request->>'runId'=$2 LIMIT 1", [companyId, current.id]);
+    const units = await db.query('SELECT unit_id FROM ' + table(db.namespace, 'graph_unit_dispatch') + ' WHERE company_id=$1 AND graph_run_id=$2 LIMIT 1', [companyId, current.id]);
+    assertSchedulingApplyReady(current, capacity.length > 0 || units.length > 0);
+    if (!current.parentRunId) break;
+    current = runs[current.parentRunId];
+    if (!current) throw new Error('Scheduled candidate obligation verification is unavailable');
+  }
+}
 export async function executeImplementationRequests({ host, engineFor, resolveAdapter, runtimeBindingError }) {
   const queue = table(host.db.namespace, 'adlc_merge_requests');
   const rows = await host.db.query('SELECT * FROM ' + queue +
@@ -318,6 +341,7 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
         const state = await new PaperclipStore(host.db, companyId).read();
         const run = state?.runs[runId];
         if (!run) throw new Error('Unknown run');
+        await assertSchedulingLineageReady(host.db, companyId, run, state.runs);
         const config = await host.config.get(companyId);
         const settings = config?.adlcProjects?.[run.input.projectId];
         if (settings?.implementationMergeEnabled !== true || settings.githubAccess === 'paperclip') return null;

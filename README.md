@@ -10,6 +10,8 @@ Core 0.6.0 adds validated request triage and follow-up links, acyclic ticket pla
 
 Core 0.7.0 adds optional technical design, comprehension, multi-axis audit and pinned-code drift contracts. The design gate requires each finding's disposition; implementation can reference the accepted design version. The host authenticates fresh review sessions, source reads, the repository SHA and code observations. See the [ADLC evidence contracts](https://github.com/PohLee/PolyForge-Stacks/blob/main/shared/adlc/policies/evidence.md).
 
+Delivery scheduling is under development and remains disabled pending the paired release and verified project baseline. See the [delivery optimization index](docs/delivery-optimization.md).
+
 ## Install into an existing Paperclip instance
 
 Use Node.js 24.11 or newer, npm, and Git. On Windows, run the commands in Git Bash. The Paperclip server must be able to read the checkout, and its CLI profile must have permission to install plugins.

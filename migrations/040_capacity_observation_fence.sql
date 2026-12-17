@@ -1,0 +1,1 @@
+CREATE TRIGGER capacity_execution_observation_fence AFTER INSERT OR UPDATE OR DELETE ON plugin_polyforge_graph_ff7d84e8bb.graph_execution_observation FOR EACH ROW EXECUTE FUNCTION plugin_polyforge_graph_ff7d84e8bb.bump_capacity_hold_revision();
