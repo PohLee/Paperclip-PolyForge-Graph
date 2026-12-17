@@ -1,3 +1,4 @@
+import { escalationRisk } from './risk-brief.mjs';
 import { activeDispatchAttempt, nextAttemptNumber, nodeAttemptNumber } from './node-attempt.mjs';
 import { selfReviewKey } from './self-review-receipt.mjs';
 import { contractHistory } from './contract-history.mjs';
@@ -962,6 +963,7 @@ export class GraphEngine {
       if (goalContext) runInput.goalContext = copy(goalContext);
       const run = {
         id: randomUUID(), status: 'running', packId, packVersion, graph: copy(graph), pack: copy(pack), mode,
+        ...(packId === 'adlc' && runInput.paperclipIssueId && { riskBriefVersion: 1 }),
         input: runInput, goalContext: copy(goalContext), parentRunId: parentRun?.id ?? null,
         startedBy: identity, startedAt: this.now(), updatedAt: this.now(),
         nodeStates: Object.fromEntries(graph.nodes.map((node) => [node.id, { status: 'pending', attempts: [] }])),
@@ -1692,8 +1694,9 @@ export class GraphEngine {
     return this.#change(idempotencyKey && `escalate:${runId}:${nodeId}:${idempotencyKey}`, (state) => {
       const { run, node } = this.#node(state, runId, nodeId, identity);
       if (node.type !== 'decision') throw new Error('Only a decision node can escalate');
+      const riskBrief = escalationRisk(run, node, evidence);
       const record = decisionRecord(state, run, identity, { type: node.decisionType ?? nodeId, status: 'escalated', reason, evidence, options, nodeId }, this.now);
-      run.pendingHuman = { kind: 'decision', nodeId, escalationDecisionId: record.id };
+      run.pendingHuman = { kind: 'decision', nodeId, escalationDecisionId: record.id, ...(riskBrief && { riskBrief }) };
       run.status = 'paused'; run.updatedAt = this.now();
       audit(state, 'decision.waiting_human', { runId, nodeId, decisionId: record.id }, this.now);
       return { run: copy(run), decision: copy(record) };
