@@ -1,3 +1,4 @@
+import { ownerCopy } from './owner-language.mjs';
 import { humanGateOutcomes, runValidationDigest } from '../core/index.mjs';
 import { createHash } from 'node:crypto';
 import { cardSlot, createDecisionHandoff } from './decision-handoff.mjs';
@@ -9,7 +10,8 @@ const answer = (answers, id) => answers.find((item) => item.questionId === id);
 const answerText = (answers, id) => answer(answers, id)?.otherText ?? answer(answers, id)?.text ?? '';
 const refs = (artifacts) => artifacts.map((item) => ({ artifactId: item.id, version: item.version }));
 
-function contractQuestions(run, node, existingEvidence) {
+function contractQuestions(run, node, existingEvidence, copy) {
+  const prompt = (original, en, zh) => copy ? copy.text(en, zh) : original;
   const questions = [], build = (answers, outcome) => {
     const evidence = [], artifacts = [];
     for (const [index, kind] of (run.pack.decisionRules?.find((rule) => rule.type ===
@@ -54,24 +56,24 @@ function contractQuestions(run, node, existingEvidence) {
   const rule = run.pack.decisionRules?.find((item) => item.type === (node.decisionType ?? node.id) && item.mode === run.mode);
   for (const [index, kind] of (rule?.requiredEvidence ?? []).entries()) {
     if (!hasComplete(kind)) questions.push({ id: `evidence-${index}`,
-      prompt: `Evidence for ${kind} (refer to the pinned candidate)`, required: true, answerMode: 'text' });
+      prompt: prompt(`Evidence for ${kind} (refer to the pinned candidate)`, `What evidence supports this version? (${kind})`, `请说明支持这一版的依据（${kind}）`), required: true, answerMode: 'text' });
   }
   if (node.decisionContract?.type === 'acceptance-proof') {
     const source = run.nodeStates[node.decisionContract.sourceNode];
     for (const [index, row] of (source?.output?.criteria ?? []).filter((item) => item.result === 'unverified').entries()) {
-      questions.push({ id: `exception-reason-${index}`, prompt: `Exception reason for ${row.id}, if accepting`, required: false, answerMode: 'text' },
-        { id: `exception-risk-${index}`, prompt: `Known risk for ${row.id}, if accepting`, required: false, answerMode: 'text' });
+      questions.push({ id: `exception-reason-${index}`, prompt: prompt(`Exception reason for ${row.id}, if accepting`, `Why accept ${row.id} without verification?`, `若接受尚未验证的 ${row.id}，请说明原因`), required: false, answerMode: 'text' },
+        { id: `exception-risk-${index}`, prompt: prompt(`Known risk for ${row.id}, if accepting`, `What risks remain for ${row.id}?`, `接受 ${row.id} 后还存在哪些风险？`), required: false, answerMode: 'text' });
     }
   }
   if (node.decisionContract?.type === 'technical-design-approval') {
     const source = run.nodeStates[node.decisionContract.sourceNode];
     for (const [index, finding] of (source?.output?.findings ?? []).entries()) questions.push(
-      { id: `finding-status-${index}`, prompt: `Disposition for ${finding.id}, if accepting`, required: false,
-        answerMode: 'single_select', options: [{ id: 'resolved', label: 'Resolved' }, { id: 'accepted-risk', label: 'Accept risk' }] },
-      { id: `finding-reason-${index}`, prompt: `Reason for ${finding.id}`, required: false, answerMode: 'text' },
-      { id: `finding-proof-${index}`, prompt: `Resolution proof for ${finding.id}, if resolved`, required: false, answerMode: 'text' });
+      { id: `finding-status-${index}`, prompt: prompt(`Disposition for ${finding.id}, if accepting`, `How was ${finding.id} handled?`, `如何处理 ${finding.id}？`), required: false,
+        answerMode: 'single_select', options: [{ id: 'resolved', label: prompt('Resolved', 'Resolved', '已解决') }, { id: 'accepted-risk', label: prompt('Accept risk', 'Accept risk', '接受风险') }] },
+      { id: `finding-reason-${index}`, prompt: prompt(`Reason for ${finding.id}`, `Why was ${finding.id} handled this way?`, `请说明这样处理 ${finding.id} 的原因`), required: false, answerMode: 'text' },
+      { id: `finding-proof-${index}`, prompt: prompt(`Resolution proof for ${finding.id}, if resolved`, `What shows that ${finding.id} was resolved?`, `如已解决 ${finding.id}，请提供依据`), required: false, answerMode: 'text' });
   }
-  if (node.selection) questions.push({ id: 'selected-artifact', prompt: 'Pinned artifact to select, if accepting',
+  if (node.selection) questions.push({ id: 'selected-artifact', prompt: prompt('Pinned artifact to select, if accepting', 'Which version do you accept?', '你接受哪个版本？'),
     required: false, answerMode: 'single_select', options: candidateArtifacts.map((item) =>
       ({ id: `${item.id}@${item.version}`, label: `${item.id}@${item.version}` })) });
   return { questions, build };
@@ -85,7 +87,11 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
   if (!rootIssueId || run.status !== 'paused') return [];
   const setup = await control.getSetup();
   const projectId = run.input?.projectId;
-  const projectOwner = projectId ? (await host.config?.get(companyId))?.adlcProjects?.[projectId]?.ownerId : null;
+  const settings = await host.config?.get(companyId);
+  const project = settings?.adlcProjects?.[projectId];
+  const projectOwner = project?.ownerId;
+  const locale = project?.ownerLocale ?? run.input.locale ?? settings?.ownerLocale;
+  const copy = ownerCopy(locale);
   const addresseeUserId = projectOwner || setup.organization?.board?.id;
   if (!addresseeUserId) return [];
   const choices = [];
@@ -93,7 +99,7 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
     const node = run.graph.nodes.find((item) => item.id === run.pendingHuman.nodeId);
     const confirmation = await confirmationGateConfig(host, companyId, run, node);
     if (confirmation) {
-      const result = await syncConfirmationGate({ host, companyId, run, node, engine, trustedActor, config, confirmation });
+      const result = await syncConfirmationGate({ host, companyId, run, node, engine, trustedActor, config, confirmation, locale });
       if (result.consumed) await dispatchReady(companyId, engine, run.id, config);
       return [{ ...result, kind: 'decision', requestId: run.pendingHuman.escalationDecisionId, url: '/issues/' + rootIssueId }];
     }
@@ -101,25 +107,25 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
       .find((item) => item.id === run.pendingHuman.escalationDecisionId);
     choices.push({ key: `gate:${run.pendingHuman.nodeId}:${run.pendingHuman.escalationDecisionId}`,
       kind: 'decision', requestId: run.pendingHuman.escalationDecisionId,
-      nodeId: node.id, node, escalation, title: `Graph Decision · ${node.id}`,
+      nodeId: node.id, node, escalation,
       options: humanGateOutcomes(run, node).map((id) => ({ id, label: id })),
       candidateRefs: (node.candidateNodes ?? []).flatMap((id) => run.nodeStates[id]?.artifacts ?? []) });
   }
   if (run.pendingHuman?.kind === 'rework_limit') choices.push({
     key: `rework:${run.pendingHuman.nodeId}:${run.pendingHuman.decisionId}`,
     kind: 'rework_limit', requestId: run.pendingHuman.decisionId,
-    nodeId: run.pendingHuman.nodeId, title: 'Rework limit Decision',
+    nodeId: run.pendingHuman.nodeId,
     options: [{ id: 'continue', label: 'Continue rework' }, { id: 'stop', label: 'Stop work' }], candidateRefs: [],
   });
   for (const conflict of run.conflicts?.filter((item) => item.status === 'waiting_human') ?? []) choices.push({
     key: `conflict:${conflict.id}`, kind: 'conflict', requestId: conflict.id, conflictId: conflict.id,
     conflict,
-    nodeId: conflict.nodeId, title: 'CPO / CTO Decision',
+    nodeId: conflict.nodeId,
     options: conflict.options.map((item) => ({ id: item.id, label: item.label ?? item.id })),
     candidateRefs: [],
   });
   if (run.takeover) choices.push({ key: `takeover:${run.takeover.id}`, kind: 'takeover', requestId: run.takeover.id,
-    takeoverId: run.takeover.id, nodeId: run.takeover.nodeId, title: 'Human takeover Decision',
+    takeoverId: run.takeover.id, nodeId: run.takeover.nodeId,
     options: [{ id: 'resume', label: 'Resume agents' }, { id: 'stop', label: 'Stop work' }], candidateRefs: [],
   });
   if (!choices.length) return [];
@@ -150,18 +156,24 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
       generations.find(({ version, card }) => card && (version === projectedVersion || sameOptions(card)));
     let version = selected?.version ?? projectedVersion;
     const reuseOlder = version !== projectedVersion;
+    const subject = choice.node ? choice.nodeId : choice.kind;
+    const title = copy.title(subject) ?? choice.node?.label ?? copy.text('Review this request', '请评审这项请求');
+    const options = choice.conflict || !copy.title(subject) ? choice.options
+      : choice.options.map(item => copy.option(item, subject));
+    // Keep the original questions in versionInput so language changes never reissue a decision.
+    const displayed = choice.node ? contractQuestions(run, choice.node, choice.escalation?.evidence ?? [], copy) : null;
     const cardForVersion = (selectedVersion) => handoff.card(rootIssueId, { interactions, idempotencyKey: `${prefix}${selectedVersion}`,
-      title: choice.title,
-      summary: `Graph ${run.graph.id}, node ${choice.nodeId}`,
+      title,
+      summary: copy.effect(subject, options),
       addresseeUserId,
-      payload: { version: 1, title: choice.title, submitLabel: 'Record Decision',
+      payload: { version: 1, title, submitLabel: copy.text('Record decision', '提交决定'),
         questionSet: { schema: 'paperclip.question_set.v1',
-          description: choice.candidateRefs.length ? `Pinned candidates: ${choice.candidateRefs.map((ref) => `${ref.id}@${ref.version}`).join(', ')}` : undefined,
+          description: copy.text('Details', '详情') + ' · ' + run.graph.id + ' / ' + choice.nodeId + (choice.candidateRefs.length ? ` · ${choice.candidateRefs.map((ref) => `${ref.id}@${ref.version}`).join(', ')}` : ''),
           questions: [
-            { id: 'choice', prompt: 'Choose the next step', required: true, answerMode: 'single_select',
-              options: choice.options },
-            { id: 'reason', prompt: 'Why?', required: true, answerMode: 'text' },
-            ...(contract?.questions ?? []),
+            { id: 'choice', prompt: copy.text('Choose the next step', '请选择下一步'), required: true, answerMode: 'single_select',
+              options },
+            { id: 'reason', prompt: copy.text('Why?', '请说明理由'), required: true, answerMode: 'text' },
+            ...(displayed?.questions ?? []),
           ] },
       },
     });

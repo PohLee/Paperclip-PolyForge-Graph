@@ -7,7 +7,7 @@ import { cardSlot } from '../../src/plugin/decision-handoff.mjs';
 
 test('requests the current manifest revision and consumes only the configured owner response', async () => {
   const node = { id: 'requirements-gate', type: 'decision', role: 'cpo', candidateNodes: ['prepare-g2'], candidateKinds: ['approval_manifest'], decisionType: 'requirements-acceptance' };
-  const run = { id: 'run', status: 'running', mode: 'manual', input: { projectId: 'project', paperclipIssueId: 'issue' },
+  const run = { id: 'run', status: 'running', mode: 'manual', input: { projectId: 'project', paperclipIssueId: 'issue', locale: 'zh-CN' },
     graph: { id: 'requirements-baseline', version: '0.1.2', nodes: [node], edges: [
       { from: node.id, to: 'yes', when: 'accept' },
       { from: node.id, to: 'hold', when: 'hold' },
@@ -19,6 +19,8 @@ test('requests the current manifest revision and consumes only the configured ow
       documents: { get: async () => ({ id: 'manifest', latestRevisionId: revision }) },
       listInteractions: async () => cards,
       requestConfirmation: async (_issue, input) => {
+        assert.equal(input.title, '确认产品需求和验收标准');
+        assert.match(input.payload.prompt, /不会启动开发/);
         assert.equal(input.resolverPolicy, 'human_only');
         assert.equal(input.payload.target.revisionId, revision);
         const card = { ...input, id: revision, kind: 'request_confirmation', status: 'pending' };

@@ -63,11 +63,13 @@ const manifest = {
     type: 'object',
     properties: {
       githubApp: githubAppSchema,
+      ownerLocale: { type: 'string', description: 'Default language for owner cards (zh or en).' },
       adlcProjects: { type: 'object', additionalProperties: {
         type: 'object', properties: { ...githubPublicationProjectProperties,
           strictReviewVendors: { type: 'boolean', default: false },
           arenaAgentIds: { type: 'array', uniqueItems: true, items: { type: 'string', minLength: 1 },
             description: 'Additional agents authorized for product draft and blind judge seats only.' },
+          ownerLocale: { type: 'string', description: 'Language for new owner decision cards (zh or en).' },
           modelIdentities: { type: 'object', description: 'Trusted model IDs mapped to canonical family and optional version for independent review.',
             additionalProperties: { type: 'object', required: ['family'], properties: { family: { type: 'string' }, version: { type: 'string' } } } },
         },

@@ -312,3 +312,7 @@ with `extract`. A new plan has its own run ID and pinned base commit.
 With ADLC `implementation@0.1.14`, Paperclip dispatches three independent child assignments when the integrated project PR has completed its independent implementation review. Configure the CTO, QA and security reviewer role bindings and model inventory for `council-a`, `council-b` and `council-c`. Each seat receives the pinned PR and contracts. The dispatcher excludes implementation authors and the preceding independent reviewer. Missing eligible seats use the graph's existing seat-wait and escalation policy.
 
 Configure the project GitHub App with pull-request write access to the bound repository. The publisher submits one comment review containing all three opinions and records its receipt for implementation acceptance. A standalone PolyForge agent harness accepts an explicit chat request using `jury` or `juries`. Use `PolyForge Juries GitHub PR#12` for the current PR head or `PolyForge Juries <run-id>` for a specific implementation run. Existing graph versions keep their original dispatch paths.
+
+## Owner-facing decisions
+
+Agents use the language of the owner’s message. Native decision and confirmation cards use adlcProjects[projectId].ownerLocale, then the run input locale, then the instance ownerLocale (zh or en, with English fallback). Company decisions use the instance setting. The run view uses browser language for supported labels. Evidence, custom choices and technical fields retain their original text. Existing cards keep their original wording.
