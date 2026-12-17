@@ -227,7 +227,7 @@ test('the product council plans all three declared vendors together even with a 
   assert.equal((await resolve({ ...args, node: members[0] })).status, 'waiting_seats');
 });
 
-test('arena uses three vendors, two blind judges, then P2/P3/P4 and human escalation', async () => {
+test('arena uses three vendors, P2 blind judges, then P3/P4/P5 and P6 human escalation', async () => {
   const graph = pack.graphs.find(g => g.id === 'requirements-baseline' && g.version === '0.1.4');
   const ids = ['a','b','c','d','e'];
   const pool = ids.map(id => ({ id, adapterType: 'opencode_local', adapterConfig: { model: id } }));
@@ -242,24 +242,27 @@ test('arena uses three vendors, two blind judges, then P2/P3/P4 and human escala
   const run = { id: 'arena', input: { projectId: 'project' }, packId: 'adlc', graph };
   const seat = id => resolve({ run, engine, companyId: 'company', config: {}, attempt: 1,
     node: graph.nodes.find(n => n.id === id) });
-  assert.equal((await seat('judge')).selection.vendor, 'Z');
+  const first = (await seat('judge')).selection;
+  assert.equal(first.vendor, 'Z');
+  assert.equal(first.reviewTier, 'P1');
   pool.pop();
   for (const nodeId of ['candidate-a', 'candidate-b', 'judge', 'judge-peer']) {
     const { selection } = await seat(nodeId);
-    assert.equal(selection.reviewTier, 'dual');
+    assert.equal(selection.reviewTier, 'P2');
     decisions.push({ type: 'model-seat-dispatch', actor: { kind: 'system' }, nodeId, evidence: [{ selection, attempt: 1 }] });
   }
   assert.deepEqual(decisions.map(d => d.evidence[0].selection.vendor), ['X','Y','X','Y']);
   decisions.length = 0;
   pool.pop();
-  assert.equal((await seat('judge')).selection.reviewTier, 'P2');
-  project.seats = { 'candidate-b': { model: 'b' }, 'candidate-a': { model: 'a' }, judge: { model: 'c' } };
   assert.equal((await seat('judge')).selection.reviewTier, 'P3');
-  project.modelVendors.b = 'X';
+  project.seats = { 'candidate-b': { model: 'b' }, 'candidate-a': { model: 'a' }, judge: { model: 'c' } };
   assert.equal((await seat('judge')).selection.reviewTier, 'P4');
+  project.modelVendors.b = 'X';
+  assert.equal((await seat('judge')).selection.reviewTier, 'P5');
   project.strictReviewVendors = true;
   assert.equal((await seat('judge')).status, 'waiting_human');
   assert.ok(paused);
+  assert.equal((await seat('judge')).reviewTier, 'P6');
   project.strictReviewVendors = false;
   project.modelIdentities.c = project.modelIdentities.a;
   assert.equal((await seat('judge')).status, 'waiting_human');

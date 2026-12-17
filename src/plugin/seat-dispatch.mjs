@@ -79,7 +79,7 @@ export function createSeatDispatch(host, rules) {
     if (!plan) {
       const waiting = await engine.recordDecision({
         type: 'model-seat-unavailable', status: 'pending', runId: run.id, nodeId: node.id, actor,
-        reason: 'Model seat constraints could not be satisfied',
+        reason: (arena ? 'P6: ' : '') + 'Model seat constraints could not be satisfied',
         idempotencyKey: 'seat-wait:' + JSON.stringify([run.id, node.id, attempt, run.resumeCount ?? 0]),
       });
       const status = seatUnavailable(declaration, Date.parse(waiting.at), Date.now());
@@ -88,7 +88,7 @@ export function createSeatDispatch(host, rules) {
       if (pause && engine.pauseRun) await engine.pauseRun({ runId: run.id, actor,
         reason: 'Independent model seats unavailable for ' + declaration.name + '. Review identities and resume.',
         idempotencyKey: 'seat-escalation:' + JSON.stringify([run.id, node.id, attempt, run.resumeCount ?? 0]) });
-      return { status: pause && engine.pauseRun ? 'waiting_human' : status, reason: 'Model seat constraints could not be satisfied' };
+      return { status: pause && engine.pauseRun ? 'waiting_human' : status, ...(arena && { reviewTier: 'P6' }), reason: 'Model seat constraints could not be satisfied' };
     }
     return { selection: plan.find(item => item.name === declaration.name) };
   };

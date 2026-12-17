@@ -75,7 +75,8 @@ export function planModelSeats({ seats, agents, project = {}, rules, pinned = {}
   const peer = requirePeer ? -1 : seats.findIndex(seat => seat.name === 'judge-peer');
   const teams = rules.reviewAssignments ? rules.reviewAssignments(options, peer) : assignments(0, []);
   if (seats.some(seat => seat.declaration.distinctVendor) && rules.selectReviewTeam) {
-    return rules.selectReviewTeam(teams, valid, { strictReviewVendors: project.strictReviewVendors });
+    return rules.selectReviewTeam(teams, valid, { strictReviewVendors: project.strictReviewVendors,
+      vendorLimit: new Set(options.flat().map(row => row.vendor)).size });
   }
   for (const team of teams) if (valid(team)) return team;
   return null;
