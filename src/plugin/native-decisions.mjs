@@ -1,3 +1,4 @@
+import { riskSummary } from '../core/risk-brief.mjs';
 import { ownerCopy } from './owner-language.mjs';
 import { humanGateOutcomes, runValidationDigest } from '../core/index.mjs';
 import { createHash } from 'node:crypto';
@@ -162,13 +163,14 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
       : choice.options.map(item => copy.option(item, subject));
     // Keep the original questions in versionInput so language changes never reissue a decision.
     const displayed = choice.node ? contractQuestions(run, choice.node, choice.escalation?.evidence ?? [], copy) : null;
+    const risk = choice.node && run.pendingHuman?.riskBrief;
     const cardForVersion = (selectedVersion) => handoff.card(rootIssueId, { interactions, idempotencyKey: `${prefix}${selectedVersion}`,
       title,
       summary: copy.effect(subject, options),
       addresseeUserId,
       payload: { version: 1, title, submitLabel: copy.text('Record decision', '提交决定'),
         questionSet: { schema: 'paperclip.question_set.v1',
-          description: copy.text('Details', '详情') + ' · ' + run.graph.id + ' / ' + choice.nodeId + (choice.candidateRefs.length ? ` · ${choice.candidateRefs.map((ref) => `${ref.id}@${ref.version}`).join(', ')}` : ''),
+          description: (risk ? riskSummary(risk, locale) + '\n\n' : '') + copy.text('Details', '详情') + ' · ' + run.graph.id + ' / ' + choice.nodeId + (choice.candidateRefs.length ? ` · ${choice.candidateRefs.map((ref) => `${ref.id}@${ref.version}`).join(', ')}` : ''),
           questions: [
             { id: 'choice', prompt: copy.text('Choose the next step', '请选择下一步'), required: true, answerMode: 'single_select',
               options },

@@ -1,3 +1,4 @@
+import { riskSummary } from '../core/risk-brief.mjs';
 import { ownerCopy } from './owner-language.mjs';
 import React, { useEffect, useRef, useState } from 'react';
 import { usePluginAction, useHostContext, useHostNavigation, useHostLocation } from '@paperclipai/plugin-sdk/ui';
@@ -554,6 +555,7 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
 
     {needsAction && issueId ? <section className="pfg-section" aria-label="Human decision">
       <h3>{actionTitle}</h3>
+      {pendingHuman?.riskBrief && <p style={{ whiteSpace: 'pre-wrap' }}>{riskSummary(pendingHuman.riskBrief, globalThis.navigator?.language)}</p>}
       {operation === 'resolve-human-gate' && <p>{copy.effect(actionNode?.id, outcomes.map(id => ({ id, label: outcomeLabel(id) })))}</p>}
       <ReviewGuide candidate={candidate} choices={outcomes.map(outcomeLabel)} />
       {operation === 'resolve-conflict' && waitingConflict ? <ConflictDossier conflict={waitingConflict} /> : null}

@@ -318,3 +318,45 @@ Configure the project GitHub App with pull-request write access to the bound rep
 ## Owner-facing decisions
 
 Agents use the language of the owner’s message. Native decision and confirmation cards use adlcProjects[projectId].ownerLocale, then the run input locale, then the instance ownerLocale (zh or en, with English fallback). Company decisions use the instance setting. The run view uses browser language for supported labels. Evidence, custom choices and technical fields retain their original text. Existing cards keep their original wording.
+
+## Risk decisions
+
+Before asking for a risk downgrade, verification waiver, exception or deferral of technical debt, explain the failure scenario, who could be affected and how. Show the evidence and remaining uncertainty. State which checks would change and why this reviewer has authority. A scheduled engineering review belongs to the assigned engineer. Escalate to the project owner only under an applicable decision rule.
+
+Use one item per decision. Write the values in the reader's language. For example, a request after work started might contain the following illustrative data.
+
+```json
+{
+  "id": "T1",
+  "risk": "Contact details may appear in events",
+  "impact": "Unintended disclosure",
+  "affected": "Customers whose contacts are edited",
+  "safeguards": "Event field allowlist",
+  "evidence": "Privacy test report #42",
+  "residualRisk": "Historical events were not checked",
+  "approveEffect": "Omit the separate regression check",
+  "declineEffect": "Revise the test plan",
+  "recommendation": "Keep the check",
+  "rationale": "Historical coverage is missing",
+  "approver": "Lead engineer",
+  "whyAsked": "The plan assigns this review to you",
+  "started": true,
+  "workDone": "The change is in a pull request",
+  "missedApprovalImpact": "Implementation began before agreement on the privacy test",
+  "retest": "Run the privacy regression against the proposed commit"
+}
+```
+
+Set started to false for prospective decisions. The final three fields are required for work already started. Record the actual timing and do not claim prior authorization.
+
+For new ADLC runs linked to a Paperclip issue, send one evidence entry of kind risk_brief whose summary is the JSON string of the item when escalating to a human. Merge, technical debt and verification exception escalations, including decisions offering exceptions or unverified acceptance criteria, require this before pausing. Identify other risk escalations explicitly with the same entry. Direct document confirmation uses a riskBrief object in the current document. Existing runs keep their original behavior. This policy covers owner requests and leaves direct engine decisions and existing evidence requirements intact.
+
+For a normal-risk exclusion list, use the authoritative current ticket plan. Run this read-only check before asking for any approvals.
+
+```sh
+node scripts/check-risk.mjs technical_tickets.json risk.json en
+```
+
+The second file contains a count and an items array covering every ticket marked normal in the plan, exactly once. The optional choices object maps individual ticket IDs to accept, decline or defer. Omitted choices remain pending. Present every item and route each decision independently. A decline requires revisiting that ticket and the applicable plan before proceeding. The check never records approval. Do not apply a mixed reply to an entire workflow.
+
+These checks verify structure and matching IDs. Reviewers must still verify sources, actual work status, the plan revision and the named reviewer's authority. Free-form conversations outside the dispatcher depend on the agent following these instructions.
