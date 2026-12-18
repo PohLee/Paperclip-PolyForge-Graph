@@ -2,13 +2,24 @@ import { contractPublicationError } from './contract-publication-causes.mjs';
 import { parseGitTree, readContractsTree } from './github-app.mjs';
 import { readApprovedContract } from './contract-publication.mjs';
 import { isDeepStrictEqual } from 'node:util';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 const sha = /^[a-f0-9]{40}$/;
 const repoName = /^[\w.-]+\/[\w.-]+$/;
 const locks = new Map();
 const tempBranch = /^refs\/heads\/(polyforge-merge-[0-9a-f-]{36})$/;
 const encodePath = path => path.split('/').map(encodeURIComponent).join('/');
+const compareFileCap = 300;
+const pullFileCap = 3000;
+const pullFilePage = 100;
+const dependencyPath = /(?:^|\/)(?:[^/]+\.lock(?:b|\.yaml)?|[^/]+-lock\.ya?ml|requirements[^/]*\.txt|pyproject\.toml|Pipfile|Gemfile|Cargo\.toml|go\.(?:mod|sum)|composer\.json|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|package(?:-lock)?\.json|npm-shrinkwrap\.json|pnpm-workspace\.yaml)$/i;
+const configPath = /(?:^|\/)(?:\.github\/|\.gitlab-ci|Dockerfile|docker-compose|Makefile|tsconfig[^/]*\.json|[^/]+\.config\.[cm]?[jt]s|\.env|\.polyforge|\.npmrc|\.nvmrc)/i;
+const migrationPath = /(?:^|\/)(?:migrations?|db\/migrate)\/|\.sql$/i;
+
+// A typed failure lets hosts react to the cause instead of matching message text.
+export function githubSyncError(code, message, details = {}) {
+  return Object.assign(new Error(message), { code, ...details });
+}
 
 async function serialized(repository, operation) {
   const key = repository.toLowerCase();
@@ -92,27 +103,89 @@ export function createImplementationGitHubAdapter({ fetch, getInstallationToken,
     };
   }
 
+  // The compare endpoint lists at most 300 files and is pinned to exact commits. A larger change
+  // set can only be read from the paginated pull request files, which GitHub resolves against
+  // the pull request's live refs: every page is therefore bound afterwards to the exact head and
+  // base (see verifyPaginatedFiles) before any path is trusted.
+  async function completePullFiles(repository, pullNumber, comparison, changedFiles) {
+    const inline = comparison.files;
+    if (Array.isArray(inline) && inline.length < compareFileCap && inline.length === changedFiles) return { files: inline, paginated: false };
+    if (!Number.isSafeInteger(changedFiles) || changedFiles < 1 || changedFiles >= pullFileCap ||
+      (Array.isArray(inline) && inline.length < compareFileCap)) {
+      throw githubSyncError('diff-incomplete', 'Cannot verify complete pull request changes against main');
+    }
+    const files = [];
+    for (let page = 1; page <= pullFileCap / pullFilePage; page++) {
+      const batch = await request(repository, 'pulls/' + pullNumber + '/files?per_page=' + pullFilePage + '&page=' + page);
+      if (!Array.isArray(batch)) throw githubSyncError('diff-incomplete', 'Invalid pull request file page');
+      files.push(...batch);
+      if (batch.length < pullFilePage) break;
+    }
+    if (files.length !== changedFiles || new Set(files.map(file => file.filename)).size !== files.length ||
+      files.some(file => typeof file.filename !== 'string' || !file.filename)) {
+      throw githubSyncError('diff-incomplete', 'Cannot verify complete pull request changes against main');
+    }
+    return { files, paginated: true };
+  }
+
+  // Bind a paginated file list to the pinned commits. The pull request must not have moved while
+  // the pages were read, and the listed paths must equal the exact tree difference between the
+  // approved base and head (a rename accounts for both of its paths), so a list taken from other
+  // refs can never be attributed to the approved head even when its length is unchanged.
+  async function verifyPaginatedFiles(repository, pullNumber, { baseSha, headSha, changedFiles }, files, paths) {
+    const incomplete = details => githubSyncError('diff-incomplete', 'Pull request moved while its changed files were read', details);
+    const after = await request(repository, 'pulls/' + pullNumber);
+    if (after.head?.sha !== headSha || after.base?.sha !== baseSha || after.changed_files !== changedFiles ||
+      after.base?.ref !== 'main' || after.base?.repo?.full_name?.toLowerCase() !== repository.toLowerCase() ||
+      after.state !== 'open' || after.merged || after.draft) {
+      throw incomplete({ observedHeadSha: after.head?.sha, expectedBaseSha: baseSha, headSha });
+    }
+    const actual = new Set(paths);
+    const listed = new Set();
+    for (const file of files) {
+      listed.add(file.filename);
+      if (file.status === 'renamed') {
+        if (typeof file.previous_filename !== 'string' || !file.previous_filename) {
+          throw githubSyncError('diff-incomplete', 'Renamed file has no previous path');
+        }
+        listed.add(file.previous_filename);
+      }
+    }
+    if (listed.size !== actual.size || [...listed].some(path => !actual.has(path))) {
+      throw githubSyncError('diff-incomplete', 'Pull request files do not match the approved base and head', { expectedBaseSha: baseSha, headSha });
+    }
+  }
+
   async function getPullSnapshot({ repository, pullNumber, baseSha }) {
     if (!sha.test(baseSha) || !Number.isSafeInteger(pullNumber) || pullNumber < 1) {
       throw new Error('Invalid pull snapshot request');
     }
     const pr = await request(repository, 'pulls/' + pullNumber);
     const headSha = pr.head.sha;
-    if (!sha.test(headSha) || pr.merged || pr.state !== 'open' || pr.draft ||
-      pr.base.ref !== 'main' || pr.base.sha !== baseSha ||
-      pr.base.repo.full_name.toLowerCase() !== repository.toLowerCase()) {
-      throw new Error('Pull request must be open and current against main');
-    }
+    const open = sha.test(headSha) && !pr.merged && pr.state === 'open' && !pr.draft &&
+      pr.base.ref === 'main' && pr.base.repo.full_name.toLowerCase() === repository.toLowerCase();
+    if (!open) throw githubSyncError('pull-unavailable', 'Pull request must be open and current against main');
+    // The caller just read main, which may already have advanced beyond the
+    // approved base. Only the comparison proves the original merge base.
     const comparison = await request(repository, 'compare/' + baseSha + '...' + headSha);
-    if (comparison.merge_base_commit.sha !== baseSha || !Array.isArray(comparison.files)
-      || comparison.files.length >= 300 || comparison.files.length !== pr.changed_files) {
-      throw new Error('Cannot verify complete pull request changes against main');
+    const mergeBaseSha = comparison.merge_base_commit?.sha;
+    if (!sha.test(mergeBaseSha)) throw githubSyncError('diff-incomplete', 'Missing pull request merge base');
+    if (pr.base.sha !== baseSha || mergeBaseSha !== baseSha) {
+      throw githubSyncError('base-drift', 'Pull request must be open and current against main',
+        { observedBaseSha: pr.base.sha !== baseSha ? pr.base.sha : mergeBaseSha, expectedBaseSha: baseSha, mergeBaseSha, headSha });
     }
-    const entries = await pinnedTree(repository, headSha);
+    const { files, paginated } = await completePullFiles(repository, pullNumber, comparison, pr.changed_files);
+    let entries;
+    if (paginated) {
+      const { paths, right } = await treeDifference(repository, baseSha, headSha);
+      await verifyPaginatedFiles(repository, pullNumber, { baseSha, headSha, changedFiles: pr.changed_files }, files, paths);
+      entries = right;
+    } else entries = await pinnedTree(repository, headSha);
     const changes = [];
-    for (const file of comparison.files) {
+    for (const file of files) {
       const entry = entries.get(file.filename);
       if (!entry && file.status !== 'removed') throw new Error('Changed path is missing from head tree');
+      if (entry && file.status === 'removed') throw githubSyncError('diff-incomplete', 'Removed path is present in head tree');
       changes.push({
         path: file.filename, previousPath: file.previous_filename, status: file.status, mode: entry?.mode,
         bytes: !readBlobResponse && entry?.type === 'blob' && entry.mode !== '120000'
@@ -341,13 +414,204 @@ export function createImplementationGitHubAdapter({ fetch, getInstallationToken,
     return pending.pinnedMergeSha;
   }
 
+  async function commitTree(repository, commit) {
+    const result = await request(repository, 'git/commits/' + commit);
+    if (result?.sha !== commit || !sha.test(result.tree?.sha)) throw githubSyncError('diff-incomplete', 'Invalid Git commit response');
+    return result;
+  }
+
+  // Complete path-level difference between two commits from their full trees. A truncated
+  // tree cannot prove completeness, so it fails closed.
+  async function treeDifference(repository, base, head) {
+    const [left, right] = await Promise.all([base, head].map(async commit => pinnedTree(repository, (await commitTree(repository, commit)).tree.sha)));
+    const same = (a, b) => a?.sha === b?.sha && a?.mode === b?.mode && a?.type === b?.type;
+    const paths = [];
+    for (const [path, entry] of right) if (entry.type !== 'tree' && !same(entry, left.get(path))) paths.push(path);
+    for (const [path, entry] of left) if (entry.type !== 'tree' && !right.has(path)) paths.push(path);
+    return { paths: paths.sort(), left, right };
+  }
+
   async function comparePaths(repository, base, head) {
     if (![base, head].every(value => sha.test(value))) throw new Error('Invalid comparison refs');
     const comparison = await request(repository, 'compare/' + base + '...' + head);
-    if (comparison.merge_base_commit?.sha !== base || !Array.isArray(comparison.files) || comparison.files.length >= 300) {
-      throw new Error('Incomplete comparison or unrelated commits');
+    if (comparison.merge_base_commit?.sha !== base) throw new Error('Incomplete comparison or unrelated commits');
+    if (!Array.isArray(comparison.files) || comparison.files.length >= compareFileCap) {
+      return (await treeDifference(repository, base, head)).paths;
     }
     return comparison.files.flatMap(file => [file.filename, file.previous_filename].filter(Boolean));
+  }
+
+  async function contains(repository, ancestor, descendant) {
+    if (ancestor === descendant) return true;
+    const comparison = await request(repository, 'compare/' + ancestor + '...' + descendant);
+    return comparison.merge_base_commit?.sha === ancestor;
+  }
+
+  function impactOf(paths, contractsRoot) {
+    const root = typeof contractsRoot === 'string' && contractsRoot ? contractsRoot.replace(/\/+$/, '').toLowerCase() : null;
+    const pick = test => paths.filter(test).sort();
+    return {
+      dependency: pick(path => dependencyPath.test(path)),
+      config: pick(path => configPath.test(path)),
+      migration: pick(path => migrationPath.test(path)),
+      contract: root ? pick(path => path.toLowerCase() === root || path.toLowerCase().startsWith(root + '/')) : [],
+    };
+  }
+
+  const syncCaps = 50;
+  const sampled = list => list.slice(0, syncCaps);
+
+  async function pullObservation(repository, pullNumber) {
+    const pr = await request(repository, 'pulls/' + pullNumber);
+    const headSha = pr.head?.sha;
+    const sameRepository = pr.head?.repo?.full_name?.toLowerCase() === repository.toLowerCase();
+    return {
+      headSha, headRef: pr.head?.ref, baseRef: pr.base?.ref, sameRepository,
+      open: pr.state === 'open' && !pr.merged, merged: pr.merged === true, draft: pr.draft === true,
+      baseRepository: pr.base?.repo?.full_name?.toLowerCase() === repository.toLowerCase(),
+    };
+  }
+
+  // Read-only facts a branch sync decides on: where the PR head is, where main is, and
+  // whether the head already contains main.
+  async function observeBranchSync({ repository, pullNumber }) {
+    const pull = await pullObservation(repository, pullNumber);
+    if (!sha.test(pull.headSha)) throw githubSyncError('pull-unavailable', 'Pull request head is unavailable');
+    const mainSha = await getRef({ repository, ref: 'refs/heads/main' });
+    if (!sha.test(mainSha)) throw new Error('Invalid main commit SHA');
+    // The merge base is the main commit this head was last built on.
+    const comparison = mainSha === pull.headSha ? { merge_base_commit: { sha: mainSha } }
+      : await request(repository, 'compare/' + mainSha + '...' + pull.headSha);
+    const mergeBaseSha = comparison.merge_base_commit?.sha;
+    if (!sha.test(mergeBaseSha)) throw githubSyncError('pull-unavailable', 'The pull request shares no history with main');
+    return { ...pull, mainSha, mergeBaseSha, current: mergeBaseSha === mainSha };
+  }
+
+  async function probeMergeConflict(repository, headSha, mainSha) {
+    const ref = 'refs/heads/polyforge-merge-' + randomUUID();
+    try {
+      await createTempRef(repository, ref, headSha);
+      const branch = tempBranch.exec(ref)[1];
+      await request(repository, 'merges', { method: 'POST', body: { base: branch, head: mainSha } });
+      return false;
+    } catch (error) {
+      if (error.status === 409) return true;
+      throw error;
+    } finally {
+      await deleteTempRef(repository, ref).catch(() => {});
+    }
+  }
+
+  // Rebuild the integration GitHub should have produced: a merge of the previous head and
+  // the new main parent on a scratch ref. Only its tree is compared, never its metadata.
+  async function deterministicMergeTree(repository, fromHeadSha, newBaseSha) {
+    const ref = 'refs/heads/polyforge-merge-' + randomUUID();
+    try {
+      await createTempRef(repository, ref, fromHeadSha);
+      const branch = tempBranch.exec(ref)[1];
+      let merged;
+      try { merged = await request(repository, 'merges', { method: 'POST', body: { base: branch, head: newBaseSha } }); }
+      catch (error) {
+        if (error.status === 409) throw githubSyncError('sync-unverified', 'The recorded sync cannot be reproduced as a clean integration');
+        throw error;
+      }
+      const tree = merged?.commit?.tree?.sha;
+      if (!sha.test(merged?.sha) || !sha.test(tree)) throw githubSyncError('sync-unverified', 'Invalid scratch merge response');
+      return tree;
+    } finally {
+      await deleteTempRef(repository, ref).catch(() => {});
+    }
+  }
+
+  // Prove that `toHeadSha` is a pure sync of `fromHeadSha`: exactly two parents (the previous
+  // head, then a commit that main contains and that is newer than the previous base), a tree
+  // equal to a deterministic clean merge, and no path change beyond what main brought in.
+  async function verifyBranchSync({ repository, fromHeadSha, toHeadSha, oldBaseSha, contractsRoot }) {
+    if (![fromHeadSha, toHeadSha, oldBaseSha].every(value => sha.test(value)) || fromHeadSha === toHeadSha) {
+      throw githubSyncError('sync-unverified', 'Invalid sync verification request');
+    }
+    const result = await commitTree(repository, toHeadSha);
+    const parents = (result.parents ?? []).map(parent => parent.sha);
+    if (parents.length !== 2 || parents[0] !== fromHeadSha || !sha.test(parents[1])) {
+      throw githubSyncError('head-diverged', 'The pull request head is not a two-parent merge of the authorized head', { observedHeadSha: toHeadSha });
+    }
+    const newBaseSha = parents[1];
+    const main = await getRef({ repository, ref: 'refs/heads/main' });
+    if (newBaseSha === oldBaseSha || !await contains(repository, newBaseSha, main) || !await contains(repository, oldBaseSha, newBaseSha)) {
+      throw githubSyncError('head-diverged', 'The synchronized parent is not a newer commit of main', { observedHeadSha: toHeadSha });
+    }
+    const expectedTreeSha = await deterministicMergeTree(repository, fromHeadSha, newBaseSha);
+    if (expectedTreeSha !== result.tree.sha) {
+      throw githubSyncError('head-diverged', 'The synchronized tree differs from a clean integration', { observedHeadSha: toHeadSha });
+    }
+    const [mainChange, prChange, integrated] = await Promise.all([
+      treeDifference(repository, oldBaseSha, newBaseSha), treeDifference(repository, oldBaseSha, fromHeadSha),
+      treeDifference(repository, fromHeadSha, toHeadSha)]);
+    const mainPaths = new Set(mainChange.paths), prPaths = prChange.paths;
+    if (integrated.paths.some(path => !mainPaths.has(path))) {
+      throw githubSyncError('head-diverged', 'The synchronized head changes paths main did not change', { observedHeadSha: toHeadSha });
+    }
+    const overlap = prPaths.filter(path => mainPaths.has(path)).sort();
+    const untouched = prPaths.filter(path => !mainPaths.has(path));
+    const entry = (tree, path) => { const found = tree.get(path); return found ? [found.mode, found.type, found.sha] : null; };
+    const unchanged = untouched.every(path => isDeepStrictEqual(entry(prChange.right, path), entry(integrated.right, path)));
+    if (!unchanged) throw githubSyncError('head-diverged', 'The pull request change set differs after the sync', { observedHeadSha: toHeadSha });
+    const impact = impactOf(mainChange.paths, contractsRoot);
+    const reasons = [
+      ...(overlap.length ? ['overlapping-paths'] : []),
+      ...Object.entries(impact).filter(([, list]) => list.length).map(([name]) => name + '-change'),
+    ];
+    return {
+      version: 1, kind: 'pure-branch-sync', repository, fromHeadSha, toHeadSha, oldBaseSha, newBaseSha,
+      parents, treeSha: result.tree.sha, expectedTreeSha,
+      prPathCount: prPaths.length, mainPathCount: mainChange.paths.length,
+      documentationOnly: mainChange.paths.every(path => /^(?:README|CHANGELOG|docs\/[\w./-]+)\.md$/.test(path)),
+      changeSetDigest: createHash('sha256').update(JSON.stringify(untouched.sort().map(path => [path, entry(prChange.right, path)]))).digest('hex'),
+      overlapPaths: sampled(overlap), overlapCount: overlap.length,
+      impact: Object.fromEntries(Object.entries(impact).map(([name, list]) => [name, sampled(list)])),
+      syncOnlyEligible: reasons.length === 0, ineligibleReasons: reasons,
+      verifiedAt: new Date().toISOString(), verifier: 'implementation-github@1',
+    };
+  }
+
+  // Ask GitHub to merge main into the PR branch. The write is conditional on the expected head,
+  // never touches main, and returns only what GitHub confirms: the caller must read back.
+  async function updatePullBranch({ repository, pullNumber, expectedHeadSha }, authorize, { readbackAttempts = 5, sleep = ms => new Promise(done => setTimeout(done, ms)) } = {}) {
+    if (!Number.isSafeInteger(pullNumber) || pullNumber < 1 || !sha.test(expectedHeadSha)) throw new Error('Invalid branch update request');
+    return serialized(repository, async () => {
+      const before = await observeBranchSync({ repository, pullNumber });
+      if (!before.open || before.draft || before.baseRef !== 'main' || !before.baseRepository) {
+        throw githubSyncError('pull-unavailable', 'Pull request must be open and target main');
+      }
+      if (!before.sameRepository || !before.headRef || before.headRef === 'main') {
+        throw githubSyncError('fork-pull', 'Only same-repository pull request branches can be synchronized');
+      }
+      if (before.headSha !== expectedHeadSha) {
+        throw githubSyncError('head-diverged', 'The pull request head moved before the branch update', { observedHeadSha: before.headSha });
+      }
+      if (before.current) return { accepted: false, headSha: before.headSha, mainSha: before.mainSha, current: true };
+      await authorize?.();
+      try {
+        await request(repository, 'pulls/' + pullNumber + '/update-branch', { method: 'PUT', body: { expected_head_sha: expectedHeadSha } });
+      } catch (error) {
+        if (error.status !== 422) throw error;
+        const after = await pullObservation(repository, pullNumber);
+        if (after.headSha !== expectedHeadSha) {
+          throw githubSyncError('head-diverged', 'The pull request head moved before the branch update', { observedHeadSha: after.headSha });
+        }
+        // Same head: either a merge conflict or a transient refusal. Only a conflict is permanent.
+        if (await probeMergeConflict(repository, expectedHeadSha, before.mainSha)) {
+          throw githubSyncError('merge-conflict', 'The pull request conflicts with main', { mainSha: before.mainSha });
+        }
+        throw Object.assign(new Error('GitHub refused the branch update'), { status: 422 });
+      }
+      for (let attempt = 0; attempt < readbackAttempts; attempt++) {
+        const observed = await pullObservation(repository, pullNumber);
+        if (observed.headSha !== expectedHeadSha) return { accepted: true, headSha: observed.headSha, mainSha: before.mainSha };
+        if (attempt + 1 < readbackAttempts) await sleep(1000);
+      }
+      return { accepted: true, headSha: undefined, mainSha: before.mainSha };
+    });
   }
 
   async function checkRuns(repository, head) {
@@ -366,9 +630,11 @@ export function createImplementationGitHubAdapter({ fetch, getInstallationToken,
     if (paths.some(path => !changed.includes(path) || tree.get(path)?.mode !== '100644')) throw new Error('Red commit does not contain the cited tests');
   }
 
-  const reads = { getRef, getPullSnapshot, loadValidator, getCheckStatus, getDependencyChanges, comparePaths, checkRuns, assertRedPaths };
+  const reads = { getRef, getPullSnapshot, loadValidator, getCheckStatus, getDependencyChanges, comparePaths, checkRuns, assertRedPaths,
+    observeBranchSync, verifyBranchSync };
   return {
     ...reads,
+    updatePullBranch,
     getMergeReceipt(input) {
       return serialized(input.repository, async () => {
         const saved = await receipts.get(receiptKey(input));
@@ -398,8 +664,10 @@ export function createImplementationGitHubAdapter({ fetch, getInstallationToken,
         try {
           await createTempRef(repository, tempRef, baseSha);
           const mergeSha = await mergeTempRef(repository, tempRef, baseSha, headSha);
-          if (await getRef({ repository, ref: 'refs/heads/main' }) !== baseSha) {
-            throw new Error('Main changed before merge');
+          const main = await getRef({ repository, ref: 'refs/heads/main' });
+          if (main !== baseSha) {
+            throw githubSyncError('base-drift', 'Main changed before merge',
+              { observedBaseSha: main, expectedBaseSha: baseSha, mergeBaseSha: baseSha, headSha });
           }
           return await advanceMain(input, { ...input, pinnedMergeSha: mergeSha, ...(unapplied && { previous: unapplied }) }, authorize);
         } finally {

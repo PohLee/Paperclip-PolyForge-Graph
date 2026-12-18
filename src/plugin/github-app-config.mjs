@@ -31,6 +31,11 @@ export const githubPublicationProjectProperties = {
   githubAccess: { type: 'string', enum: ['paperclip', 'github-app'], description: 'Use the project GitHub connection for native tasks, or retain a configured GitHub App for background jobs.' },
   githubRepositoryId: idSchema,
   implementationMergeEnabled: gateSchema,
+  implementationBranchSyncEnabled: { ...gateSchema, description: 'Allow the host to merge main into an approved PR branch when main advances, then start a fresh verification run for the new head. Requires implementationMergeEnabled and a GitHub App with Contents and Pull requests write access.' },
+  syncApprovalEnabled: { ...gateSchema, description: 'Offer one low-risk merge after verified clean main updates within 24 hours.' },
+  revokedSyncGrants: { type: 'array', items: { type:'string', pattern:'^sha256:[0-9a-f]{64}$' },
+    description: 'Grant IDs withdrawn by the project owner. Keep each entry through its expiry.' },
+  scheduleEvidencePublicKey: { type: 'string', description: 'Ed25519 public key of the independent scheduling evidence service (PEM).' },
   defectCaseEvidence: { ...gateSchema, description: 'Show case-level reports from the trusted defect CI check.' },
   evidenceAppId: idSchema,
   regressionCheck: labelSchema, defectCheck: labelSchema, correctionReplayCheck: labelSchema,
@@ -92,6 +97,17 @@ export function githubAppConfigErrors(config) {
     if (!native && project.implementationMergeEnabled === true && (!validGitHubApp(config.githubApp) ||
         !validGitHubId(project.githubRepositoryId) || !repositoryName.test(project.repository ?? ''))) {
       errors.add('github-implementation-binding-incomplete');
+    }
+    if ((project.syncApprovalEnabled !== undefined && typeof project.syncApprovalEnabled !== 'boolean') ||
+        (project.revokedSyncGrants !== undefined && (!Array.isArray(project.revokedSyncGrants) ||
+          project.revokedSyncGrants.some(id => typeof id !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(id))))) {
+      errors.add('github-clean-sync-config-invalid');
+    }
+    if (project.implementationBranchSyncEnabled !== undefined && typeof project.implementationBranchSyncEnabled !== 'boolean') {
+      errors.add('github-branch-sync-config-invalid');
+    }
+    if (project.implementationBranchSyncEnabled === true && (native || project.implementationMergeEnabled !== true)) {
+      errors.add('github-branch-sync-requires-merge');
     }
     if (project.defectCaseEvidence !== undefined && typeof project.defectCaseEvidence !== 'boolean') errors.add('github-defect-case-evidence-invalid');
     if (project.evidenceAppId !== undefined && !validGitHubId(project.evidenceAppId)) errors.add('github-evidence-app-invalid');

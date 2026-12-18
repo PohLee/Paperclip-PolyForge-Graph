@@ -1,5 +1,6 @@
-import { riskSummary } from '../core/risk-brief.mjs';
+import { offerHostedSync } from './sync-authorization.mjs';
 import { ownerCopy } from './owner-language.mjs';
+import { approvalExplanation, ownerOptions } from './approval-projection.mjs';
 import { humanGateOutcomes, runValidationDigest } from '../core/index.mjs';
 import { createHash } from 'node:crypto';
 import { cardSlot, createDecisionHandoff } from './decision-handoff.mjs';
@@ -106,10 +107,13 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
     }
     const escalation = (await engine.listDecisions({ runId: run.id }))
       .find((item) => item.id === run.pendingHuman.escalationDecisionId);
-    choices.push({ key: `gate:${run.pendingHuman.nodeId}:${run.pendingHuman.escalationDecisionId}`,
+    const syncGrant = offerHostedSync(run, project, escalation);
+    choices.push({ syncGrant, key: `gate:${run.pendingHuman.nodeId}:${run.pendingHuman.escalationDecisionId}`,
       kind: 'decision', requestId: run.pendingHuman.escalationDecisionId,
       nodeId: node.id, node, escalation,
-      options: humanGateOutcomes(run, node).map((id) => ({ id, label: id })),
+      // The owner-facing wording of the scoped choice is built below, so changing it never reissues the card.
+      options: [...humanGateOutcomes(run, node).map((id) => ({ id, label: id })),
+        ...(syncGrant ? [{ id: 'accept-clean-sync', label: 'accept-clean-sync' }] : [])],
       candidateRefs: (node.candidateNodes ?? []).flatMap((id) => run.nodeStates[id]?.artifacts ?? []) });
   }
   if (run.pendingHuman?.kind === 'rework_limit') choices.push({
@@ -135,7 +139,7 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
   const result = [];
   for (const choice of choices) {
     const contract = choice.node ? contractQuestions(run, choice.node, choice.escalation?.evidence ?? []) : null;
-    const versionInput = { key: choice.key, runDigest, candidates: choice.candidateRefs,
+    const versionInput = { ...(choice.syncGrant && { grant:choice.syncGrant }), key: choice.key, runDigest, candidates: choice.candidateRefs,
       contract: choice.node?.decisionContract, questions: contract?.questions };
     // A configured project owner is part of the key, so a card addressed to anyone else is never reused.
     const prefix = `polyforge-graph-decision:${run.id}:${choice.key}:${projectOwner ? `owner:${projectOwner}:` : ''}`;
@@ -159,18 +163,44 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
     const reuseOlder = version !== projectedVersion;
     const subject = choice.node ? choice.nodeId : choice.kind;
     const title = copy.title(subject) ?? choice.node?.label ?? copy.text('Review this request', '请评审这项请求');
-    const options = choice.conflict || !copy.title(subject) ? choice.options
-      : choice.options.map(item => copy.option(item, subject));
+    // Labels an agent wrote for a conflict are shown only in plain language. The explanation keeps the originals.
+    const named = choice.conflict ? ownerOptions(choice.options, locale).options
+      : !copy.title(subject) ? choice.options : choice.options.map(item => copy.option(item, subject));
+    const when = choice.syncGrant && new Date(choice.syncGrant.expiresAt).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+    const options = named.map(item => item.id === 'accept-clean-sync' && choice.syncGrant ? { ...item, label: copy.text(
+      'Approve one merge, including after eligible documentation updates on main (until ' + when + ')',
+      '批准合并一次，主干仅有符合条件的文档更新时仍有效（截至 ' + when + '）') } : item);
     // Keep the original questions in versionInput so language changes never reissue a decision.
     const displayed = choice.node ? contractQuestions(run, choice.node, choice.escalation?.evidence ?? [], copy) : null;
-    const risk = choice.node && run.pendingHuman?.riskBrief;
-    const cardForVersion = (selectedVersion) => handoff.card(rootIssueId, { interactions, idempotencyKey: `${prefix}${selectedVersion}`,
+    // An owner never gets a card that lacks a plain explanation. Report the gap instead of asking.
+    let explanation, explanationError;
+    try {
+      // Say exactly what each choice covers. The ordinary choice never carries the later merge.
+      const presented = choice.syncGrant ? options.map(item => item.id === 'accept-clean-sync'
+        ? { ...item, effect: copy.text(
+          'Approves this exact version now. If main receives only documentation updates that do not overlap this work, the updated version may merge before ' + when + ' without another owner decision. It must remain low risk, pass fresh checks and receive independent CTO approval. This permits one merge in total.',
+          '现在批准当前版本。如果主干只更新了与本次改动无关的文档，同步后的版本可在 ' + when + ' 前合并，无需你再次批准。该版本必须仍属低风险，重新通过全部检查，并由独立的技术负责人批准。此授权总共只允许合并一次。') }
+        : item.id === 'accept' ? { ...item, effect: copy.text(
+          'Approves only the current version. You decide again after any update from main.',
+          '只批准当前版本。同步主干后需要你重新批准。') }
+        : item) : options;
+      // The explanation sanitizes conflict labels itself so that it can keep the originals in the details.
+      explanation = approvalExplanation({ run, kind: choice.kind, nodeId: choice.nodeId, options: choice.conflict ? choice.options : presented, locale,
+        escalation: choice.escalation, requestId: choice.requestId, candidates: choice.candidateRefs,
+        riskBrief: choice.node ? run.pendingHuman?.riskBrief : undefined });
+    } catch (error) {
+      explanationError = error instanceof Error ? error.message : String(error);
+    }
+    // Without an explanation no new card is opened, but a card that already exists, and any answer on it, stays usable.
+    const cardForVersion = (selectedVersion) => !explanation
+      ? cardSlot(interactions, `${prefix}${selectedVersion}`).card
+      : handoff.card(rootIssueId, { interactions, idempotencyKey: `${prefix}${selectedVersion}`,
       title,
-      summary: copy.effect(subject, options),
+      summary: explanation.brief.lead,
       addresseeUserId,
       payload: { version: 1, title, submitLabel: copy.text('Record decision', '提交决定'),
         questionSet: { schema: 'paperclip.question_set.v1',
-          description: (risk ? riskSummary(risk, locale) + '\n\n' : '') + copy.text('Details', '详情') + ' · ' + run.graph.id + ' / ' + choice.nodeId + (choice.candidateRefs.length ? ` · ${choice.candidateRefs.map((ref) => `${ref.id}@${ref.version}`).join(', ')}` : ''),
+          description: explanation.summary + '\n\n' + copy.text('Details', '详情') + '\n' + explanation.details,
           questions: [
             { id: 'choice', prompt: copy.text('Choose the next step', '请选择下一步'), required: true, answerMode: 'single_select',
               options },
@@ -180,20 +210,34 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
       },
     });
     let card = await cardForVersion(version);
+    if (!card) {
+      result.push({ kind: choice.kind, requestId: choice.requestId, runId: run.id, runDigest, nodeId: choice.nodeId,
+        issueId: rootIssueId, status: 'explanation_incomplete', candidateVersion: version, replacedInteractionId: null,
+        url: `/issues/${rootIssueId}`, syncError: explanationError });
+      continue;
+    }
     let syncError = null, replacedInteractionId = null;
-    if (hasAnswer(card)) {
+    const answered = hasAnswer(card);
+    if (answered) {
       try {
         const resolved = await handoff.answer(rootIssueId, card);
-        const outcome = resolved.choice, reason = resolved.boardReason;
-        if (!choice.options.some((item) => item.id === outcome) ||
-            (reuseOlder && !renderedOptions(card)?.some((item) => item.id === outcome))) {
+        const selectedChoice = resolved.choice, reason = resolved.boardReason;
+        const scoped = selectedChoice === 'accept-clean-sync' && choice.syncGrant;
+        const outcome = scoped ? 'accept' : selectedChoice;
+        if (!choice.options.some((item) => item.id === selectedChoice) ||
+            (reuseOlder && !renderedOptions(card)?.some((item) => item.id === selectedChoice))) {
           throw new Error('Paperclip Decision outcome is invalid');
         }
         const evidence = [{ ...resolved.receipt,
           reason, subjectRefs: choice.candidateRefs.map((ref) => ({ artifactId: ref.id, version: ref.version })) }];
         if (choice.kind === 'decision') {
           const extra = contract.build(resolved.answers, outcome);
-          const priorEvidence = (choice.escalation?.evidence ?? []).filter((item) =>
+          if (scoped) {
+            if (resolved.actor.id !== projectOwner || !renderedOptions(card)?.some(o => o.id === selectedChoice) ||
+                Date.now() >= scoped.expiresAt) throw Error('The scoped merge choice is no longer current');
+            evidence.push({kind:'clean_sync_grant', grant:scoped, interactionId:card.id});
+          }
+          const priorEvidence = (choice.escalation?.evidence ?? []).filter((item) => item.kind !== 'clean_sync_grant' &&
             !extra.evidence.some((replacement) => replacement.kind === item.kind));
           await engine.resolveHumanGate({ runId: run.id, nodeId: choice.nodeId, actor: resolved.actor,
             outcome, reason, expectedRunDigest: runDigest, expectedDecisionId: run.pendingHuman.escalationDecisionId, evidence: [...priorEvidence, ...evidence, ...extra.evidence],
@@ -221,17 +265,19 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
         // A rejected older response must leave the current owner a usable card.
         // A transition that already committed must not open another question.
         if (reuseOlder && runValidationDigest(await engine.getRun(run.id)) === runDigest) {
-          version = projectedVersion;
-          const replacement = await cardForVersion(version);
-          replacedInteractionId = replacement.id === card.id ? null : card.id;
-          card = replacement;
+          const replacement = await cardForVersion(projectedVersion);
+          if (replacement) {
+            version = projectedVersion;
+            replacedInteractionId = replacement.id === card.id ? null : card.id;
+            card = replacement;
+          }
         }
       }
     }
     result.push({ kind: choice.kind, requestId: choice.requestId, runId: run.id, runDigest,
       nodeId: choice.nodeId, issueId: rootIssueId,
       interactionId: card.id, status: card.status, candidateVersion: version, replacedInteractionId,
-      url: `/issues/${rootIssueId}`, syncError });
+      url: `/issues/${rootIssueId}`, syncError: syncError ?? (answered ? null : explanationError ?? null) });
   }
   return result;
 }

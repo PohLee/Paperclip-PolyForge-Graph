@@ -140,7 +140,7 @@ async function assessRisk(github, snapshot, repository, assessDeterministicRisk,
 
 // The Host supplies immutable verification bytes and resolves the author identity.
 export async function mergeImplementation({
-  engine, github, project, runId, pullNumber, decisionId, manifest, authorAgentId, resolveAuthor,
+  engine, github, project, runId, pullNumber, decisionId, manifest, authorAgentId, resolveAuthor, resolveSyncAuthorization,
 }, { assessDeterministicRisk = modelSeatRules.assessDeterministicRisk } = {}) {
   const { repository } = project;
   if (!repository || !project.id || !Number.isSafeInteger(pullNumber) || pullNumber < 1
@@ -162,6 +162,10 @@ export async function mergeImplementation({
     if (![recovered.baseSha, recovered.mergeCommitSha].every(value => sha.test(value))) throw new Error('Invalid implementation receipt');
     return engine.recordImplementationMerge(runId, { ...request, baseSha: recovered.baseSha, mergeCommitSha: recovered.mergeCommitSha, ...recovered.authorization });
   }
+  // A withdrawn or expired grant must stop new writes. It must never obscure
+  // a receipt for an earlier write whose response was lost.
+  const syncAuthorization = await resolveSyncAuthorization?.();
+  if (run.input.branch_sync?.grant && !syncAuthorization) throw Error('Missing clean sync authorization');
   const subjects = [
     { artifactId: 'pr:' + repository + '#' + pullNumber, version: headSha },
     { artifactId: manifest.id, version: manifest.revisionId },
@@ -247,7 +251,7 @@ export async function mergeImplementation({
       throw new Error('Configured human owner approval is required');
     }
     return { mode, riskLevel, rules: deterministic?.rules ?? [], neverAutoMerge: deterministic?.neverAutoMerge ?? [],
-      evidenceComplete, autoMerged };
+      evidenceComplete, autoMerged, ...(syncAuthorization && { syncAuthorization }) };
   }
   const authorization = await authorizeCurrent();
   const mergeCommitSha = await github.merge({ ...request, runId, baseSha, authorization }, async () => {

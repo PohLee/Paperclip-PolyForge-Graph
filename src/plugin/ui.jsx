@@ -1,4 +1,4 @@
-import { riskSummary } from '../core/risk-brief.mjs';
+import { humanWorkExplanation } from './approval-projection.mjs';
 import { ownerCopy } from './owner-language.mjs';
 import React, { useEffect, useRef, useState } from 'react';
 import { usePluginAction, useHostContext, useHostNavigation, useHostLocation } from '@paperclipai/plugin-sdk/ui';
@@ -217,6 +217,17 @@ function ConflictDossier({ conflict }) {
   </div>;
 }
 
+// The plain-language request: decision, effects, reason and limits first, supporting references last.
+function ApprovalExplanation({ explanation }) {
+  if (!explanation) return null;
+  if (explanation.error) return <Message kind="error">{copy.text('This request cannot be shown yet: ', '\u6682\u65f6\u65e0\u6cd5\u663e\u793a\u8fd9\u9879\u8bf7\u6c42\uff1a')}{explanation.error}</Message>;
+  return <div className="pfg-approval">
+    <p style={{ whiteSpace: 'pre-wrap' }}>{explanation.summary}</p>
+    <details className="pfg-disclosure"><summary>{copy.text('Supporting details', '\u9644\u5e26\u8bb0\u5f55')}</summary>
+      <pre className="pfg-code" style={{ whiteSpace: 'pre-wrap' }}>{explanation.details}</pre></details>
+  </div>;
+}
+
 function ReviewGuide({ candidate, choices }) {
   const text = value => typeof value === 'string' && value.trim() ? value : null;
   const versions = [...new Set(candidate.artifacts.map(item => item.version))];
@@ -414,6 +425,8 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
     ? waitingConflict?.options?.filter((item) => item && typeof item.id === 'string') ?? [] : [];
   const outcomes = conflictOptions.length ? conflictOptions.map((item) => item.id) : humanWork?.outcomes ?? [];
   const outcomeLabel = value => conflictOptions.find(item => item.id === value)?.label ?? copy.option({ id: value, label: title(value) }, actionNode?.id).label;
+  const approval = needsAction ? humanWorkExplanation({ run, work: humanWork, decisions: data.decisions, locale: globalThis.navigator?.language,
+    options: outcomes.map(id => ({ id, label: outcomeLabel(id) })) }) : null;
   const selectedConflictOption = operation === 'resolve-conflict' ? waitingConflict?.options?.find((item) => item.id === outcome) : null;
   const readyIds = new Set(data.ready?.map((node) => node.id) ?? []);
   const dispatchIds = new Set(data.dispatches?.map((item) => item.nodeId) ?? []);
@@ -431,7 +444,7 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
 
   async function decide(event) {
     event.preventDefault();
-    if (!hasAdvancedDecision || refreshNeeded || busy) return;
+    if (!hasAdvancedDecision || approval?.error || refreshNeeded || busy) return;
     setBusy(true); setDecisionError(''); onNotice('');
     try {
       const evidence = JSON.parse(evidenceText);
@@ -555,8 +568,7 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
 
     {needsAction && issueId ? <section className="pfg-section" aria-label="Human decision">
       <h3>{actionTitle}</h3>
-      {pendingHuman?.riskBrief && <p style={{ whiteSpace: 'pre-wrap' }}>{riskSummary(pendingHuman.riskBrief, globalThis.navigator?.language)}</p>}
-      {operation === 'resolve-human-gate' && <p>{copy.effect(actionNode?.id, outcomes.map(id => ({ id, label: outcomeLabel(id) })))}</p>}
+      <ApprovalExplanation explanation={approval} />
       <ReviewGuide candidate={candidate} choices={outcomes.map(outcomeLabel)} />
       {operation === 'resolve-conflict' && waitingConflict ? <ConflictDossier conflict={waitingConflict} /> : null}
       {handoff.outdated ? <Message kind={refreshNeeded ? 'error' : undefined}>
@@ -568,16 +580,16 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
         {handoff.syncError ?? data.nativeDecisionError}
       </Message> : null}
       <div className="pfg-review-actions">
-        {handoff.native ? <a className="pfg-button pfg-button-primary"
+        {handoff.native && !approval?.error ? <a className="pfg-button pfg-button-primary"
           {...navigation.linkProps(`${handoff.native.url}#interaction-${encodeURIComponent(handoff.native.interactionId)}`)}>
           {handoff.replacement ? copy.text('Open new Paperclip Decision', '打开新的审批请求') : copy.text('Open Paperclip Decision', '打开审批请求')}
         </a> : null}
-        {!handoff.native || handoff.syncError || data.nativeDecisionError ? <button className="pfg-button" type="button"
+        {!handoff.native || approval?.error || handoff.syncError || data.nativeDecisionError ? <button className="pfg-button" type="button"
           onClick={() => { if (handoff.outdated) onStaleReview(handoff.outdated); refresh(); }}>{copy.text('Refresh run', '刷新进度')}</button> : null}
       </div>
       {!handoff.native && !handoff.outdated && !handoff.syncError && !data.nativeDecisionError
         ? <p className="pfg-quiet" style={{ marginTop: 8 }}>{copy.text('A Paperclip Decision is unavailable for this request.', '当前请求没有可用的审批卡片。')}</p> : null}
-      {hasAdvancedDecision ? <details className="pfg-disclosure"><summary>{copy.text('Advanced decision entry', '补充审批资料')}</summary><p className="pfg-quiet">{copy.text('Use this form to include additional evidence. Paperclip checks your identity and assigned roles.', '请在此补充依据。Paperclip 会核对你的身份和权限。')}</p><form onSubmit={decide}>
+      {hasAdvancedDecision && !approval?.error ? <details className="pfg-disclosure"><summary>{copy.text('Advanced decision entry', '补充审批资料')}</summary><p className="pfg-quiet">{copy.text('Use this form to include additional evidence. Paperclip checks your identity and assigned roles.', '请在此补充依据。Paperclip 会核对你的身份和权限。')}</p><form onSubmit={decide}>
         <div className="pfg-form-grid">
           <div><label htmlFor="graph-outcome" style={label}>{copy.text('Outcome', '处理方式')}</label><select id="graph-outcome" style={field} value={outcome} onChange={(event) => setOutcome(event.target.value)} required>
             <option value="">{copy.text('Choose outcome', '选择处理方式')}</option>{outcomes.map((value) => {

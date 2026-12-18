@@ -56,7 +56,7 @@ const fixturePack = (id, marker) => ({ id, version: '1.0.0', graphs: [],
 async function fixture(root, marker, mergeProducers = []) {
   const adlc = fixturePack('adlc', marker), creative = fixturePack('creative-team', marker);
   await write(join(root, 'shared/adlc/marker.txt'), marker);
-  await write(join(root, 'shared/adlc/runtime/technical-workflow.mjs'), `export const checkModernizeBasis = () => '${marker}', checkCompatibilityProof = () => '${marker}';`);
+  await write(join(root, 'shared/adlc/runtime/technical-workflow.mjs'), `export const verificationPolicy = () => '${marker}', checkModernizeBasis = () => '${marker}', checkCompatibilityProof = () => '${marker}';`);
   await write(join(root, 'shared/adlc/product-method-contracts.mjs'), `export const marker = '${marker}';`);
   await write(join(root, 'shared/adlc/scheduling/index.mjs'), `export const marker = '${marker}';`);
   await write(join(root, 'shared/adlc/efficiency/index.mjs'), `export const marker = '${marker}';`);
@@ -102,9 +102,10 @@ test('selected Pack root supplies manifest, snapshot, digests and executable ada
   await build({ entryPoints: ['src/plugin/worker.mjs'], outfile: join(out, 'dist/worker.js'), bundle: true, packages: 'bundle', platform: 'node', format: 'esm', logLevel: 'silent',
     plugins: [compiledTrustedPackImportPlugin('./trusted-pack-adapters.mjs')], define: snapshotDefine });
   const manifest = (await import(pathToFileURL(join(out, 'dist/manifest.js')).href)).default;
-  const { trustedPackAdapters: adapters, mergeProducers, modelSeatRules, schedulingKernel, continuityKernel, checkModernizeBasis, checkCompatibilityProof } = await import(pathToFileURL(join(out, 'dist/trusted-pack-adapters.mjs')).href);
+  const { trustedPackAdapters: adapters, mergeProducers, modelSeatRules, schedulingKernel, continuityKernel, verificationPolicy, checkModernizeBasis, checkCompatibilityProof } = await import(pathToFileURL(join(out, 'dist/trusted-pack-adapters.mjs')).href);
   assert.equal(schedulingKernel.marker, 'from-B');
   assert.equal(continuityKernel.marker, 'from-B');
+  assert.equal(verificationPolicy(), 'from-B');
   assert.deepEqual(mergeProducers, fixtureBProducers);
   assert.equal(checkModernizeBasis(), 'from-B');
   assert.equal(checkCompatibilityProof(), 'from-B');

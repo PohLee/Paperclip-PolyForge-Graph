@@ -8,6 +8,8 @@ export const githubContractPermissions = Object.freeze({
 export const githubInspectionPermissions = Object.freeze({ contents: 'read', pull_requests: 'read', checks: 'read', statuses: 'read' });
 export const githubCouncilPermissions = Object.freeze({ pull_requests: 'write' });
 export const githubMergePermissions = Object.freeze({ ...githubInspectionPermissions, contents: 'write' });
+// Updating a PR branch needs Contents and Pull requests write; it never needs the merge-only scope.
+export const githubSyncPermissions = Object.freeze({ ...githubInspectionPermissions, contents: 'write', pull_requests: 'write' });
 const path = 'githubApp.privateKeyRef';
 const refreshWindow = 60_000;
 const readonly = new Set(['GET', 'HEAD']);
@@ -39,7 +41,7 @@ function validateToken(body, repositoryId, permissions, now) {
 
 export function createInstallationTokenProvider({ host, companyId, app, now = Date.now,
   fetch: fetchToken = createHostGitHubTransport(host), allowedPermissions = githubContractPermissions }) {
-  if (![githubContractPermissions, githubInspectionPermissions, githubMergePermissions, githubCouncilPermissions].includes(allowedPermissions)) throw fault('github-token-invalid-permissions');
+  if (![githubContractPermissions, githubInspectionPermissions, githubMergePermissions, githubCouncilPermissions, githubSyncPermissions].includes(allowedPermissions)) throw fault('github-token-invalid-permissions');
   const entries = new Map();
   let binding;
   function updateApp(next) {

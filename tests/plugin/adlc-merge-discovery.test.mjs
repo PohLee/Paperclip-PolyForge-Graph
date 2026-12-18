@@ -12,7 +12,7 @@ import { mergeImplementation } from '../../src/host/implementation-merge.mjs';
 import { GraphEngine, runValidationDigest } from '../../src/core/index.mjs';
 import manifest from '../../src/plugin/manifest.mjs';
 import { PaperclipStore, advanceMergeDiscovery, getPackRuntime, listMergeRequests, recordPackRuntime,
-  rejectSupersededMergeRequests, saveMergeRequest, setGraphConfig } from '../../src/plugin/store.mjs';
+  rejectSupersededMergeRequests, saveMergeRequest, getGraphConfig, setGraphConfig } from '../../src/plugin/store.mjs';
 import { advanced, app, approvalBody, approvalTime, authoredProposal, base, contents, emptyIndex, head, merge, publicationGitHub, repositoryId, root } from '../helpers/g2-publication-fixture.mjs';
 import { implementationServices } from '../../src/plugin/adlc-implementation.mjs';
 import { discoverAdlcMerges } from '../../src/plugin/adlc-merge-discovery.mjs';
@@ -48,9 +48,10 @@ function publicationEvidence(artifacts) {
 async function migratedHost(t) {
   const { db, sql, namespace, companyId, otherCompanyId } = await createPostgresShadowDatabase(t, { full: true });
   const jobs = new Map(), warnings = [], snapshotReads = [];
-  let interrupt = null;
+  let interrupt = null, shadowAgent = null;
   const observedDb = { namespace,
     async query(statement, args) {
+      if (shadowAgent && statement.includes('FROM public.agents')) return [{ agent: shadowAgent }];
       if (statement.includes('SELECT revision, document') && args[1] === -1 && args[2] === null) snapshotReads.push(args[0]);
       return db.query(statement, args);
     },
@@ -92,7 +93,17 @@ async function migratedHost(t) {
     merge: () => jobs.get('adlc-implementation-merge')(),
     discoverWithoutAdapter: packId => discoverAdlcMerges({ host,
       resolveAdapter: pack => !packId || pack.id === packId ? null : resolve(pack), runtimeBindingError }),
-    interrupt: (table, companyId, state) => { interrupt = { table, companyId, state }; } };
+    interrupt: (table, companyId, state) => { interrupt = { table, companyId, state }; },
+    // Verification graphs need the Shadow review capability; an eligible reviewer agent makes the worker's engine offer it.
+    async enableShadow() {
+      shadowAgent = { adapterType: 'process', status: 'idle', adapterConfig: { timeoutSec: 60 },
+        runtimeConfig: { heartbeat: { maxConcurrentRuns: 2 } }, budgetMonthlyCents: 100, spentMonthlyCents: 0 };
+      host.agents = { sessions: { create() {}, sendMessage() {}, close() {}, list() {} } };
+      const store = new PaperclipStore(db, companyId);
+      await editSnapshot(store, snapshot => { snapshot.control = { ...snapshot.control, companyId, enabledPacks: [{ packId: adlc.id, version: adlc.version }], organization: { ceo: { id: 'ceo' } },
+        shadowPolicy: { enabled: true, allowedAdapterTypes: ['process'], maxDurationSeconds: 120 } }; });
+      await setGraphConfig(db, companyId, { ...await getGraphConfig(db, companyId), roleBindings: { ceo: 'ceo', reviewer: 'reviewer' } });
+    } };
 }
 
 function fixtureIdentity({ descriptor }) {
@@ -120,7 +131,7 @@ function completed(namespace, artifacts, outcome = null) {
 
 async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion = row.versions.at(-1), missing = false,
   preparing = false, document, supersedes = null, productBody, productContents = contents, now, contractPins,
-  sectionDeliverables, implementationPr = pr, verification, requirementRef, mode = 'manual', findings = [] } = {}) {
+  sectionDeliverables, implementationPr = pr, verification, requirementRef, mode = 'manual', findings = [], startedBy } = {}) {
   const pack = row.packId === 'adlc' ? adlc : creative;
   const descriptor = trustedPackAdapters.find(adapter => adapter.packId === pack.id);
   const graph = pack.graphs.find(graph => graph.id === row.graphId && graph.version === graphVersion);
@@ -132,6 +143,7 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
     conflicts: [], nodeStates: Object.fromEntries(graph.nodes.map(node => [node.id,
       ['end'].includes(node.type) || [row.nodeId, row.gateNodeId].includes(node.id)
         ? { status: 'pending', artifacts: [], attempts: [] } : completed(namespace, {})])) };
+  if (startedBy) run.startedBy = startedBy;
   const candidate = { id: document?.id ?? 'manifest-' + id, version: document?.latestRevisionId ?? '1' };
   let audit, creativeRun;
   if (row.section === 'product') {
@@ -2344,9 +2356,13 @@ test('G5 worker requires the project opt-in, current PR pins and trusted regress
   t => exerciseImplementationWorker(t, false));
 test('G5 merge worker persists a foreign PR conflict and processes later companies across a failed status write', postgresOnly,
   t => exerciseImplementationWorker(t, true));
+test('G5 merge worker refreshes the PR branch after main advances and starts a new verification run for the new head', postgresOnly,
+  t => exerciseImplementationWorker(t, false, true));
 
-async function exerciseImplementationWorker(t, foreignReceipt) {
+async function exerciseImplementationWorker(t, foreignReceipt, drift = false) {
   const h = await migratedHost(t);
+  // Offered before the worker engine first loads company capabilities, which it caches briefly.
+  if (drift) await h.enableShadow(); // Configure reviewers before the first company capability lookup.
   const { first, github } = await landFirstContract(h);
   const g4 = await sectionProposal(h, first, github);
   g4.land();
@@ -2356,7 +2372,7 @@ async function exerciseImplementationWorker(t, foreignReceipt) {
   const contractPins = [{ section: 'product', contractId, commit: merge }, { section: 'technical', contractId, commit: sectionMerge }];
   const headSha = '4'.repeat(40), merged = '5'.repeat(40);
   const impl = { repository: pr.repository, id: 'pr:example/app#40', version: headSha, headSha, pullNumber: 40 };
-  const f = await readyGate(h.db, h.companyId, mergeProducers[2], { contractPins, implementationPr: impl, preparing: true, verification: {
+  const f = await readyGate(h.db, h.companyId, mergeProducers[2], { contractPins, implementationPr: impl, preparing: true, ...(drift && { startedBy: owner }), verification: {
     checkoutSha: headSha, regressionCheck: 'regression', expectedScenarios: ['AC-7'], dimensions: [],
     results: [{ scenarioId: 'AC-7', dimensions: {}, evidenceRefs: ['regression/run/1'], result: 'pass', environment: 'ci' }],
   } });
@@ -2421,6 +2437,7 @@ async function exerciseImplementationWorker(t, foreignReceipt) {
   assert.equal((await row()).disposition, 'admitted');
   await h.merge();
   assert.equal((await row()).executionState, undefined);
+  if (drift) return exerciseBranchSync({ h, f, github, configured, row, repo, impl, headSha, contractPins, response });
   observedApp = 28;
   bodyPins = pins;
   configured.implementationMergeEnabled = true;
@@ -2505,3 +2522,79 @@ test('frontend G2 requires interaction bytes and the completed Creative handoff 
   });
   await assert.rejects(absent.api.decideNode(absent.args), /Frontend G2 approval requires/);
 });
+
+// Main advances under the approved PR head. The worker must hold the request, merge main into the PR
+// branch through GitHub's conditional update, record the verified pure sync and start a fresh run.
+async function exerciseBranchSync({ h, f, github, configured, row, repo, impl, headSha, contractPins, response }) {
+  const sha = value => value.repeat(40);
+  const oldBase = github.main, newMain = sha('7'), synced = sha('8'), scratch = sha('e');
+  const blob = content => createHash('sha1').update('blob ' + content).digest('hex');
+  const tree = files => ({ truncated: false, tree: files.map(path => ({ path, type: 'blob', mode: '100644', sha: blob(path) })) });
+  const trees = new Map([[sha('a'), ['README.md']], [sha('b'), ['README.md', 'docs/main.md']],
+    [sha('c'), ['README.md', 'src/feature.js']], [sha('d'), ['README.md', 'docs/main.md', 'src/feature.js']]]);
+  const commits = new Map([[oldBase, { parents: [], tree: sha('a') }], [newMain, { parents: [oldBase], tree: sha('b') }],
+    [headSha, { parents: [oldBase], tree: sha('c') }], [synced, { parents: [headSha, newMain], tree: sha('d') }]]);
+  const ancestors = (id, seen = new Set()) => { if (!seen.has(id)) { seen.add(id); commits.get(id).parents.forEach(parent => ancestors(parent, seen)); } return seen; };
+  const mergeBase = (a, b) => { const left = ancestors(a); const common = [...ancestors(b)].filter(id => left.has(id));
+    return common.find(id => !common.some(other => other !== id && ancestors(other).has(id))); };
+  let prHead = headSha, puts = 0, patches = 0, branchSyncEnabled = false;
+  const previous = h.host.http.fetch;
+  h.host.http.fetch = async (target, options = {}) => {
+    const { pathname, search } = new URL(target);
+    const path = pathname.slice(('/repositories/' + repositoryId + '/').length);
+    if (path === 'pulls/40' && options.method !== 'PUT') return response({ state: 'open', merged: false, draft: false, user: { login: 'implementer' },
+      head: { sha: prHead, ref: 'feature', repo }, base: { ref: 'main', repo, sha: oldBase }, changed_files: 1, body: '' });
+    if (path === 'pulls/40/update-branch') {
+      assert.deepEqual(JSON.parse(options.body), { expected_head_sha: headSha });
+      puts++;
+      prHead = synced;
+      return Response.json({ message: 'Updating pull request branch.' }, { status: 202 });
+    }
+    let match;
+    if ((match = /^compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(path)) && commits.has(match[1]) && commits.has(match[2])) {
+      return response({ merge_base_commit: { sha: mergeBase(match[1], match[2]) }, files: [] });
+    }
+    if ((match = /^git\/commits\/([0-9a-f]{40})$/.exec(path)) && commits.has(match[1])) {
+      const commit = commits.get(match[1]);
+      return response({ sha: match[1], parents: commit.parents.map(parent => ({ sha: parent })), tree: { sha: commit.tree } });
+    }
+    if ((match = /^git\/trees\/([0-9a-f]{40})$/.exec(path)) && trees.has(match[1]) && search) return response({ sha: match[1], ...tree(trees.get(match[1])) });
+    if (path === 'merges') {
+      assert.equal(JSON.parse(options.body).head, newMain);
+      return response({ sha: scratch, parents: [{ sha: headSha }, { sha: newMain }], commit: { tree: { sha: sha('d') } } });
+    }
+    if (options.method === 'PATCH' && path.endsWith('refs/heads/main')) patches++;
+    return previous(target, options);
+  };
+  github.main = newMain;
+  Object.assign(configured, { implementationMergeEnabled: true });
+  await h.merge();
+  // Without the project's opt-in the drift stays a typed reason; nothing is written.
+  assert.deepEqual([(await row()).executionState, (await row()).executionReason], ['verification-failed', 'base-drift-sync-disabled']);
+  assert.equal(puts, 0);
+  configured.implementationBranchSyncEnabled = true;
+  await h.merge();
+  const [job] = await h.sql.unsafe(`SELECT * FROM ${h.namespace}.adlc_branch_syncs`);
+  assert.equal(job.state, 'completed', JSON.stringify([job.reason, job.attempts, ...h.warnings.map(item => item.details)]));
+  assert.deepEqual([job.authorized_head_sha, job.result_head_sha, job.base_sha, job.result_base_sha], [headSha, synced, oldBase, newMain]);
+  assert.equal(job.mapping.kind, 'pure-branch-sync');
+  assert.equal(job.mapping.syncOnlyEligible, true);
+  assert.deepEqual([(await row()).executionState, (await row()).executionReason], ['superseded', 'branch-sync-' + job.sync_id]);
+  const { runs } = await new PaperclipStore(h.db, h.companyId).read();
+  const successors = Object.values(runs).filter(run => run.parentRunId === f.run.id);
+  assert.equal(successors.length, 1, 'one successor verification run');
+  assert.equal(successors[0].id, job.successor_run_id);
+  assert.deepEqual([successors[0].graph.id, successors[0].graph.version], [f.run.graph.id, f.run.graph.version]);
+  assert.equal(successors[0].input.pr_head.headSha, synced);
+  assert.deepEqual(successors[0].input.contract_pins, f.run.input.contract_pins);
+  assert.equal(successors[0].startedBy?.id, f.run.startedBy.id, 'successor keeps the predecessor initiator');
+  // Re-running changes nothing: no second update, no second run, and main was never written.
+  await h.merge();
+  assert.deepEqual([puts, patches], [1, 0]);
+  assert.equal(Object.values((await new PaperclipStore(h.db, h.companyId).read()).runs).filter(run => run.parentRunId === f.run.id).length, 1);
+  const { resolvePureSyncMapping } = await import('../../src/plugin/branch-sync-store.mjs');
+  const mapping = await resolvePureSyncMapping(h.db, { companyId: h.companyId, repositoryId, pullNumber: 40, fromHeadSha: headSha, toHeadSha: synced });
+  assert.deepEqual(mapping.chain, [{ previousHead: headSha, previousBase: oldBase, head: synced, base: newMain, clean: true, complete: true, unaffected: true }]);
+  assert.equal(await resolvePureSyncMapping(h.db, { companyId: h.otherCompanyId, repositoryId, pullNumber: 40, fromHeadSha: headSha, toHeadSha: synced }), null);
+  assert.equal((await f.engine.getRun(f.run.id)).implementationMerges, undefined, 'the old approval produced no merge');
+}
