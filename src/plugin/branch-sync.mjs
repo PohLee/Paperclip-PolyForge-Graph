@@ -34,6 +34,14 @@ export class SyncBlock extends Error {
 // holds the request so it stops polling GitHub while the refresh owns the PR.
 export async function requestBranchSync({ store, companyId, run, project, repository, pullNumber, requestRef, headSha, error }) {
   if (!branchSyncEnabled(project) || !sha.test(headSha)) return { queued: false, reason: 'sync-disabled' };
+  // A released request is scanned again on each tick. Recheck the current
+  // policy before enqueue so a refusal creates no jobs and can clear without
+  // another commit. The worker still checks for changes after enqueue.
+  try { assertSuccessorSupported(run, project); }
+  catch (error) {
+    if (error instanceof SyncBlock) return { queued: false, reason: error.reason, blocked: true };
+    throw error;
+  }
   const latest = await store.latest(project.githubRepositoryId, pullNumber);
   // Verification can race an external Update branch before our first claim.
   // Neither the moving target nor the PR head is the old integration base.

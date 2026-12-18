@@ -45,6 +45,28 @@ test('only the explicit owner selection covers a clean successor under the curre
   assert.throws(()=>hostedSyncAuthorization(options));
 });
 
+test('lowering the ceiling after a grant starts manual verification without the old grant', async () => {
+  const source = run('s', base, head, 'manual');
+  source.startedBy = { kind: 'human', id: 'owner', roles: ['human-owner'] };
+  const escalation = { id: 'request', runId: 's', nodeId: 'g5', at: new Date().toISOString(), evidence: [] };
+  const grant = offerHostedSync(source, project, escalation);
+  const decisions = [escalation, { id: 'approval', supersedes: escalation.id, runId: 's', nodeId: 'g5',
+    status: 'decided', outcome: 'accept', actor: source.startedBy, evidence: [
+      { kind: 'paperclip_decision', interactionId: 'card' }, { kind: 'clean_sync_grant', interactionId: 'card', grant }
+    ] }];
+  assert.ok(hostedGrant(source, decisions, project));
+  const requests = [];
+  const engine = { listDecisions: async () => decisions, startRun: async request => {
+    requests.push(request);
+    return { id: 'manual-successor' };
+  } };
+  await startSuccessorRun({ engine, host: {}, run: source, project: { ...project, automationMode: 'manual' },
+    headSha: updated, syncId: 'sync', kind: 'verification' });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].mode, 'manual');
+  assert.equal(requests[0].input.branch_sync.grant, undefined);
+});
+
 test('one native owner choice covers ten verified successor admissions and revocation stops the last one', async () => {
   const source = run('s',base,head,'manual');
   source.startedBy = {kind:'agent',id:'initiator',roles:['principal-engineer']};

@@ -336,8 +336,19 @@ test('unsupported successor and lowered automation ceiling are rejected before w
     Object.assign(h.context.run, patch);
     const [result] = await h.tick();
     assert.deepEqual([result.state, result.reason], ['blocked', reason]);
+    const blocked = await h.store.latest(42, 7);
+    for (let i = 0; i < 2; i++) {
+      const retry = await h.request();
+      assert.deepEqual([retry.queued, retry.reason], [false, reason]);
+      assert.equal((await h.store.latest(42, 7)).syncId, blocked.syncId);
+    }
     assert.equal(h.github.calls('PUT', /update-branch/).length, 0);
     assert.equal(h.started.length, 0);
+    if (reason === 'successor-mode-disallowed') {
+      h.context.project.automationMode = 'assisted';
+      assert.equal((await h.request()).queued, true);
+      assert.equal((await h.tick())[0].state, 'completed');
+    }
   }
 });
 
