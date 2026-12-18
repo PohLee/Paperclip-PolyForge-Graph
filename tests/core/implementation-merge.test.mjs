@@ -35,6 +35,24 @@ function fixture() {
     manifest: { id: 'qa', revisionId: 'rev', bytes: JSON.stringify({ checkoutSha: headSha, expectedScenarios: ['S1'], dimensions: [], results: [] }) } } };
 }
 
+test('a sync grant is required for a new write but an old response can be recovered after revocation', async () => {
+  const { args, run, merges } = fixture();
+  run.input.branch_sync = {grant:{id:'original'}};
+  await assert.rejects(mergeImplementation(args), /Missing clean sync authorization/);
+  assert.equal(merges(),0);
+  const authorization = {grantId:'original',execution:'current'};
+  args.resolveSyncAuthorization = async () => authorization;
+  const receipt = await mergeImplementation(args);
+  assert.deepEqual(receipt.syncAuthorization,authorization);
+  delete run.implementationMerges;
+  args.github.getMergeReceipt = async () => ({baseSha:receipt.baseSha,mergeCommitSha:receipt.mergeCommitSha,
+    authorization:{syncAuthorization:authorization}});
+  args.resolveSyncAuthorization = async () => { throw Error('revoked'); };
+  const recovered = await mergeImplementation(args);
+  assert.deepEqual(recovered.syncAuthorization,authorization);
+  assert.equal(merges(),1);
+});
+
 test('owner approval binds both immutable subjects and merge replay is idempotent', async () => {
   const { args, merges } = fixture();
   const receipt = await mergeImplementation(args);

@@ -1,3 +1,5 @@
+import { checkHostedDelegation } from './sync-authorization.mjs';
+import { verifyScheduledCandidate } from './scheduled-candidate.mjs';
 import { nodeAttemptNumber } from '../core/node-attempt.mjs';
 import { verificationPolicy } from '../host/verification-policy.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -5,7 +7,9 @@ import { createHash } from 'node:crypto';
 import { assertImplementationChecks, mergeImplementation } from '../host/implementation-merge.mjs';
 import { createImplementationGitHubAdapter } from '../host/implementation-github.mjs';
 import { errorSummary, normalizedPins, resolveCurrentMergeAdmission } from './adlc-merge-discovery.mjs';
-import { createInstallationTokenProvider, githubInspectionPermissions, githubMergePermissions, githubCouncilPermissions } from './github-installation-token.mjs';
+import { createInstallationTokenProvider, githubInspectionPermissions, githubMergePermissions, githubCouncilPermissions, githubSyncPermissions } from './github-installation-token.mjs';
+import { branchSyncEnabled, refreshDuringVerification, requestBranchSync, runBranchSyncs, startSuccessorRun } from './branch-sync.mjs';
+import { createBranchSyncStore } from './branch-sync-store.mjs';
 import { validGitHubId } from './github-app-config.mjs';
 import { createHostGitHubTransport, readGitHubBlob } from './github-http-transport.mjs';
 import { PaperclipStore, table } from './store.mjs';
@@ -66,18 +70,22 @@ export function implementationJournal(db, companyId, repositoryId, pullNumber) {
   };
 }
 
-async function connection(host, companyId, run, repository, pullNumber, write = false) {
+// `access` is 'read', 'merge' or 'sync'. The booleans of earlier callers still mean read and merge.
+async function connection(host, companyId, run, repository, pullNumber, access = 'read') {
+  const mode = access === true ? 'merge' : access === false ? 'read' : access;
+  const write = mode !== 'read';
   const config = await host.config.get(companyId);
   const project = { ...config?.adlcProjects?.[run.input.projectId], id: run.input.projectId };
   if (!validGitHubId(project.githubRepositoryId) || !Number.isSafeInteger(pullNumber) || pullNumber < 1 ||
       !/^[\w.-]+\/[\w.-]+$/.test(repository) || project.repository?.toLowerCase() !== repository.toLowerCase() ||
-      run.input.paperclipCompanyId !== companyId || (write && project.implementationMergeEnabled !== true)) {
+      run.input.paperclipCompanyId !== companyId || (write && project.implementationMergeEnabled !== true) ||
+      (mode === 'sync' && !branchSyncEnabled(project))) {
     throw new Error('Project repository or merge permission is unavailable');
   }
   if (project.githubAccess === 'paperclip' || !config?.githubApp) throw new Error('Paperclip does not expose project GitHub API operations to this plugin invocation');
   const transport = createHostGitHubTransport(host);
   const tokens = createInstallationTokenProvider({ host, companyId, app: config.githubApp,
-    allowedPermissions: write ? githubMergePermissions : githubInspectionPermissions });
+    allowedPermissions: mode === 'sync' ? githubSyncPermissions : write ? githubMergePermissions : githubInspectionPermissions });
   const prefix = 'https://api.github.com/repos/' + repository + '/';
   const github = createImplementationGitHubAdapter({
     getInstallationToken: () => tokens.getToken({ repositoryId: project.githubRepositoryId }),
@@ -249,7 +257,17 @@ export function implementationServices(host, { companyId, run }, engineFor) {
     },
     async inspectImplementationPull({ repository, pullNumber, headSha }) {
       const { project, github, snapshot, completedCheck } = await connect(repository, pullNumber);
-      const pr = await snapshot();
+      let pr;
+      try { pr = await snapshot(); }
+      catch (error) {
+        if (error?.code === 'base-drift' && run.input.branch_sync?.syncId) {
+          const queued = await refreshDuringVerification({ store:createBranchSyncStore(host.db), companyId, run,
+            project, repository, pullNumber, headSha, error });
+          if (queued) throw Object.assign(Error('Main advanced during verification. A branch update and fresh checks are queued.'),
+            { code:'branch-sync-pending' });
+        }
+        throw error;
+      }
       if (pr.headSha !== headSha) throw new Error('PR head changed');
       const { engine } = await engineFor(companyId);
       if (verificationPolicy(run.graph).independentReview) {
@@ -312,36 +330,44 @@ export function assertSchedulingApplyReady(run, durableScheduled = false) {
 }
 // Follow the host-persisted run lineage as well as reservations: a continuation
 // cannot discard its parent's scheduling state to regain the legacy merge path.
-export async function assertSchedulingLineageReady(db, companyId, run, runs) {
-  const seen = new Set();
+export async function assertSchedulingLineageReady(db, companyId, run, runs, proof) {
+  const seen = new Set(), lineage = [];
+  let scheduled = false;
   for (let current = run; current; ) {
     if (!current.id || seen.has(current.id)) throw new Error('Scheduled candidate obligation verification is unavailable');
     seen.add(current.id);
     const capacity = await db.query('SELECT entry_id FROM ' + table(db.namespace, 'graph_capacity_entry') + " WHERE company_id=$1 AND request->>'runId'=$2 LIMIT 1", [companyId, current.id]);
     const units = await db.query('SELECT unit_id FROM ' + table(db.namespace, 'graph_unit_dispatch') + ' WHERE company_id=$1 AND graph_run_id=$2 LIMIT 1', [companyId, current.id]);
-    assertSchedulingApplyReady(current, capacity.length > 0 || units.length > 0);
+    lineage.push(current);
+    try { assertSchedulingApplyReady(current, capacity.length > 0 || units.length > 0); }
+    catch (error) { if (!proof) throw error; scheduled = true; }
     if (!current.parentRunId) break;
     current = runs[current.parentRunId];
     if (!current) throw new Error('Scheduled candidate obligation verification is unavailable');
   }
+  if (scheduled) return verifyScheduledCandidate({ companyId, run, lineage, decisions:proof.decisions, project:await proof.project() });
 }
-export async function executeImplementationRequests({ host, engineFor, resolveAdapter, runtimeBindingError }) {
+export async function executeImplementationRequests({ host, engineFor, resolveAdapter, runtimeBindingError, syncOptions = {} }) {
   const queue = table(host.db.namespace, 'adlc_merge_requests');
   const rows = await host.db.query('SELECT * FROM ' + queue +
-    " WHERE kind='implementation_merge_request' AND disposition='admitted' AND execution_state IS DISTINCT FROM 'recorded' AND execution_state IS DISTINCT FROM 'ownership-conflict' ORDER BY updated_at LIMIT 100");
+    " WHERE kind='implementation_merge_request' AND disposition='admitted' AND execution_state IS DISTINCT FROM 'recorded' AND execution_state IS DISTINCT FROM 'ownership-conflict'" +
+    " AND execution_state IS DISTINCT FROM 'sync-pending' AND execution_state IS DISTINCT FROM 'superseded' ORDER BY updated_at LIMIT 100");
   for (const row of rows) {
     const { company_id: companyId, run_id: runId } = row;
     const filter = " WHERE company_id=$1 AND run_id=$2 AND node_id=$3 AND attempt_index=$4 AND kind=$5 AND fingerprint=$6 AND disposition='admitted'";
     const subject = [companyId, runId, row.node_id, row.attempt_index, row.kind, row.fingerprint];
+    let drift;
     try {
       const { engine } = await engineFor(companyId);
-      async function admission() {
+      async function admission({ checkGrant = true } = {}) {
         const current = await host.db.query('SELECT 1 FROM ' + queue + filter, subject);
         if (!current.length) throw new Error('Implementation request is no longer admitted');
         const state = await new PaperclipStore(host.db, companyId).read();
         const run = state?.runs[runId];
         if (!run) throw new Error('Unknown run');
-        await assertSchedulingLineageReady(host.db, companyId, run, state.runs);
+        await assertSchedulingLineageReady(host.db, companyId, run, state.runs, run.nodeStates?.g5?.status === 'completed' ? {
+          decisions: state.decisions, project: async () => (await host.config.get(companyId))?.adlcProjects?.[run.input.projectId]
+        } : undefined);
         const config = await host.config.get(companyId);
         const settings = config?.adlcProjects?.[run.input.projectId];
         if (settings?.implementationMergeEnabled !== true || settings.githubAccess === 'paperclip') return null;
@@ -349,22 +375,34 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
         const admitted = await resolveCurrentMergeAdmission({ companyId, run, runs: state.runs, occurrence: row,
           project, decisions: new Map(state.decisions.map(item => [item.id, item])), resolveAdapter, runtimeBindingError });
         if (!admitted?.manifest) throw new Error('Current implementation admission required');
-        return { ...admitted, project, app: config.githubApp, run };
+        const syncAuthorization = checkGrant && run.input.branch_sync?.grant
+          ? await checkHostedDelegation({ db:host.db, run, project, state }) : undefined;
+        return { ...admitted, project, app: config.githubApp, run, syncAuthorization };
       }
-      const approved = await admission();
+      const approved = await admission({ checkGrant:false });
       if (approved) {
         const { payload, manifest, run } = approved;
+        drift = { run, project: approved.project, repository: payload.repository, pullNumber: payload.pullNumber,
+          headSha: manifestHead(manifest) ?? payload.headSha,
+          requestRef: { runId, nodeId: row.node_id, attemptIndex: row.attempt_index, kind: row.kind, fingerprint: row.fingerprint } };
         const { repository, pullNumber, decisionId } = payload;
         const { project, app, github } = await connection(host, companyId, run, repository, pullNumber, true);
         const merge = github.merge;
         github.merge = (input, authorize) => merge(input, async () => {
           const fresh = await admission();
-          if (!fresh || !isDeepStrictEqual(fresh.project, project) || !isDeepStrictEqual(fresh.app, app)) {
+          if (!fresh || !isDeepStrictEqual(fresh.project, project) || !isDeepStrictEqual(fresh.app, app) || !isDeepStrictEqual(fresh.syncAuthorization, approved.syncAuthorization)) {
             throw new Error('GitHub merge authorization changed');
           }
           return authorize();
         });
         await mergeImplementation({ engine, github, project, runId, pullNumber, decisionId, manifest,
+          resolveSyncAuthorization: run.input.branch_sync?.grant ? async () => {
+            const fresh = await admission();
+            if (!fresh || !isDeepStrictEqual(fresh.project, project) || !isDeepStrictEqual(fresh.app, app))
+              throw Error('GitHub merge authorization changed');
+            approved.syncAuthorization = fresh.syncAuthorization;
+            return fresh.syncAuthorization;
+          } : undefined,
           resolveAuthor: login => Object.hasOwn(project.githubAuthors ?? {}, login.toLowerCase()) ? project.githubAuthors[login.toLowerCase()] : null });
       }
       await host.db.execute('UPDATE ' + queue + ' SET execution_state=$7, execution_reason=NULL, updated_at=now()' + filter +
@@ -373,13 +411,63 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
     } catch (error) {
       host.logger?.warn?.('ADLC implementation verification deferred', { companyId, runId, error: errorSummary(error) });
       const conflict = error instanceof MergeOwnershipConflict;
+      let reason = conflict ? error.reason : 'implementation-verification-pending';
+      if (error?.code === 'base-drift' && drift) {
+        // Main advanced under the approved head. A project that opted in gets a durable refresh; the rest
+        // keep a typed reason instead of the generic pending one.
+        try {
+          const queued = await requestBranchSync({ store: createBranchSyncStore(host.db), companyId, error, ...drift });
+          if (queued.queued) continue;
+          reason = 'base-drift-' + queued.reason;
+        } catch (syncError) {
+          host.logger?.warn?.('ADLC branch sync request deferred', { companyId, runId, error: errorSummary(syncError) });
+          reason = 'base-drift-sync-unavailable';
+        }
+      }
       try {
         await host.db.execute('UPDATE ' + queue + ' SET execution_state=$7, execution_reason=$8, updated_at=now()' + filter +
           " AND execution_state IS DISTINCT FROM 'recorded' AND execution_state IS DISTINCT FROM 'ownership-conflict'", [...subject, conflict ? 'ownership-conflict' : 'verification-failed',
-          conflict ? error.reason : 'implementation-verification-pending']);
+          reason]);
       } catch (writeError) {
         host.logger?.warn?.('ADLC implementation queue update deferred', { companyId, runId, error: errorSummary(writeError) });
       }
     }
   }
+  try { await executeBranchSyncs({ host, engineFor, ...syncOptions }); }
+  catch (error) { host.logger?.warn?.('ADLC branch sync tick deferred', { error: errorSummary(error) }); }
+}
+
+function manifestHead(manifest) {
+  try {
+    const head = JSON.parse(Buffer.from(manifest.bytes).toString('utf8')).checkoutSha;
+    return /^[a-f0-9]{40}$/.test(head) ? head : null;
+  } catch { return null; }
+}
+
+// Drive durable branch refreshes: claim, update the PR branch under the verified conditions, record the
+// pure-sync proof, then start the linked verification run. Every step is fenced and resumable.
+export async function executeBranchSyncs({ host, engineFor, store = createBranchSyncStore(host.db), sleep, limit, startSuccessor, connect } = {}) {
+  const loadRun = async claimed => {
+    const { engine } = await engineFor(claimed.companyId);
+    const state = await new PaperclipStore(host.db, claimed.companyId).read();
+    const run = state?.runs[claimed.sourceRunId];
+    const config = await host.config.get(claimed.companyId);
+    const settings = run && config?.adlcProjects?.[run.input.projectId];
+    if (!run || run.input.paperclipCompanyId !== claimed.companyId || !settings) return { engine, run: null };
+    let lineageError = false;
+    try {
+      await assertSchedulingLineageReady(host.db, claimed.companyId, run, state.runs,
+        run.nodeStates?.g5?.status === 'completed' ? { decisions:state.decisions, project:async () => settings } : undefined);
+    }
+    catch { lineageError = true; }
+    return { engine, run, project: { ...settings, id: run.input.projectId }, hold: ['paused', 'stopped'].includes(run.status), lineageError };
+  };
+  return runBranchSyncs({ store, loadRun, sleep, limit, logger: host.logger,
+    connect: connect ?? (async (claimed, { run }) => (await connection(host, claimed.companyId, run, claimed.repository, claimed.pullNumber, 'sync')).github),
+    receiptState: async claimed => {
+      try { return await implementationJournal(host.db, claimed.companyId, claimed.repositoryId, claimed.pullNumber).get(); }
+      catch (error) { if (error instanceof MergeOwnershipConflict) return { conflict: true }; throw error; }
+    },
+    startSuccessor: startSuccessor ?? (({ context, claimed, headSha, kind, reason }) => startSuccessorRun({
+      engine: context.engine, host, run: context.run, project: context.project, headSha, syncId: claimed.syncId, kind, reason })) });
 }

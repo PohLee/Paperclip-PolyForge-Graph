@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { currentCandidates } from '../core/engine.mjs';
 import { decisionOutcomes, runValidationDigest } from '../core/index.mjs';
 import { cardSlot } from './decision-handoff.mjs';
+import { approvalExplanation } from './approval-projection.mjs';
 
 export async function confirmationGateConfig(host, companyId, run, node) {
   if (node?.type !== 'decision') return null;
@@ -47,13 +48,26 @@ export async function syncConfirmationGate({ host, companyId, run, node, engine,
   const existing = slot.card ?? interactions.find(item => item.status === 'rejected' &&
     item.idempotencyKey?.startsWith(keyPrefix) && !item.createdByAgentId && !item.createdByUserId);
   if (!matchesCandidate && existing?.status !== 'rejected') return { status: 'waiting_manifest_candidate' };
+  // The owner must understand the choice, its effects and why it is theirs before a card exists.
+  const prompt = () => {
+    const { summary, details } = approvalExplanation({ run, kind: 'confirmation', nodeId: node.id, locale,
+      options: [accept, reject].map(id => ({ id })), outcomes: { accept, reject }, requestId: slot.key,
+      documentRef: key + '@' + revisionId });
+    return (risk ? risk + '\n\n' : '') + summary + '\n\n' + copy.text('If you decline, explain why.', '如拒绝，请说明理由。') +
+      '\n\n' + copy.text('Details', '详情') + '\n' + details;
+  };
+  let text;
+  if (!existing) {
+    try { text = prompt(); } catch (error) {
+      return { status: 'explanation_incomplete', issueId, runId: run.id, runDigest, nodeId: node.id,
+        syncError: error instanceof Error ? error.message : String(error) };
+    }
+  }
   const card = existing
     ?? await host.issues.requestConfirmation(issueId, {
       title: copy.title(node.id) ?? copy.text('Review this document version', '请核对这一版文档'), addresseeUserId: confirmation.ownerId, idempotencyKey: slot.key,
       resolverPolicy: 'human_only', continuationPolicy: 'none',
-      payload: { version: 1, target, prompt: (risk ? risk + '\n\n' : '') + copy.effect(node.id) + ' ' +
-          copy.text('If you decline, explain why. Result: ', '如拒绝，请说明理由。拒绝后的处理方式：') +
-          copy.option({ id: reject, label: reject }, node.id).label + copy.text('. Details', '。详情') + ' · ' + key + '@' + revisionId,
+      payload: { version: 1, target, prompt: text,
         rejectRequiresReason: true, supersedeOnUserComment: false },
     }, companyId);
   const receipt = { status: card.status, interactionId: card.id, issueId, runId: run.id, runDigest, nodeId: node.id };

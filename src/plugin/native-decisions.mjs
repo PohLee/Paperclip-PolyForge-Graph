@@ -1,5 +1,6 @@
-import { riskSummary } from '../core/risk-brief.mjs';
+import { offerHostedSync } from './sync-authorization.mjs';
 import { ownerCopy } from './owner-language.mjs';
+import { approvalExplanation } from './approval-projection.mjs';
 import { humanGateOutcomes, runValidationDigest } from '../core/index.mjs';
 import { createHash } from 'node:crypto';
 import { cardSlot, createDecisionHandoff } from './decision-handoff.mjs';
@@ -106,10 +107,14 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
     }
     const escalation = (await engine.listDecisions({ runId: run.id }))
       .find((item) => item.id === run.pendingHuman.escalationDecisionId);
-    choices.push({ key: `gate:${run.pendingHuman.nodeId}:${run.pendingHuman.escalationDecisionId}`,
+    const syncGrant = offerHostedSync(run, project, escalation);
+    choices.push({ syncGrant, key: `gate:${run.pendingHuman.nodeId}:${run.pendingHuman.escalationDecisionId}`,
       kind: 'decision', requestId: run.pendingHuman.escalationDecisionId,
       nodeId: node.id, node, escalation,
-      options: humanGateOutcomes(run, node).map((id) => ({ id, label: id })),
+      options: [...humanGateOutcomes(run, node).map((id) => ({ id, label: id })),
+        ...(syncGrant ? [{ id: 'accept-clean-sync', label: copy.text(
+          'Allow one merge through ' + new Date(syncGrant.expiresAt).toISOString() + ' after clean main updates. Independent reviewers and CTO repeat checks. No repairs, increased risk or release.',
+          '允许在 ' + new Date(syncGrant.expiresAt).toISOString() + ' 前将此 PR 合并一次。仅限无冲突且不影响本次改动的主干同步，须重新通过独立评审和 CTO 审核。不含修复、风险升级或发布。') }] : [])],
       candidateRefs: (node.candidateNodes ?? []).flatMap((id) => run.nodeStates[id]?.artifacts ?? []) });
   }
   if (run.pendingHuman?.kind === 'rework_limit') choices.push({
@@ -135,7 +140,7 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
   const result = [];
   for (const choice of choices) {
     const contract = choice.node ? contractQuestions(run, choice.node, choice.escalation?.evidence ?? []) : null;
-    const versionInput = { key: choice.key, runDigest, candidates: choice.candidateRefs,
+    const versionInput = { ...(choice.syncGrant && { grant:choice.syncGrant }), key: choice.key, runDigest, candidates: choice.candidateRefs,
       contract: choice.node?.decisionContract, questions: contract?.questions };
     // A configured project owner is part of the key, so a card addressed to anyone else is never reused.
     const prefix = `polyforge-graph-decision:${run.id}:${choice.key}:${projectOwner ? `owner:${projectOwner}:` : ''}`;
@@ -160,17 +165,31 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
     const subject = choice.node ? choice.nodeId : choice.kind;
     const title = copy.title(subject) ?? choice.node?.label ?? copy.text('Review this request', '请评审这项请求');
     const options = choice.conflict || !copy.title(subject) ? choice.options
-      : choice.options.map(item => copy.option(item, subject));
+      : choice.options.map(item => item.id === 'accept-clean-sync' ? item : copy.option(item, subject));
     // Keep the original questions in versionInput so language changes never reissue a decision.
     const displayed = choice.node ? contractQuestions(run, choice.node, choice.escalation?.evidence ?? [], copy) : null;
-    const risk = choice.node && run.pendingHuman?.riskBrief;
+    // An owner never gets a card that lacks a plain explanation. Report the gap instead of asking.
+    let explanation;
+    try {
+      const presented = choice.syncGrant ? options.map(item => item.id === 'accept-clean-sync'
+        ? { ...item, effect: copy.text('Applies only to unrelated documentation updates. Other changes need a new decision.',
+          '只适用于无关文档更新。其他改动需重新决定。') } : item) : options;
+      explanation = approvalExplanation({ run, kind: choice.kind, nodeId: choice.nodeId, options: presented, locale,
+        escalation: choice.escalation, requestId: choice.requestId, candidates: choice.candidateRefs,
+        riskBrief: choice.node ? run.pendingHuman?.riskBrief : undefined });
+    } catch (error) {
+      result.push({ kind: choice.kind, requestId: choice.requestId, runId: run.id, runDigest, nodeId: choice.nodeId,
+        issueId: rootIssueId, status: 'explanation_incomplete', candidateVersion: version, replacedInteractionId: null,
+        url: `/issues/${rootIssueId}`, syncError: error instanceof Error ? error.message : String(error) });
+      continue;
+    }
     const cardForVersion = (selectedVersion) => handoff.card(rootIssueId, { interactions, idempotencyKey: `${prefix}${selectedVersion}`,
       title,
-      summary: copy.effect(subject, options),
+      summary: explanation.brief.lead,
       addresseeUserId,
       payload: { version: 1, title, submitLabel: copy.text('Record decision', '提交决定'),
         questionSet: { schema: 'paperclip.question_set.v1',
-          description: (risk ? riskSummary(risk, locale) + '\n\n' : '') + copy.text('Details', '详情') + ' · ' + run.graph.id + ' / ' + choice.nodeId + (choice.candidateRefs.length ? ` · ${choice.candidateRefs.map((ref) => `${ref.id}@${ref.version}`).join(', ')}` : ''),
+          description: explanation.summary + '\n\n' + copy.text('Details', '详情') + '\n' + explanation.details,
           questions: [
             { id: 'choice', prompt: copy.text('Choose the next step', '请选择下一步'), required: true, answerMode: 'single_select',
               options },
@@ -184,16 +203,23 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
     if (hasAnswer(card)) {
       try {
         const resolved = await handoff.answer(rootIssueId, card);
-        const outcome = resolved.choice, reason = resolved.boardReason;
-        if (!choice.options.some((item) => item.id === outcome) ||
-            (reuseOlder && !renderedOptions(card)?.some((item) => item.id === outcome))) {
+        const selectedChoice = resolved.choice, reason = resolved.boardReason;
+        const scoped = selectedChoice === 'accept-clean-sync' && choice.syncGrant;
+        const outcome = scoped ? 'accept' : selectedChoice;
+        if (!choice.options.some((item) => item.id === selectedChoice) ||
+            (reuseOlder && !renderedOptions(card)?.some((item) => item.id === selectedChoice))) {
           throw new Error('Paperclip Decision outcome is invalid');
         }
         const evidence = [{ ...resolved.receipt,
           reason, subjectRefs: choice.candidateRefs.map((ref) => ({ artifactId: ref.id, version: ref.version })) }];
         if (choice.kind === 'decision') {
           const extra = contract.build(resolved.answers, outcome);
-          const priorEvidence = (choice.escalation?.evidence ?? []).filter((item) =>
+          if (scoped) {
+            if (resolved.actor.id !== projectOwner || !renderedOptions(card)?.some(o => o.id === selectedChoice) ||
+                Date.now() >= scoped.expiresAt) throw Error('The scoped merge choice is no longer current');
+            evidence.push({kind:'clean_sync_grant', grant:scoped, interactionId:card.id});
+          }
+          const priorEvidence = (choice.escalation?.evidence ?? []).filter((item) => item.kind !== 'clean_sync_grant' &&
             !extra.evidence.some((replacement) => replacement.kind === item.kind));
           await engine.resolveHumanGate({ runId: run.id, nodeId: choice.nodeId, actor: resolved.actor,
             outcome, reason, expectedRunDigest: runDigest, expectedDecisionId: run.pendingHuman.escalationDecisionId, evidence: [...priorEvidence, ...evidence, ...extra.evidence],

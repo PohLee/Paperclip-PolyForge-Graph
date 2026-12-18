@@ -35,6 +35,7 @@ test('legacy implementation reaches existing queue handling while durable schedu
    if(sql.includes('WITH candidates AS MATERIALIZED')) return [{revision:1,section:'',entry:'',document:{revision:1,runs:{run},decisions:[]}}];
    if(sql.includes('graph_capacity_entry')) return scheduled?[{}]:[];
    if(sql.includes('graph_unit_dispatch')) return [];
+   if(sql.includes('adlc_branch_syncs')) return [];
    throw new Error(sql);
   }, async execute(sql,args){writes.push(args);return {rowCount:1};}};
   const host={db,config:{get:async()=>{configReads++;return {adlcProjects:{project:{implementationMergeEnabled:false}}};}},logger:{warn:(...x)=>warnings.push(x)}};

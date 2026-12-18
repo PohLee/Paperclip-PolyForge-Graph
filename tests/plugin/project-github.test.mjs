@@ -36,3 +36,14 @@ test('native onboarding needs no App configuration and cannot enable unsupported
   assert.ok(check({ contractPublication: { g2: true } }).includes('paperclip-background-github-operations-unavailable'));
   assert.ok(check({ implementationMergeEnabled: true }).includes('paperclip-background-github-operations-unavailable'));
 });
+
+test('branch sync is an explicit boolean opt-in that needs the merge opt-in and a GitHub App project', () => {
+  const check = project => githubAppConfigErrors({ adlcProjects: { p: { githubAccess: 'paperclip', ...project } } });
+  assert.ok(check({ implementationBranchSyncEnabled: 'yes' }).includes('github-branch-sync-config-invalid'));
+  assert.ok(check({ implementationBranchSyncEnabled: true }).includes('github-branch-sync-requires-merge'));
+  assert.ok(check({ implementationBranchSyncEnabled: true, implementationMergeEnabled: true }).includes('github-branch-sync-requires-merge'));
+  assert.equal(check({ implementationBranchSyncEnabled: false }).some(code => code.startsWith('github-branch-sync')), false);
+  const app = project => githubAppConfigErrors({ githubApp: { appId: 1, installationId: 2 }, adlcProjects: { p: { githubAccess: 'github-app', ...project } } });
+  assert.equal(app({ implementationMergeEnabled: true, implementationBranchSyncEnabled: true }).some(code => code.startsWith('github-branch-sync')), false);
+  assert.ok(app({ implementationBranchSyncEnabled: true }).includes('github-branch-sync-requires-merge'));
+});

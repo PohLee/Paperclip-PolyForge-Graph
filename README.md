@@ -315,6 +315,14 @@ With ADLC `implementation@0.1.14`, Paperclip dispatches three independent child 
 
 Configure the project GitHub App with pull-request write access to the bound repository. The publisher submits one comment review containing all three opinions and records its receipt for implementation acceptance. A standalone PolyForge agent harness accepts an explicit chat request using `jury` or `juries`. Use `PolyForge Juries GitHub PR#12` for the current PR head or `PolyForge Juries <run-id>` for a specific implementation run. Existing graph versions keep their original dispatch paths.
 
+## Updating a pull request after main advances
+
+Apply migration 041 before enabling branch updates. In the GitHub App project enable `implementationMergeEnabled` and `implementationBranchSyncEnabled` only when the installation can write Contents and Pull requests. This permits conditional updates of the PR branch. The worker records a generation for the repository and PR, verifies parents and the integration tree, then starts a linked verification run for the new head. A conflict returns to engineering. An unresolved merge receipt blocks another write.
+
+The default owner choice covers the exact candidate. To offer a second choice on a manual run, set `syncApprovalEnabled` on a project whose automation ceiling permits assisted verification. The owner must explicitly select the one-merge option. Its 24-hour window starts when G5 is escalated. Only non-overlapping changes to README.md, CHANGELOG.md and Markdown under docs qualify. New checks, independent review, QA, current contracts and an independent low-risk CTO decision are required. No repair, verification exception, policy change, risk increase or release is delegated. Add the recorded grant ID to `revokedSyncGrants` through expiry to revoke the additional permission.
+
+For a scheduled lineage, `scheduleEvidencePublicKey` is the PEM Ed25519 public key of an independent evidence service. The G5 evidence entry `scheduled_candidate_receipts` must contain its signed, short-lived `polyforge.scheduled-candidate/1` snapshot matching the approved plan, exact PR, candidate, members and review obligations. Missing proof blocks the merge. This verifier does not enable scheduling or replace the scheduler's baseline and legacy exclusion checks.
+
 ## Owner-facing decisions
 
 Agents use the language of the owner’s message. Native decision and confirmation cards use adlcProjects[projectId].ownerLocale, then the run input locale, then the instance ownerLocale (zh or en, with English fallback). Company decisions use the instance setting. The run view uses browser language for supported labels. Evidence, custom choices and technical fields retain their original text. Existing cards keep their original wording.

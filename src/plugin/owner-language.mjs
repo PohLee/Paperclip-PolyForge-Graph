@@ -65,7 +65,7 @@ export const decisions = new Map([
   ["accept-brand-foundation", ["Review the brand strategy","确认品牌定位和依据"]],
   ["g3", ["Confirm the visual design","确认界面设计","If the design changes product behavior, return it for requirements review.","如果设计改变了产品行为，需要重新确认需求。"]],
 ]);
-const messages = new Map([
+export const messages = new Map([
   ...decisions,
   ["prepare-g2", ["Prepare requirements for confirmation","整理待确认的需求"]],
   ["prepare-g3", ["Prepare the interface for review","准备界面评审"]],

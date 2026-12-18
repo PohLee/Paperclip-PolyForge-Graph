@@ -3,7 +3,7 @@ export * as schedulingKernel from '../../../PolyForge-Stacks/shared/adlc/schedul
 export * as efficiencyKernel from '../../../PolyForge-Stacks/shared/adlc/efficiency/index.mjs';
 export * as continuityKernel from '../../../PolyForge-Stacks/shared/adlc/continuity/index.mjs';
 export const modelSeatRules = modelSeatContracts;
-export { checkCompatibilityProof, checkModernizeBasis } from '../../../PolyForge-Stacks/shared/adlc/runtime/technical-workflow.mjs';
+export { verificationPolicy, checkCompatibilityProof, checkModernizeBasis } from '../../../PolyForge-Stacks/shared/adlc/runtime/technical-workflow.mjs';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
