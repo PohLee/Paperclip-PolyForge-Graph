@@ -186,14 +186,18 @@ test('the native owner card leads with the decision and keeps references in its 
   assert.ok(title);
 });
 
-test('a card is not created while its explanation is incomplete', async () => {
+test('machine-worded agent text never blocks the card: the owner sees a notice and the original stays in the details', async () => {
   const { cards, result } = await escalatedCard([{ kind: 'owner_brief', summary: JSON.stringify({ recommendation: `Approve ${sha}` }) }]);
-  assert.equal(cards.length, 0);
-  assert.equal(result[0].status, 'explanation_incomplete');
-  assert.match(result[0].syncError, /plain language/);
+  assert.equal(cards.length, 1);
+  assert.equal(result[0].status, 'pending');
+  const { description } = cards[0].payload.questionSet;
+  const shown = description.slice(0, description.indexOf('Details\n'));
+  assert.doesNotMatch(shown, new RegExp(sha));
+  assert.match(shown, /Recommendation: The agent.s wording used internal codes/);
+  assert.match(description.slice(description.indexOf('Details\n')), new RegExp(`unusedAgentText = .*${sha}`));
   const bad = await escalatedCard([{ kind: 'owner_brief', summary: 'not json' }]);
-  assert.equal(bad.cards.length, 0);
-  assert.match(bad.result[0].syncError, /JSON object/);
+  assert.equal(bad.cards.length, 1);
+  assert.match(bad.cards[0].payload.questionSet.description, /owner_brief is not a JSON object/);
 });
 
 test('the Graph copy of the shared brief module matches the Portable copy byte for byte', () => {

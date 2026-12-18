@@ -7,9 +7,12 @@ import { createMemoryBranchSyncStore } from '../helpers/memory-branch-sync-store
 import { createPostgresShadowDatabase, postgresShadowAvailable } from '../helpers/postgres-shadow.mjs';
 
 const memory = async () => {
-  const store = createMemoryBranchSyncStore();
+  const store = createMemoryBranchSyncStore({ strict: true });
   return { store, db: {}, companyId: randomUUID(), otherCompanyId: randomUUID(),
-    expireClaim: async syncId => store.expireClaim(syncId), makeDue: async syncId => store.makeDue(syncId) };
+    expireClaim: async syncId => store.expireClaim(syncId), makeDue: async syncId => store.makeDue(syncId),
+    addRequest: async (ref, companyId, state, reason) => store.addRequest(ref, companyId, state, reason),
+    requestState: async (ref, companyId) => store.requestState(ref, companyId),
+    forceTerminal: async (syncId, state, reason) => store.forceTerminal(syncId, state, reason) };
 };
 storeContract((name, run) => test('memory store: ' + name, run), memory);
 
@@ -19,7 +22,19 @@ const postgres = async t => {
   const { sql, namespace } = database;
   return { store, ...database,
     expireClaim: syncId => sql.unsafe(`UPDATE ${namespace}.adlc_branch_syncs SET claim_expires_at=now()-interval '1 second' WHERE sync_id=$1`, [syncId]),
-    makeDue: syncId => sql.unsafe(`UPDATE ${namespace}.adlc_branch_syncs SET next_attempt_at=NULL WHERE sync_id=$1`, [syncId]) };
+    makeDue: syncId => sql.unsafe(`UPDATE ${namespace}.adlc_branch_syncs SET next_attempt_at=NULL WHERE sync_id=$1`, [syncId]),
+    addRequest: (ref, companyId, state = null, reason = null) => sql.unsafe(`INSERT INTO ${namespace}.adlc_merge_requests
+      (company_id,run_id,node_id,attempt_index,kind,fingerprint,request_json,disposition,observed_revision,execution_state,execution_reason)
+      VALUES ($1,$2,$3,$4,$5,$6,'{}'::jsonb,'admitted',1,$7,$8)`, [companyId, ref.runId, ref.nodeId, ref.attemptIndex, ref.kind, ref.fingerprint, state, reason]),
+    requestState: async (ref, companyId) => {
+      const [row] = await sql.unsafe(`SELECT execution_state, execution_reason FROM ${namespace}.adlc_merge_requests
+        WHERE company_id=$1 AND run_id=$2 AND node_id=$3 AND attempt_index=$4 AND kind=$5 AND fingerprint=$6`,
+      [companyId, ref.runId, ref.nodeId, ref.attemptIndex, ref.kind, ref.fingerprint]);
+      return row ? { state: row.execution_state, reason: row.execution_reason } : null;
+    },
+    // A terminal job whose request release never ran, as after a crash between the two writes.
+    forceTerminal: (syncId, state, reason) => sql.unsafe(`UPDATE ${namespace}.adlc_branch_syncs SET state=$2, reason=$3, claim_owner=NULL,
+      claim_expires_at=NULL, completed_at=now() WHERE sync_id=$1`, [syncId, state, reason]) };
 };
 storeContract((name, run) => test('PostgreSQL store: ' + name, { skip: !postgresShadowAvailable }, run), postgres);
 

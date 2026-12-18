@@ -22,7 +22,12 @@ function syncedFixture() {
 test('a moved main is a typed drift, not a generic stale snapshot', async () => {
   const { github, adapter } = syncedFixture();
   await assert.rejects(adapter.getPullSnapshot({ ...ref(github), baseSha: github.main() }),
-    error => error.code === 'base-drift' && /current against main/.test(error.message));
+    error => error.code === 'base-drift' && /current against main/.test(error.message)
+      && error.mergeBaseSha === github.root && error.observedBaseSha === github.root && error.expectedBaseSha === github.main());
+  // Asked for the base the approval was built on while main already moved: that base is the merge base.
+  await assert.rejects(adapter.getPullSnapshot({ ...ref(github), baseSha: github.root }),
+    error => error.code === 'base-drift' && error.mergeBaseSha === github.root
+      && error.observedBaseSha === github.main() && error.expectedBaseSha === github.root);
   github.pr.state = 'closed';
   await assert.rejects(adapter.getPullSnapshot({ ...ref(github), baseSha: github.main() }), error => error.code === 'pull-unavailable');
 });
@@ -182,5 +187,85 @@ test('the final merge reports base drift when main moves after the merge was pre
   const base = github.main();
   github.advanceMain({ 'later.md': 'again' }, 'main-2');
   const input = { repository: github.repository, pullNumber: github.pullNumber, runId: 'run', baseSha: base, headSha: github.head() };
-  await assert.rejects(adapter.merge(input), error => error.code === 'base-drift' && error.expectedBaseSha === base);
+  await assert.rejects(adapter.merge(input), error => error.code === 'base-drift' && error.expectedBaseSha === base
+    && error.mergeBaseSha === base && error.observedBaseSha === github.main() && error.observedBaseSha !== base);
+});
+
+// A fixture whose base already holds `count` files, so a PR edit lists 310 changes.
+function largeFixture() {
+  const github = createFakeGitHub();
+  const base = Object.fromEntries(Array.from({ length: 330 }, (_, index) => ['src/file-' + String(index).padStart(4, '0') + '.js', 'base']));
+  github.advanceMain(base, 'base');
+  github.setHead(github.main());
+  const approved = Object.fromEntries(Object.keys(base).slice(0, 310).map(path => [path, 'pr']));
+  github.pushHead(approved, 'large');
+  return { github, base, approved, baseSha: github.main(), headSha: github.head() };
+}
+// Runs `mutate` once, immediately before the first pull request files page is served.
+function racing(github, mutate) {
+  let done = false;
+  return createImplementationGitHubAdapter({ receipts: new Map(), getInstallationToken: async () => 'test', installedValidator: {},
+    readBlobResponse: async () => Buffer.alloc(0), fetch: async (url, options) => {
+      if (!done && /\/pulls\/7\/files\?per_page=100&page=1$/.test(url)) { done = true; mutate(); }
+      return github.fetch(url, options);
+    } });
+}
+
+test('paginated files from a head that moved with an identical count fail closed', async () => {
+  const { github, baseSha, headSha } = largeFixture();
+  // Revert one changed path and modify a different existing file: still 310 changed files.
+  const adapter = racing(github, () => github.pushHead({ 'src/file-0000.js': 'base', 'src/file-0320.js': 'sneaky' }, 'moved'));
+  assert.equal(github.diff(baseSha, headSha).length, 310);
+  await assert.rejects(adapter.getPullSnapshot({ ...ref(github), baseSha }), error => error.code === 'diff-incomplete');
+  assert.equal(github.diff(baseSha, github.head()).length, 310);
+});
+
+test('paginated files are bound to the pinned trees even when the pull request reads back unchanged', async () => {
+  const { github, baseSha, headSha } = largeFixture();
+  // The pull request itself is steady; only the file list is served from different refs.
+  const adapter = createImplementationGitHubAdapter({ receipts: new Map(), getInstallationToken: async () => 'test', installedValidator: {},
+    readBlobResponse: async () => Buffer.alloc(0), fetch: async (url, options) => {
+      const response = await github.fetch(url, options);
+      if (!/\/pulls\/7\/files/.test(url)) return response;
+      const rows = await response.json();
+      return Response.json(rows.map(row => row.filename === 'src/file-0000.js' ? { ...row, filename: 'src/file-0320.js' } : row));
+    } });
+  await assert.rejects(adapter.getPullSnapshot({ ...ref(github), baseSha }),
+    error => error.code === 'diff-incomplete' && /do not match/.test(error.message));
+  assert.equal(github.head(), headSha);
+});
+
+test('a base that moves while the paginated files are read fails closed', async () => {
+  const { github, baseSha } = largeFixture();
+  const adapter = racing(github, () => github.advanceMain({ 'docs/readme.md': 'moved' }, 'main-2'));
+  await assert.rejects(adapter.getPullSnapshot({ ...ref(github), baseSha }), error => error.code === 'diff-incomplete');
+});
+
+test('a steady large pull request keeps its change list, statuses and rename paths', async () => {
+  const { github, baseSha, headSha } = largeFixture();
+  const snapshot = await adapterFor(github).getPullSnapshot({ ...ref(github), baseSha });
+  assert.equal(snapshot.headSha, headSha);
+  assert.equal(snapshot.changes.length, 310);
+  assert.ok(snapshot.changes.every(change => change.status === 'modified' && change.mode === '100644'));
+  // GitHub reports a rename as one entry; both of its paths must exist in the tree difference.
+  github.pushHead({ 'src/file-0311.js': null, 'src/renamed.js': 'base' }, 'rename');
+  const renamed = github.head();
+  const adapter = createImplementationGitHubAdapter({ receipts: new Map(), getInstallationToken: async () => 'test', installedValidator: {},
+    readBlobResponse: async () => Buffer.alloc(0), fetch: async (url, options) => {
+      const response = await github.fetch(url, options);
+      const parsed = new URL(url);
+      if (/\/pulls\/7$/.test(parsed.pathname)) {
+        const pull = await response.json();
+        return Response.json({ ...pull, changed_files: pull.changed_files - 1 });
+      }
+      if (!/\/pulls\/7\/files/.test(parsed.pathname)) return response;
+      const page = Number(parsed.searchParams.get('page'));
+      const all = github.diff(baseSha, renamed).filter(file => file.filename !== 'src/file-0311.js')
+        .map(file => file.filename === 'src/renamed.js' ? { filename: file.filename, status: 'renamed', previous_filename: 'src/file-0311.js' } : file);
+      return Response.json(all.slice((page - 1) * 100, page * 100));
+    } });
+  const result = await adapter.getPullSnapshot({ ...ref(github), baseSha });
+  assert.equal(result.headSha, renamed);
+  const move = result.changes.find(change => change.status === 'renamed');
+  assert.deepEqual([move.path, move.previousPath], ['src/renamed.js', 'src/file-0311.js']);
 });

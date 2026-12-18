@@ -1,6 +1,6 @@
 import { offerHostedSync } from './sync-authorization.mjs';
 import { ownerCopy } from './owner-language.mjs';
-import { approvalExplanation } from './approval-projection.mjs';
+import { approvalExplanation, ownerOptions } from './approval-projection.mjs';
 import { humanGateOutcomes, runValidationDigest } from '../core/index.mjs';
 import { createHash } from 'node:crypto';
 import { cardSlot, createDecisionHandoff } from './decision-handoff.mjs';
@@ -111,10 +111,9 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
     choices.push({ syncGrant, key: `gate:${run.pendingHuman.nodeId}:${run.pendingHuman.escalationDecisionId}`,
       kind: 'decision', requestId: run.pendingHuman.escalationDecisionId,
       nodeId: node.id, node, escalation,
+      // The owner-facing wording of the scoped choice is built below, so changing it never reissues the card.
       options: [...humanGateOutcomes(run, node).map((id) => ({ id, label: id })),
-        ...(syncGrant ? [{ id: 'accept-clean-sync', label: copy.text(
-          'Allow one merge through ' + new Date(syncGrant.expiresAt).toISOString() + ' after clean main updates. Independent reviewers and CTO repeat checks. No repairs, increased risk or release.',
-          '允许在 ' + new Date(syncGrant.expiresAt).toISOString() + ' 前将此 PR 合并一次。仅限无冲突且不影响本次改动的主干同步，须重新通过独立评审和 CTO 审核。不含修复、风险升级或发布。') }] : [])],
+        ...(syncGrant ? [{ id: 'accept-clean-sync', label: 'accept-clean-sync' }] : [])],
       candidateRefs: (node.candidateNodes ?? []).flatMap((id) => run.nodeStates[id]?.artifacts ?? []) });
   }
   if (run.pendingHuman?.kind === 'rework_limit') choices.push({
@@ -164,26 +163,38 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
     const reuseOlder = version !== projectedVersion;
     const subject = choice.node ? choice.nodeId : choice.kind;
     const title = copy.title(subject) ?? choice.node?.label ?? copy.text('Review this request', '请评审这项请求');
-    const options = choice.conflict || !copy.title(subject) ? choice.options
-      : choice.options.map(item => item.id === 'accept-clean-sync' ? item : copy.option(item, subject));
+    // Labels an agent wrote for a conflict are shown only in plain language. The explanation keeps the originals.
+    const named = choice.conflict ? ownerOptions(choice.options, locale).options
+      : !copy.title(subject) ? choice.options : choice.options.map(item => copy.option(item, subject));
+    const when = choice.syncGrant && new Date(choice.syncGrant.expiresAt).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+    const options = named.map(item => item.id === 'accept-clean-sync' && choice.syncGrant ? { ...item, label: copy.text(
+      'Approve one merge, including after eligible documentation updates on main (until ' + when + ')',
+      '批准合并一次，主干仅有符合条件的文档更新时仍有效（截至 ' + when + '）') } : item);
     // Keep the original questions in versionInput so language changes never reissue a decision.
     const displayed = choice.node ? contractQuestions(run, choice.node, choice.escalation?.evidence ?? [], copy) : null;
     // An owner never gets a card that lacks a plain explanation. Report the gap instead of asking.
-    let explanation;
+    let explanation, explanationError;
     try {
+      // Say exactly what each choice covers. The ordinary choice never carries the later merge.
       const presented = choice.syncGrant ? options.map(item => item.id === 'accept-clean-sync'
-        ? { ...item, effect: copy.text('Applies only to unrelated documentation updates. Other changes need a new decision.',
-          '只适用于无关文档更新。其他改动需重新决定。') } : item) : options;
-      explanation = approvalExplanation({ run, kind: choice.kind, nodeId: choice.nodeId, options: presented, locale,
+        ? { ...item, effect: copy.text(
+          'Approves this exact version now. If main receives only documentation updates that do not overlap this work, the updated version may merge before ' + when + ' without another owner decision. It must remain low risk, pass fresh checks and receive independent CTO approval. This permits one merge in total.',
+          '现在批准当前版本。如果主干只更新了与本次改动无关的文档，同步后的版本可在 ' + when + ' 前合并，无需你再次批准。该版本必须仍属低风险，重新通过全部检查，并由独立的技术负责人批准。此授权总共只允许合并一次。') }
+        : item.id === 'accept' ? { ...item, effect: copy.text(
+          'Approves only the current version. You decide again after any update from main.',
+          '只批准当前版本。同步主干后需要你重新批准。') }
+        : item) : options;
+      // The explanation sanitizes conflict labels itself so that it can keep the originals in the details.
+      explanation = approvalExplanation({ run, kind: choice.kind, nodeId: choice.nodeId, options: choice.conflict ? choice.options : presented, locale,
         escalation: choice.escalation, requestId: choice.requestId, candidates: choice.candidateRefs,
         riskBrief: choice.node ? run.pendingHuman?.riskBrief : undefined });
     } catch (error) {
-      result.push({ kind: choice.kind, requestId: choice.requestId, runId: run.id, runDigest, nodeId: choice.nodeId,
-        issueId: rootIssueId, status: 'explanation_incomplete', candidateVersion: version, replacedInteractionId: null,
-        url: `/issues/${rootIssueId}`, syncError: error instanceof Error ? error.message : String(error) });
-      continue;
+      explanationError = error instanceof Error ? error.message : String(error);
     }
-    const cardForVersion = (selectedVersion) => handoff.card(rootIssueId, { interactions, idempotencyKey: `${prefix}${selectedVersion}`,
+    // Without an explanation no new card is opened, but a card that already exists, and any answer on it, stays usable.
+    const cardForVersion = (selectedVersion) => !explanation
+      ? cardSlot(interactions, `${prefix}${selectedVersion}`).card
+      : handoff.card(rootIssueId, { interactions, idempotencyKey: `${prefix}${selectedVersion}`,
       title,
       summary: explanation.brief.lead,
       addresseeUserId,
@@ -199,8 +210,15 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
       },
     });
     let card = await cardForVersion(version);
+    if (!card) {
+      result.push({ kind: choice.kind, requestId: choice.requestId, runId: run.id, runDigest, nodeId: choice.nodeId,
+        issueId: rootIssueId, status: 'explanation_incomplete', candidateVersion: version, replacedInteractionId: null,
+        url: `/issues/${rootIssueId}`, syncError: explanationError });
+      continue;
+    }
     let syncError = null, replacedInteractionId = null;
-    if (hasAnswer(card)) {
+    const answered = hasAnswer(card);
+    if (answered) {
       try {
         const resolved = await handoff.answer(rootIssueId, card);
         const selectedChoice = resolved.choice, reason = resolved.boardReason;
@@ -247,17 +265,19 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
         // A rejected older response must leave the current owner a usable card.
         // A transition that already committed must not open another question.
         if (reuseOlder && runValidationDigest(await engine.getRun(run.id)) === runDigest) {
-          version = projectedVersion;
-          const replacement = await cardForVersion(version);
-          replacedInteractionId = replacement.id === card.id ? null : card.id;
-          card = replacement;
+          const replacement = await cardForVersion(projectedVersion);
+          if (replacement) {
+            version = projectedVersion;
+            replacedInteractionId = replacement.id === card.id ? null : card.id;
+            card = replacement;
+          }
         }
       }
     }
     result.push({ kind: choice.kind, requestId: choice.requestId, runId: run.id, runDigest,
       nodeId: choice.nodeId, issueId: rootIssueId,
       interactionId: card.id, status: card.status, candidateVersion: version, replacedInteractionId,
-      url: `/issues/${rootIssueId}`, syncError });
+      url: `/issues/${rootIssueId}`, syncError: syncError ?? (answered ? null : explanationError ?? null) });
   }
   return result;
 }

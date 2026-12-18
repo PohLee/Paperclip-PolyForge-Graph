@@ -48,6 +48,58 @@ export function createBranchSyncStore(db) {
       [repositoryId, pullNumber]))[0]);
   }
 
+  // Release every request held for a terminal refresh. The outcome is derived from the job row, so the
+  // statement is idempotent and equally valid right after the job write or later as a repair: a request
+  // moves only while it still says 'sync-pending' for exactly this job and belongs to the job's company.
+  // Anything final or newer (recorded, conflict, held for another generation) never matches.
+  async function releaseRequests(syncId = null) {
+    const superseded = "(s.state='handed-off' OR (s.state='completed' AND s.reason='successor-started'))";
+    const result = await db.execute(`UPDATE ${requests} r SET
+      execution_state=CASE WHEN s.state='blocked' THEN 'verification-failed' WHEN ${superseded} THEN 'superseded' ELSE NULL END,
+      execution_reason=CASE WHEN s.state='blocked' THEN 'branch-sync-' || COALESCE(s.reason,'blocked')
+        WHEN ${superseded} THEN 'branch-sync-' || s.sync_id ELSE NULL END,
+      updated_at=now()
+      FROM ${syncs} s WHERE s.state IN ('completed','handed-off','blocked') AND ($1::text IS NULL OR s.sync_id=$1)
+      AND r.company_id=s.company_id AND r.execution_state='sync-pending' AND r.execution_reason='branch-sync-' || s.sync_id`,
+    [syncId]);
+    return result.rowCount;
+  }
+
+  // Fenced job write. Every write after a claim carries the claim's fence.
+  async function saveFenced(claimed, patch, { delayMs, keep = false, leaseMs = 120_000 } = {}) {
+    const sets = [], values = [claimed.syncId, claimed.fence, claimed.claimOwner];
+    for (const [key, column] of Object.entries(columns)) {
+      if (!Object.hasOwn(patch, key)) continue;
+      values.push(patch[key]);
+      sets.push(`${column}=$${values.length}`);
+    }
+    if (Object.hasOwn(patch, 'mapping')) {
+      values.push(patch.mapping == null ? null : JSON.stringify(patch.mapping));
+      sets.push(`mapping=$${values.length}::jsonb`);
+    }
+    values.push(delayMs ?? -1);
+    sets.push(`next_attempt_at=CASE WHEN $${values.length}::bigint < 0 THEN NULL ELSE now()+($${values.length}::bigint * interval '1 millisecond') END`);
+    if (keep) {
+      values.push(leaseMs);
+      sets.push(`claim_expires_at=now()+($${values.length}::bigint * interval '1 millisecond')`);
+    } else sets.push('claim_owner=NULL', 'claim_expires_at=NULL');
+    if (terminalSyncStates.includes(patch.state)) sets.push('completed_at=now()');
+    const result = await db.execute(`UPDATE ${syncs} SET ${sets.join(',')}, updated_at=now()
+      WHERE sync_id=$1 AND fence=$2 AND claim_owner=$3 AND claim_expires_at > now()`, values);
+    if (result.rowCount !== 1) throw new FenceLost();
+    return { ...claimed, ...patch, claimOwner: keep ? claimed.claimOwner : null };
+  }
+
+  async function terminate(claimed, patch, options = {}) {
+    if (!terminalSyncStates.includes(patch?.state)) throw new Error('Branch sync termination needs a terminal state');
+    const saved = await saveFenced(claimed, patch, { ...options, keep: false });
+    // The plugin runtime allows one plain statement per call, so job and requests cannot share a transaction.
+    // The job write is the commit point; the release is derived from it and repaired by `reconcile` (run on
+    // every claim) should this process stop between the two statements.
+    await releaseRequests(claimed.syncId);
+    return saved;
+  }
+
   return {
     read,
     active,
@@ -87,6 +139,7 @@ export function createBranchSyncStore(db) {
     // Take the oldest due refresh. The conditional update is the claim: two workers racing
     // on the same row observe the same fence and exactly one update matches.
     async claim({ owner, leaseMs = 120_000, limit = 10 } = {}) {
+      await releaseRequests();
       const rows = await db.query(`SELECT * FROM ${syncs} WHERE state IN (${activeList})
         AND (next_attempt_at IS NULL OR next_attempt_at <= now()) AND (claim_expires_at IS NULL OR claim_expires_at < now())
         ORDER BY updated_at LIMIT $1`, [limit]);
@@ -105,34 +158,43 @@ export function createBranchSyncStore(db) {
       if (!rows.length) throw new FenceLost();
     },
 
-    // Fenced write. `delayMs` schedules the next attempt, `keep` retains the claim while the
-    // worker continues, and terminal states stamp their completion time.
-    async save(claimed, patch, { delayMs, keep = false, leaseMs = 120_000 } = {}) {
-      const sets = [], values = [claimed.syncId, claimed.fence, claimed.claimOwner];
-      for (const [key, column] of Object.entries(columns)) {
-        if (!Object.hasOwn(patch, key)) continue;
-        values.push(patch[key]);
-        sets.push(`${column}=$${values.length}`);
-      }
-      if (Object.hasOwn(patch, 'mapping')) {
-        values.push(patch.mapping == null ? null : JSON.stringify(patch.mapping));
-        sets.push(`mapping=$${values.length}::jsonb`);
-      }
-      values.push(delayMs ?? -1);
-      sets.push(`next_attempt_at=CASE WHEN $${values.length}::bigint < 0 THEN NULL ELSE now()+($${values.length}::bigint * interval '1 millisecond') END`);
-      if (keep) {
-        values.push(leaseMs);
-        sets.push(`claim_expires_at=now()+($${values.length}::bigint * interval '1 millisecond')`);
-      } else sets.push('claim_owner=NULL', 'claim_expires_at=NULL');
-      if (terminalSyncStates.includes(patch.state)) sets.push('completed_at=now()');
-      const result = await db.execute(`UPDATE ${syncs} SET ${sets.join(',')}, updated_at=now()
-        WHERE sync_id=$1 AND fence=$2 AND claim_owner=$3 AND claim_expires_at > now()`, values);
-      if (result.rowCount !== 1) throw new FenceLost();
-      return { ...claimed, ...patch, claimOwner: keep ? claimed.claimOwner : null };
+    // Fenced write. `delayMs` schedules the next attempt and `keep` retains the claim while the worker
+    // continues. A terminal state goes through `terminate`, so requests held for the refresh are never
+    // left behind by a caller that forgets them.
+    async save(claimed, patch, options = {}) {
+      return terminalSyncStates.includes(patch.state) ? terminate(claimed, patch, options) : saveFenced(claimed, patch, options);
     },
 
-    // The request row follows the refresh: held while it runs, then superseded by the
-    // successor run or returned to ordinary retries.
+    // End the refresh and release every request held for it: the owner and any other request that joined
+    // the same head. Each moves to the job's outcome: blocked -> verification-failed, handed off or
+    // successor started -> superseded, already current -> free for ordinary re-evaluation. This is also how
+    // a stopped job ends: block(work, reason) terminates with 'blocked'.
+    terminate,
+
+    // Repair after an interrupted terminate: release requests whose job is already terminal. Returns the count.
+    reconcile: () => releaseRequests(),
+
+    // Hold a request for an active refresh in one guarded statement. The job row is locked while the request
+    // moves, so a concurrent terminate either runs afterwards and releases the hold or has already finished
+    // and the hold is refused. The request must belong to the job's company and must not be final. A refusal
+    // leaves the request untouched, eligible for ordinary re-evaluation: { bound: false, reason }.
+    async bindRequest(ref, companyId, syncId) {
+      if (ref.kind === 'refresh-successor') { // No merge request exists yet; only the job matters.
+        const current = await read(syncId);
+        return current && current.companyId === companyId && activeSyncStates.includes(current.state)
+          ? { bound: true } : { bound: false, reason: 'sync-finished' };
+      }
+      const result = await db.execute(`UPDATE ${requests} r SET execution_state='sync-pending', execution_reason='branch-sync-' || s.sync_id,
+        updated_at=now() FROM (SELECT sync_id FROM ${syncs} WHERE sync_id=$7 AND company_id=$1 AND state IN (${activeList}) FOR SHARE) s
+        WHERE r.company_id=$1 AND r.run_id=$2 AND r.node_id=$3 AND r.attempt_index=$4 AND r.kind=$5 AND r.fingerprint=$6
+        AND r.disposition='admitted' AND (r.execution_state IS NULL OR r.execution_state IN ('verified','verification-failed','sync-pending'))`,
+      [companyId, ref.runId, ref.nodeId, ref.attemptIndex, ref.kind, ref.fingerprint, syncId]);
+      if (result.rowCount === 1) return { bound: true };
+      const current = await read(syncId);
+      return { bound: false, reason: current && activeSyncStates.includes(current.state) ? 'request-unavailable' : 'sync-finished' };
+    },
+
+    // Unfenced request write for operators and tests. The refresh itself uses `bindRequest` and `terminate`.
     async setRequestState(ref, companyId, state, reason) {
       if (ref.kind === 'refresh-successor') return; // No new merge request exists yet.
       await db.execute(`UPDATE ${requests} SET execution_state=$7, execution_reason=$8, updated_at=now()

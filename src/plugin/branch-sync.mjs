@@ -35,7 +35,14 @@ export class SyncBlock extends Error {
 export async function requestBranchSync({ store, companyId, run, project, repository, pullNumber, requestRef, headSha, error }) {
   if (!branchSyncEnabled(project) || !sha.test(headSha)) return { queued: false, reason: 'sync-disabled' };
   const latest = await store.latest(project.githubRepositoryId, pullNumber);
-  const hint = [error?.expectedBaseSha, error?.observedBaseSha, headSha].find(value => sha.test(value));
+  // Verification can race an external Update branch before our first claim.
+  // Neither the moving target nor the PR head is the old integration base.
+  const plan = run.nodeStates?.modernize?.attempts?.at(-1)?.output?.adlcProductMethods?.modernize_report;
+  const hint = [error?.mergeBaseSha,
+    plan?.headSha === headSha && plan.baseBranch === 'main' && plan.mergeBaseSha,
+    latest?.companyId === companyId && latest.resultHeadSha === headSha && latest.resultBaseSha,
+  ].find(value => sha.test(value));
+  if (!hint) return { queued: false, reason: 'merge-base-unavailable' };
   if (latest && ['blocked', 'handed-off'].includes(latest.state) && needsChangeReasons.includes(latest.reason) &&
     latest.authorizedHeadSha === headSha && latest.targetBaseSha && latest.targetBaseSha === error?.expectedBaseSha) {
     // Same head, same main, same refusal: nothing changed that a new attempt could use.
@@ -47,8 +54,12 @@ export async function requestBranchSync({ store, companyId, run, project, reposi
   if (result.conflict) return { queued: false, reason: result.conflict };
   // A refresh can only bind a request of the same candidate head.
   if (result.job.authorizedHeadSha !== headSha) return { queued: false, reason: 'refresh-for-another-head' };
-  await store.setRequestState(requestRef, companyId, 'sync-pending', 'branch-sync-' + result.job.syncId);
-  return { queued: true, job: result.job };
+  // Hold the request only while the refresh is still active. Another request for the same head may
+  // already own the job: it joins it, and every held request is released with the job. A finished job
+  // or a final request leaves this one untouched and eligible for ordinary re-evaluation.
+  const held = await store.bindRequest(requestRef, companyId, result.job.syncId);
+  if (!held.bound) return { queued: false, reason: held.reason };
+  return { queued: true, job: result.job, joined: !result.created };
 }
 
 // Main can move again before the successor reaches G5. Only the latest
@@ -70,12 +81,22 @@ export async function refreshDuringVerification({ store, companyId, run, project
   return queued.queued;
 }
 
-export async function startSuccessorRun({ engine, host, run, project, headSha, syncId, kind, reason }) {
+function assertSuccessorSupported(run, project) {
   if (run.packId !== 'adlc' || run.graph?.id !== 'verification' || !run.input?.pr_head || !run.startedBy?.id ||
       !['human', 'agent'].includes(run.startedBy.kind)) {
     throw new SyncBlock('successor-unsupported');
   }
-  if (verificationPolicy(run.graph).automationCeiling) assertAutomationModeCeiling(run.mode, project ?? {});
+  let policy;
+  try { policy = verificationPolicy(run.graph); }
+  catch { throw new SyncBlock('successor-unsupported'); }
+  if (policy.automationCeiling) {
+    try { assertAutomationModeCeiling(run.mode, project ?? {}); }
+    catch { throw new SyncBlock('successor-mode-disallowed'); }
+  }
+}
+
+export async function startSuccessorRun({ engine, host, run, project, headSha, syncId, kind, reason }) {
+  assertSuccessorSupported(run, project);
   const { goalContext: _goal, parentWorkflow: _parentWorkflow, parentRunId: _parent, ...inherited } = run.input;
   const grant = kind === 'verification' && await syncPermissionForSuccessor({ engine, db:host.db, run, project, headSha, syncId });
   const mode = grant ? 'assisted' : run.input.branch_sync?.grant ? 'manual' : (run.mode ?? 'manual');
@@ -147,8 +168,8 @@ export async function runBranchSyncs({ store, connect, loadRun, receiptState, st
 
   async function block(work, reason, extra = {}) {
     const { claimed } = work;
-    await write(work, { state: 'blocked', reason, ...extra });
-    await store.setRequestState(claimed.requestRef, claimed.companyId, 'verification-failed', 'branch-sync-' + reason);
+    // One terminal write ends the job and releases every request held for it (also how a stopped job ends).
+    work.claimed = await store.terminate(work.claimed, { state: 'blocked', reason, ...extra });
     logger?.warn?.('Branch sync blocked', { syncId: claimed.syncId, reason });
     return { state: 'blocked', reason };
   }
@@ -163,8 +184,7 @@ export async function runBranchSyncs({ store, connect, loadRun, receiptState, st
     const context = await loadRun(claimed);
     if (!context.run || context.hold) return block(work, context.hold ? 'run-on-hold' : 'run-missing');
     const runId = await startSuccessor({ context, claimed, headSha: claimed.authorizedHeadSha, kind: 'repair-handoff', reason });
-    await write(work, { state: 'handed-off', reason, successorRunId: runId });
-    await store.setRequestState(claimed.requestRef, claimed.companyId, 'superseded', 'branch-sync-' + claimed.syncId);
+    work.claimed = await store.terminate(work.claimed, { state: 'handed-off', reason, successorRunId: runId });
     return { state: 'handed-off', reason, successorRunId: runId };
   }
 
@@ -172,9 +192,16 @@ export async function runBranchSyncs({ store, connect, loadRun, receiptState, st
     const context = await loadRun(claimed);
     if (!context.run) throw new SyncBlock('run-missing');
     if (!branchSyncEnabled(context.project)) throw new SyncBlock('sync-disabled');
-    if (claimed.requestRef?.kind === 'refresh-successor' && context.run.status !== 'running')
-      throw new SyncDeferral('run-on-hold');
-    if (context.hold) throw new SyncDeferral('run-on-hold');
+    const { status } = context.run;
+    // An admitted request normally belongs to a completed verification. An
+    // in-flight refresh loses its authority when that verification ends.
+    if (['stopped', 'failed', 'rework_required'].includes(status) ||
+        (status === 'completed' && claimed.requestRef?.kind === 'refresh-successor'))
+      throw new SyncBlock('source-run-ended');
+    if (context.hold || status === 'paused') throw new SyncDeferral('run-on-hold');
+    if (claimed.requestRef?.kind === 'refresh-successor' && status !== 'running')
+      throw new SyncBlock('source-run-unavailable');
+    assertSuccessorSupported(context.run, context.project);
     if (context.engine && compatibilityIssues(context.run.pack, context.run.graph,
       {availableCapabilities:context.engine.availableCapabilities}).length)
       throw new SyncDeferral('verification-capability-unavailable');
@@ -189,8 +216,7 @@ export async function runBranchSyncs({ store, connect, loadRun, receiptState, st
   }
 
   async function complete(work, reason) {
-    await write(work, { state: 'completed', reason });
-    await store.setRequestState(work.claimed.requestRef, work.claimed.companyId, null, null);
+    work.claimed = await store.terminate(work.claimed, { state: 'completed', reason });
     return { state: 'completed', reason };
   }
 
@@ -250,8 +276,7 @@ export async function runBranchSyncs({ store, connect, loadRun, receiptState, st
       successorRunId = await startSuccessor({ context, claimed, headSha: claimed.resultHeadSha, kind: 'verification' });
       await write(work, { successorRunId }, { keep: true, leaseMs: branchSyncLimits.leaseMs });
     }
-    await store.setRequestState(claimed.requestRef, claimed.companyId, 'superseded', 'branch-sync-' + claimed.syncId);
-    await write(work, { state: 'completed', reason: 'successor-started' });
+    work.claimed = await store.terminate(work.claimed, { state: 'completed', reason: 'successor-started' });
     return { state: 'completed', reason: 'successor-started', successorRunId };
   }
 }

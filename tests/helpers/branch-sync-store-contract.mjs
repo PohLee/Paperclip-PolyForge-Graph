@@ -125,4 +125,162 @@ export function storeContract(test, make) {
     assert.equal(await store.handoffCount({ ...query, reason: 'other' }), 0);
     assert.equal(await store.handoffCount({ ...query, authorizedHeadSha: sha('b') }), 0);
   });
+
+  // Several merge requests (different runs) can reach the same PR head while one refresh is active.
+  const requestRef = (run, overrides = {}) => ({ runId: run, nodeId: 'request-merge', attemptIndex: 1, kind: 'implementation_merge_request', fingerprint: 'f-' + run, ...overrides });
+  const held = syncId => ({ state: 'sync-pending', reason: 'branch-sync-' + syncId });
+  const release = (state, reason) => ({ state, reason });
+
+  async function joined(t, { count = 3 } = {}) {
+    const context = await make(t);
+    const { store, companyId, addRequest } = context;
+    const refs = Array.from({ length: count }, (_, index) => requestRef('run-' + (index + 1)));
+    for (const ref of refs) await addRequest(ref, companyId);
+    const results = [];
+    for (const ref of refs) results.push(await store.enqueue(enqueueInput({ companyId, requestRef: ref, sourceRunId: ref.runId })));
+    assert.equal(new Set(results.map(result => result.job.syncId)).size, 1);
+    const job = results[0].job;
+    assert.deepEqual(results.map(result => result.created), [true, ...Array(count - 1).fill(false)]);
+    for (const ref of refs) assert.deepEqual(await store.bindRequest(ref, companyId, job.syncId), { bound: true });
+    for (const ref of refs) assert.deepEqual(await context.requestState(ref, companyId), held(job.syncId));
+    return { ...context, refs, job };
+  }
+
+  for (const [name, patch, expected] of [
+    ['blocks', { state: 'blocked', reason: 'head-diverged' }, syncId => release('verification-failed', 'branch-sync-head-diverged')],
+    ['hands off', { state: 'handed-off', reason: 'merge-conflict', successorRunId: 'run-9' }, syncId => release('superseded', 'branch-sync-' + syncId)],
+    ['starts a successor', { state: 'completed', reason: 'successor-started', successorRunId: 'run-9' }, syncId => release('superseded', 'branch-sync-' + syncId)],
+    ['finds the head already current', { state: 'completed', reason: 'already-current' }, () => release(null, null)],
+  ]) {
+    test('one job that ' + name + ' releases every request that joined it, not only its owner', async t => {
+      const { store, refs, job, companyId, requestState } = await joined(t);
+      const claimed = await store.claim({ owner: 'worker' });
+      assert.equal(claimed.syncId, job.syncId);
+      const ended = await store.terminate(claimed, patch);
+      assert.equal(ended.state, patch.state);
+      assert.equal((await store.read(job.syncId)).state, patch.state);
+      for (const ref of refs) assert.deepEqual(await requestState(ref, companyId), expected(job.syncId));
+      assert.equal(await store.reconcile(), 0, 'nothing is left to repair');
+    });
+  }
+
+  test('a request is held only by an active refresh of its own company and never revived from a final state', async t => {
+    const { store, companyId, otherCompanyId, addRequest, requestState } = await make(t);
+    const [own, otherCompany, recorded, conflict, superseded, unknown] = ['own', 'other', 'recorded', 'conflict', 'superseded', 'unknown'].map(name => requestRef('run-' + name));
+    await addRequest(own, companyId);
+    await addRequest(otherCompany, otherCompanyId);
+    await addRequest(recorded, companyId, 'recorded');
+    await addRequest(conflict, companyId, 'ownership-conflict', 'cause');
+    await addRequest(superseded, companyId, 'superseded', 'branch-sync-old');
+    const { job } = await store.enqueue(enqueueInput({ companyId, requestRef: own }));
+    assert.deepEqual(await store.bindRequest(otherCompany, otherCompanyId, job.syncId), { bound: false, reason: 'request-unavailable' });
+    assert.deepEqual(await store.bindRequest(unknown, companyId, job.syncId), { bound: false, reason: 'request-unavailable' });
+    assert.equal(await requestState(otherCompany, otherCompanyId).then(value => value.state), null);
+    assert.deepEqual(await store.bindRequest(otherCompany, companyId, job.syncId), { bound: false, reason: 'request-unavailable' });
+    for (const ref of [recorded, conflict, superseded]) assert.equal((await store.bindRequest(ref, companyId, job.syncId)).bound, false);
+    assert.deepEqual(await requestState(recorded, companyId), { state: 'recorded', reason: null });
+    assert.deepEqual(await requestState(conflict, companyId), { state: 'ownership-conflict', reason: 'cause' });
+    assert.deepEqual(await requestState(superseded, companyId), { state: 'superseded', reason: 'branch-sync-old' });
+    assert.deepEqual(await store.bindRequest(own, companyId, job.syncId), { bound: true });
+  });
+
+  test('a job releases only requests of its own company that are still held for exactly that job', async t => {
+    const { store, companyId, otherCompanyId, addRequest, requestState } = await make(t);
+    const own = requestRef('run-own'), foreign = requestRef('run-foreign'), newer = requestRef('run-newer'), recorded = requestRef('run-recorded');
+    const { job } = await store.enqueue(enqueueInput({ companyId, requestRef: own }));
+    await addRequest(own, companyId);
+    await store.bindRequest(own, companyId, job.syncId);
+    // Same hold reason in another company, another generation and a request recorded meanwhile.
+    await addRequest(foreign, otherCompanyId, 'sync-pending', 'branch-sync-' + job.syncId);
+    await addRequest(newer, companyId, 'sync-pending', 'branch-sync-sync-newer');
+    await addRequest(recorded, companyId, 'recorded', 'branch-sync-' + job.syncId);
+    await store.terminate(await store.claim({ owner: 'worker' }), { state: 'completed', reason: 'successor-started' });
+    assert.deepEqual(await requestState(own, companyId), release('superseded', 'branch-sync-' + job.syncId));
+    assert.deepEqual(await requestState(foreign, otherCompanyId), held(job.syncId));
+    assert.deepEqual(await requestState(newer, companyId), held('sync-newer'));
+    assert.deepEqual(await requestState(recorded, companyId), { state: 'recorded', reason: 'branch-sync-' + job.syncId });
+  });
+
+  test('a request cannot be held by a refresh that finished first and stays eligible', async t => {
+    const { store, companyId, addRequest, requestState } = await make(t);
+    const early = requestRef('run-early'), late = requestRef('run-late');
+    await addRequest(early, companyId);
+    await addRequest(late, companyId, 'verification-failed', 'base-drift');
+    const { job } = await store.enqueue(enqueueInput({ companyId, requestRef: early }));
+    await store.bindRequest(early, companyId, job.syncId);
+    await store.terminate(await store.claim({ owner: 'worker' }), { state: 'completed', reason: 'already-current' });
+    // The second request saw the refresh before it ended and tries to join after it ended.
+    assert.deepEqual(await store.bindRequest(late, companyId, job.syncId), { bound: false, reason: 'sync-finished' });
+    assert.deepEqual(await requestState(late, companyId), { state: 'verification-failed', reason: 'base-drift' });
+    assert.deepEqual(await requestState(early, companyId), release(null, null));
+    assert.equal(await store.reconcile(), 0);
+  });
+
+  test('requests held for a job that ended without its release are repaired by the next claim, idempotently', async t => {
+    const { store, refs, job, companyId, requestState, forceTerminal } = await joined(t, { count: 2 });
+    // The worker wrote the terminal job and stopped before releasing the requests.
+    await forceTerminal(job.syncId, 'blocked', 'merge-conflict-unresolved');
+    assert.deepEqual(await requestState(refs[0], companyId), held(job.syncId));
+    assert.equal(await store.claim({ owner: 'worker' }), null);
+    for (const ref of refs) assert.deepEqual(await requestState(ref, companyId), release('verification-failed', 'branch-sync-merge-conflict-unresolved'));
+    assert.equal(await store.reconcile(), 0);
+    assert.equal(await store.claim({ owner: 'worker' }), null);
+  });
+
+  test('a hold from an older generation does not override a request now held by a newer refresh', async t => {
+    const { store, companyId, addRequest, requestState, forceTerminal } = await make(t);
+    const ref = requestRef('run-1');
+    await addRequest(ref, companyId);
+    const first = (await store.enqueue(enqueueInput({ companyId, requestRef: ref }))).job;
+    await store.bindRequest(ref, companyId, first.syncId);
+    await forceTerminal(first.syncId, 'completed', 'already-current');
+    const second = (await store.enqueue(enqueueInput({ companyId, requestRef: ref, authorizedHeadSha: sha('b') }))).job;
+    assert.equal(second.generation, 2);
+    // The request moved on to the newer refresh before the older release was repaired.
+    assert.deepEqual(await store.bindRequest(ref, companyId, second.syncId), { bound: true });
+    assert.equal(await store.reconcile(), 0);
+    assert.deepEqual(await requestState(ref, companyId), held(second.syncId));
+    await store.terminate(await store.claim({ owner: 'worker' }), { state: 'blocked', reason: 'sync-disabled' });
+    assert.deepEqual(await requestState(ref, companyId), release('verification-failed', 'branch-sync-sync-disabled'));
+  });
+
+  test('a slow worker cannot end the job or release its requests after it lost the claim', async t => {
+    const { store, refs, job, companyId, requestState, expireClaim } = await joined(t, { count: 2 });
+    const slow = await store.claim({ owner: 'slow' });
+    await expireClaim(job.syncId);
+    const fresh = await store.claim({ owner: 'fresh' });
+    await assert.rejects(store.terminate(slow, { state: 'blocked', reason: 'late' }), FenceLost);
+    await assert.rejects(store.save(slow, { state: 'completed', reason: 'late' }), FenceLost);
+    assert.equal((await store.read(job.syncId)).state, 'queued');
+    for (const ref of refs) assert.deepEqual(await requestState(ref, companyId), held(job.syncId));
+    await assert.rejects(store.terminate(fresh, { state: 'retry-wait' }), /terminal state/);
+    await store.terminate(fresh, { state: 'handed-off', reason: 'merge-conflict', successorRunId: 'run-9' });
+    for (const ref of refs) assert.deepEqual(await requestState(ref, companyId), release('superseded', 'branch-sync-' + job.syncId));
+  });
+
+  test('a save with a terminal state releases the held requests as well', async t => {
+    const { store, refs, job, companyId, requestState } = await joined(t, { count: 2 });
+    await store.save(await store.claim({ owner: 'worker' }), { state: 'blocked', reason: 'run-missing' });
+    for (const ref of refs) assert.deepEqual(await requestState(ref, companyId), release('verification-failed', 'branch-sync-run-missing'));
+    assert.equal((await store.read(job.syncId)).state, 'blocked');
+  });
+
+  test('requests racing a terminal job end up held by an active job or released, never held for a finished one', async t => {
+    for (let round = 0; round < 5; round++) {
+      const { store, companyId, addRequest, requestState } = await make(t);
+      const refs = Array.from({ length: 6 }, (_, index) => requestRef('run-' + index));
+      for (const ref of refs) await addRequest(ref, companyId);
+      const { job } = await store.enqueue(enqueueInput({ companyId, requestRef: refs[0] }));
+      const claimed = await store.claim({ owner: 'worker' });
+      const outcomes = await Promise.all([...refs.map(ref => store.bindRequest(ref, companyId, job.syncId)),
+        store.terminate(claimed, { state: 'completed', reason: 'successor-started', successorRunId: 'run-9' })]);
+      for (const [index, ref] of refs.entries()) {
+        const state = await requestState(ref, companyId);
+        assert.notEqual(state.state, 'sync-pending', 'request ' + index + ' was left held for a finished job');
+        // A request that was held is superseded with the job; one that was refused was never touched.
+        assert.deepEqual(state, outcomes[index].bound ? release('superseded', 'branch-sync-' + job.syncId) : release(null, null));
+      }
+      assert.equal(await store.reconcile(), 0);
+    }
+  });
 }

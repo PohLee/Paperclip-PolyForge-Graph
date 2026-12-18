@@ -103,11 +103,13 @@ export function createImplementationGitHubAdapter({ fetch, getInstallationToken,
     };
   }
 
-  // The compare endpoint lists at most 300 files. A larger change set is read from the
-  // paginated pull request files (up to 3000) and must match the PR's own count exactly.
+  // The compare endpoint lists at most 300 files and is pinned to exact commits. A larger change
+  // set can only be read from the paginated pull request files, which GitHub resolves against
+  // the pull request's live refs: every page is therefore bound afterwards to the exact head and
+  // base (see verifyPaginatedFiles) before any path is trusted.
   async function completePullFiles(repository, pullNumber, comparison, changedFiles) {
     const inline = comparison.files;
-    if (Array.isArray(inline) && inline.length < compareFileCap && inline.length === changedFiles) return inline;
+    if (Array.isArray(inline) && inline.length < compareFileCap && inline.length === changedFiles) return { files: inline, paginated: false };
     if (!Number.isSafeInteger(changedFiles) || changedFiles < 1 || changedFiles >= pullFileCap ||
       (Array.isArray(inline) && inline.length < compareFileCap)) {
       throw githubSyncError('diff-incomplete', 'Cannot verify complete pull request changes against main');
@@ -123,7 +125,35 @@ export function createImplementationGitHubAdapter({ fetch, getInstallationToken,
       files.some(file => typeof file.filename !== 'string' || !file.filename)) {
       throw githubSyncError('diff-incomplete', 'Cannot verify complete pull request changes against main');
     }
-    return files;
+    return { files, paginated: true };
+  }
+
+  // Bind a paginated file list to the pinned commits. The pull request must not have moved while
+  // the pages were read, and the listed paths must equal the exact tree difference between the
+  // approved base and head (a rename accounts for both of its paths), so a list taken from other
+  // refs can never be attributed to the approved head even when its length is unchanged.
+  async function verifyPaginatedFiles(repository, pullNumber, { baseSha, headSha, changedFiles }, files, paths) {
+    const incomplete = details => githubSyncError('diff-incomplete', 'Pull request moved while its changed files were read', details);
+    const after = await request(repository, 'pulls/' + pullNumber);
+    if (after.head?.sha !== headSha || after.base?.sha !== baseSha || after.changed_files !== changedFiles ||
+      after.base?.ref !== 'main' || after.base?.repo?.full_name?.toLowerCase() !== repository.toLowerCase() ||
+      after.state !== 'open' || after.merged || after.draft) {
+      throw incomplete({ observedHeadSha: after.head?.sha, expectedBaseSha: baseSha, headSha });
+    }
+    const actual = new Set(paths);
+    const listed = new Set();
+    for (const file of files) {
+      listed.add(file.filename);
+      if (file.status === 'renamed') {
+        if (typeof file.previous_filename !== 'string' || !file.previous_filename) {
+          throw githubSyncError('diff-incomplete', 'Renamed file has no previous path');
+        }
+        listed.add(file.previous_filename);
+      }
+    }
+    if (listed.size !== actual.size || [...listed].some(path => !actual.has(path))) {
+      throw githubSyncError('diff-incomplete', 'Pull request files do not match the approved base and head', { expectedBaseSha: baseSha, headSha });
+    }
   }
 
   async function getPullSnapshot({ repository, pullNumber, baseSha }) {
@@ -134,22 +164,28 @@ export function createImplementationGitHubAdapter({ fetch, getInstallationToken,
     const headSha = pr.head.sha;
     const open = sha.test(headSha) && !pr.merged && pr.state === 'open' && !pr.draft &&
       pr.base.ref === 'main' && pr.base.repo.full_name.toLowerCase() === repository.toLowerCase();
-    if (!open || pr.base.sha !== baseSha) {
-      // A moved target is recoverable by a branch sync; a closed or retargeted PR is not.
-      throw githubSyncError(open ? 'base-drift' : 'pull-unavailable', 'Pull request must be open and current against main',
-        open ? { observedBaseSha: pr.base.sha, expectedBaseSha: baseSha, headSha } : {});
-    }
+    if (!open) throw githubSyncError('pull-unavailable', 'Pull request must be open and current against main');
+    // The caller just read main, which may already have advanced beyond the
+    // approved base. Only the comparison proves the original merge base.
     const comparison = await request(repository, 'compare/' + baseSha + '...' + headSha);
-    if (comparison.merge_base_commit.sha !== baseSha) {
+    const mergeBaseSha = comparison.merge_base_commit?.sha;
+    if (!sha.test(mergeBaseSha)) throw githubSyncError('diff-incomplete', 'Missing pull request merge base');
+    if (pr.base.sha !== baseSha || mergeBaseSha !== baseSha) {
       throw githubSyncError('base-drift', 'Pull request must be open and current against main',
-        { observedBaseSha: comparison.merge_base_commit.sha, expectedBaseSha: baseSha, headSha });
+        { observedBaseSha: pr.base.sha !== baseSha ? pr.base.sha : mergeBaseSha, expectedBaseSha: baseSha, mergeBaseSha, headSha });
     }
-    const files = await completePullFiles(repository, pullNumber, comparison, pr.changed_files);
-    const entries = await pinnedTree(repository, headSha);
+    const { files, paginated } = await completePullFiles(repository, pullNumber, comparison, pr.changed_files);
+    let entries;
+    if (paginated) {
+      const { paths, right } = await treeDifference(repository, baseSha, headSha);
+      await verifyPaginatedFiles(repository, pullNumber, { baseSha, headSha, changedFiles: pr.changed_files }, files, paths);
+      entries = right;
+    } else entries = await pinnedTree(repository, headSha);
     const changes = [];
     for (const file of files) {
       const entry = entries.get(file.filename);
       if (!entry && file.status !== 'removed') throw new Error('Changed path is missing from head tree');
+      if (entry && file.status === 'removed') throw githubSyncError('diff-incomplete', 'Removed path is present in head tree');
       changes.push({
         path: file.filename, previousPath: file.previous_filename, status: file.status, mode: entry?.mode,
         bytes: !readBlobResponse && entry?.type === 'blob' && entry.mode !== '120000'
@@ -628,8 +664,10 @@ export function createImplementationGitHubAdapter({ fetch, getInstallationToken,
         try {
           await createTempRef(repository, tempRef, baseSha);
           const mergeSha = await mergeTempRef(repository, tempRef, baseSha, headSha);
-          if (await getRef({ repository, ref: 'refs/heads/main' }) !== baseSha) {
-            throw githubSyncError('base-drift', 'Main changed before merge', { expectedBaseSha: baseSha, headSha });
+          const main = await getRef({ repository, ref: 'refs/heads/main' });
+          if (main !== baseSha) {
+            throw githubSyncError('base-drift', 'Main changed before merge',
+              { observedBaseSha: main, expectedBaseSha: baseSha, mergeBaseSha: baseSha, headSha });
           }
           return await advanceMain(input, { ...input, pinnedMergeSha: mergeSha, ...(unapplied && { previous: unapplied }) }, authorize);
         } finally {

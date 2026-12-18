@@ -2362,7 +2362,6 @@ test('G5 merge worker refreshes the PR branch after main advances and starts a n
 async function exerciseImplementationWorker(t, foreignReceipt, drift = false) {
   const h = await migratedHost(t);
   // Offered before the worker engine first loads company capabilities, which it caches briefly.
-  if (drift) await h.enableShadow();
   if (drift) await h.enableShadow(); // Configure reviewers before the first company capability lookup.
   const { first, github } = await landFirstContract(h);
   const g4 = await sectionProposal(h, first, github);

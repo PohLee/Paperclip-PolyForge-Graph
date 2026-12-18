@@ -17,7 +17,12 @@ function harness({ project = {}, files = { 'src/feature.js': 'feature' } } = {})
   const adapter = createImplementationGitHubAdapter({ receipts: new Map(), getInstallationToken: async () => 'test', installedValidator: {},
     readBlobResponse: async () => Buffer.alloc(0), fetch: (url, options) => github.fetch(url, options) });
   const store = createMemoryBranchSyncStore();
-  const context = { run: { id: 'run-1', packId: 'adlc', input: { projectId: 'project' } }, project: { ...baseProject, ...project }, hold: false, lineageError: false };
+  const plan = { baseBranch: 'main', mergeBaseSha: github.main(), headSha: authorized };
+  const context = { run: { id: 'run-1', packId: 'adlc', mode: 'manual', status: 'completed',
+    graph: { id: 'verification', version: '0.1.12' }, startedBy: { kind: 'human', id: 'owner' },
+    nodeStates: { modernize: { attempts: [{ output: { adlcProductMethods: { modernize_report: plan } } }] } },
+    input: { projectId: 'project', pr_head: { repository: 'org/repo', pullNumber: 7, headSha: authorized } } },
+    project: { ...baseProject, ...project }, hold: false, lineageError: false };
   const started = [];
   const successors = new Map();
   const state = { receipt: null };
@@ -45,7 +50,7 @@ function harness({ project = {}, files = { 'src/feature.js': 'feature' } } = {})
 test('an unavailable independent reviewer blocks the branch write and is checked again on retry', async () => {
   const h=harness();
   h.github.advanceMain({ 'docs/a.md':'a' });
-  h.context.run.graph = {compatibility:{requiredCapabilities:{'shadow-review-execution':'>=1.0.0 <2.0.0'}}};
+  h.context.run.graph.compatibility = {requiredCapabilities:{'shadow-review-execution':'>=1.0.0 <2.0.0'}};
   h.context.engine = {availableCapabilities:{}};
   const queued = await h.request();
   const [first]=await h.tick();
@@ -65,7 +70,7 @@ test('a second main update during verification queues only for the latest host-c
   const first = await h.request();
   const [done] = await h.tick();
   const headSha = h.github.head(), repository = 'org/repo', pullNumber = 7;
-  const run = {id:done.successorRunId, graph:{id:'verification'}, status:'running', packId:'adlc',
+  const run = {...h.context.run, id:done.successorRunId, status:'running',
     input:{paperclipCompanyId:companyId,projectId:'project',pr_head:{headSha,repository,pullNumber},
       branch_sync:{kind:'verification',syncId:first.job.syncId}}};
   h.context.run=run;
@@ -210,6 +215,23 @@ test('an accepted update that never lands is sent again after the wait, still co
   assert.ok(puts.every(put => put.body.expected_head_sha === h.authorized));
 });
 
+test('an external clean update before the first claim uses the old merge base and is verified without another write', async () => {
+  const h = harness();
+  const oldBase = h.github.main();
+  h.github.advanceMain({ 'docs/first.md': 'first' });
+  const drift = await h.adapter.getPullSnapshot({ repository: 'org/repo', pullNumber: 7, baseSha: h.github.main() })
+    .then(() => assert.fail('expected drift'), error => error);
+  assert.equal(drift.code, 'base-drift');
+  const { job } = await h.request({ error: drift });
+  assert.equal(job.baseSha, oldBase);
+  assert.equal(job.targetBaseSha, h.github.main());
+  await h.adapter.updatePullBranch({ repository: 'org/repo', pullNumber: 7, expectedHeadSha: h.authorized }, async () => {});
+  const [done] = await h.tick();
+  assert.equal(done.reason, 'successor-started');
+  assert.equal(h.started[0].headSha, h.github.head());
+  assert.equal(h.github.calls('PUT', /update-branch/).length, 1);
+});
+
 test('a head edited by someone else is not a sync: it is blocked, never overwritten and never carried forward', async () => {
   const h = harness();
   h.github.advanceMain({ 'docs/a.md': 'a' });
@@ -265,6 +287,58 @@ test('transient failures back off, keep their state and end in a typed exhaustio
   assert.deepEqual([last.state, last.reason], ['blocked', 'retries-exhausted']);
   assert.equal(h.github.calls('PUT', /update-branch/).length, 0);
   assert.equal(h.started.length, 0);
+});
+
+test('terminal runs free the refresh slot without reviving the old verification', async () => {
+  for (const status of ['stopped', 'completed', 'failed', 'rework_required']) {
+    const h = harness();
+    h.github.advanceMain({ 'docs/first.md': 'first' });
+    h.context.run.status = 'running';
+    await h.request({ requestRef: { kind: 'refresh-successor', runId: h.context.run.id } });
+    h.context.run.status = status;
+    h.context.hold = status === 'stopped';
+    const [outcome] = await h.tick();
+    assert.deepEqual([outcome.state, outcome.reason], ['blocked', 'source-run-ended'], status);
+    assert.equal(await h.store.active(42, 7), null);
+    assert.equal(h.github.calls('PUT', /update-branch/).length, 0);
+    assert.equal(h.started.length, 0);
+  }
+});
+
+test('stopping after the write releases a synced row and cannot start a successor', async () => {
+  const h = harness();
+  h.github.advanceMain({ 'docs/first.md': 'first' });
+  h.context.run.status = 'running';
+  await h.request({ requestRef: { kind: 'refresh-successor', runId: h.context.run.id } });
+  const verify = h.adapter.verifyBranchSync;
+  h.adapter.verifyBranchSync = async input => {
+    const mapping = await verify(input);
+    h.context.run.status = 'stopped';
+    h.context.hold = true;
+    return mapping;
+  };
+  const [outcome] = await h.tick();
+  assert.equal(outcome.reason, 'source-run-ended');
+  assert.equal(await h.store.active(42, 7), null);
+  assert.equal(h.started.length, 0);
+  assert.equal(h.github.calls('PUT', /update-branch/).length, 1);
+});
+
+test('unsupported successor and lowered automation ceiling are rejected before writing', async () => {
+  for (const [patch, reason] of [
+    [{ startedBy: undefined }, 'successor-unsupported'],
+    [{ graph: { id: 'verification', version: '0.2.0' } }, 'successor-unsupported'],
+    [{ mode: 'assisted' }, 'successor-mode-disallowed'],
+  ]) {
+    const h = harness();
+    h.github.advanceMain({ 'docs/first.md': 'first' });
+    await h.request();
+    Object.assign(h.context.run, patch);
+    const [result] = await h.tick();
+    assert.deepEqual([result.state, result.reason], ['blocked', reason]);
+    assert.equal(h.github.calls('PUT', /update-branch/).length, 0);
+    assert.equal(h.started.length, 0);
+  }
 });
 
 test('a held run waits without spending retries and resumes when the hold clears', async () => {

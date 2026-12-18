@@ -349,9 +349,12 @@ export async function assertSchedulingLineageReady(db, companyId, run, runs, pro
 }
 export async function executeImplementationRequests({ host, engineFor, resolveAdapter, runtimeBindingError, syncOptions = {} }) {
   const queue = table(host.db.namespace, 'adlc_merge_requests');
+  // A concurrent refresh may have taken ownership since the initial scan.
+  // Recheck on admission and on every ordinary queue write.
+  const available = " AND execution_state IS DISTINCT FROM 'recorded' AND execution_state IS DISTINCT FROM 'ownership-conflict'" +
+    " AND execution_state IS DISTINCT FROM 'sync-pending' AND execution_state IS DISTINCT FROM 'superseded'";
   const rows = await host.db.query('SELECT * FROM ' + queue +
-    " WHERE kind='implementation_merge_request' AND disposition='admitted' AND execution_state IS DISTINCT FROM 'recorded' AND execution_state IS DISTINCT FROM 'ownership-conflict'" +
-    " AND execution_state IS DISTINCT FROM 'sync-pending' AND execution_state IS DISTINCT FROM 'superseded' ORDER BY updated_at LIMIT 100");
+    " WHERE kind='implementation_merge_request' AND disposition='admitted'" + available + ' ORDER BY updated_at LIMIT 100');
   for (const row of rows) {
     const { company_id: companyId, run_id: runId } = row;
     const filter = " WHERE company_id=$1 AND run_id=$2 AND node_id=$3 AND attempt_index=$4 AND kind=$5 AND fingerprint=$6 AND disposition='admitted'";
@@ -360,7 +363,7 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
     try {
       const { engine } = await engineFor(companyId);
       async function admission({ checkGrant = true } = {}) {
-        const current = await host.db.query('SELECT 1 FROM ' + queue + filter, subject);
+        const current = await host.db.query('SELECT 1 FROM ' + queue + filter + available, subject);
         if (!current.length) throw new Error('Implementation request is no longer admitted');
         const state = await new PaperclipStore(host.db, companyId).read();
         const run = state?.runs[runId];
@@ -405,8 +408,7 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
           } : undefined,
           resolveAuthor: login => Object.hasOwn(project.githubAuthors ?? {}, login.toLowerCase()) ? project.githubAuthors[login.toLowerCase()] : null });
       }
-      await host.db.execute('UPDATE ' + queue + ' SET execution_state=$7, execution_reason=NULL, updated_at=now()' + filter +
-        " AND execution_state IS DISTINCT FROM 'recorded' AND execution_state IS DISTINCT FROM 'ownership-conflict'",
+      await host.db.execute('UPDATE ' + queue + ' SET execution_state=$7, execution_reason=NULL, updated_at=now()' + filter + available,
         [...subject, approved ? 'recorded' : null]);
     } catch (error) {
       host.logger?.warn?.('ADLC implementation verification deferred', { companyId, runId, error: errorSummary(error) });
@@ -425,8 +427,8 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
         }
       }
       try {
-        await host.db.execute('UPDATE ' + queue + ' SET execution_state=$7, execution_reason=$8, updated_at=now()' + filter +
-          " AND execution_state IS DISTINCT FROM 'recorded' AND execution_state IS DISTINCT FROM 'ownership-conflict'", [...subject, conflict ? 'ownership-conflict' : 'verification-failed',
+        await host.db.execute('UPDATE ' + queue + ' SET execution_state=$7, execution_reason=$8, updated_at=now()' + filter + available,
+          [...subject, conflict ? 'ownership-conflict' : 'verification-failed',
           reason]);
       } catch (writeError) {
         host.logger?.warn?.('ADLC implementation queue update deferred', { companyId, runId, error: errorSummary(writeError) });
