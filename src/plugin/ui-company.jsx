@@ -136,6 +136,35 @@ function CompanyOperations({ context, requestedView }) {
   </section>;
 }
 
+function GroomingApprovalLookup({ companyId, action }) {
+  const [project, setProject] = useState(''), [run, setRun] = useState('');
+  const [result, setResult] = useState(null), [loading, setLoading] = useState(false);
+  async function inspect(event) {
+    event.preventDefault();
+    setLoading(true);
+    setResult(null);
+    try {
+      setResult(await action({ operation: 'grooming-inspect', companyId, projectId: project.trim(), runId: run.trim(),
+        reason: 'Read the reviewed report and proposed batch digests', idempotencyKey: crypto.randomUUID() }));
+    } catch (error) { setResult({ error: error.message ?? String(error) }); }
+    finally { setLoading(false); }
+  }
+  return <details>
+    <summary>Look up report and approval digests</summary>
+    <p>Compare each digest with the report or revision you reviewed. This lookup grants no approval.</p>
+    <form onSubmit={inspect}>
+      <Field label="Project ID"><input required disabled={loading} value={project} onChange={e => { setProject(e.target.value); setResult(null); }}/></Field>
+      <Field label="Grooming run ID"><input required disabled={loading} value={run} onChange={e => { setRun(e.target.value); setResult(null); }}/></Field>
+      <button type="submit" disabled={loading || !project.trim() || !run.trim()}>{loading ? 'Looking up…' : 'Look up digests'}</button>
+    </form>
+    {result?.error ? <p role="alert">{result.error}</p> : result && <div aria-live="polite">
+      <p>Reviewed report · <code>{result.reportDigest ?? 'Pending review'}</code></p>
+      <p>Available batches · {array(result.selectableBatches).join(', ') || 'None'}</p>
+      {Object.entries(result.approvalSubjects ?? {}).map(([id, digest]) => <p key={id}>{id} · <code>{digest}</code></p>)}
+    </div>}
+  </details>;
+}
+
 // Architecture follow-up offers for codebase grooming. Each answer is recorded once per offer;
 // starting creates an audit-only review rooted at the architecture run's issue.
 function GroomingOffers({ action, command, companyId, busy, revision, navigation }) {
@@ -161,6 +190,7 @@ function GroomingOffers({ action, command, companyId, busy, revision, navigation
   }
   const disabled = Object.entries(state.capabilities ?? {}).filter(([, value]) => !value.enabled);
   return <section className="pfg-company-section"><h2>Codebase grooming</h2>
+    <GroomingApprovalLookup key={companyId + ':' + revision} companyId={companyId} action={action}/>
     <p className="pfg-company-muted">After an architecture review finishes, choose whether to start an audit-only grooming review. An architecture hold stays binding. Silence leaves the offer pending.</p>
     {state.error && <p className="pfg-company-notice" role="alert">{state.error}</p>}
     {state.loading ? <p role="status">Loading grooming offers…</p> : state.offers.length ? <ul className="pfg-company-list">{state.offers.map(offer => <li key={offer.offerId}>

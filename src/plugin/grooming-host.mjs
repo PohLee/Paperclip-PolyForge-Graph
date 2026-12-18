@@ -3,10 +3,15 @@ import { canonical } from '../core/canonical.mjs';
 import { groomingKernel } from './trusted-pack-adapters.mjs';
 import { createGroomingLedgerStore, createGroomingReminderStore } from './grooming-ledger-store.mjs';
 import { projectGitHubAccess } from './project-github.mjs';
-import { readProjectMainHead } from './adlc-implementation.mjs';
+import { readProjectMainHead, readProjectPullSnapshot } from './adlc-implementation.mjs';
 import { AuthorizationError } from './auth-error.mjs';
-import { getEvidenceProviders } from './store.mjs';
+import { getEvidenceProviders, table } from './store.mjs';
 import { createGroomingObserver, GroomingEvidenceUnavailable } from './grooming-evidence.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { branchSyncEnabled } from './branch-sync.mjs';
+import { resolvePureSyncMapping } from './branch-sync-store.mjs';
+import { checkHostedDelegation, hostedGrant } from './sync-authorization.mjs';
+import { validGitHubId } from './github-app-config.mjs';
 
 // Paperclip host for ADLC codebase-grooming@0.1.0 (docs/codebase-grooming.md in Stacks).
 // Every ledger key is resolved from Paperclip and operator configuration, never from the
@@ -16,7 +21,7 @@ import { createGroomingObserver, GroomingEvidenceUnavailable } from './grooming-
 const {
   GROOMING_WORKFLOW, MAINTENANCE_WORKFLOW, GroomingBlocked, groomingDigest, foldLedger, dueWork,
   groomingCapabilityMatrix, answerArchitectureOffer, isGroomingGraph, validateGroomingHandoff, checkPrBinding,
-  settingsChangeAuthority, exemptionNoticeAt, resolveGroomingSettings,
+  settingsChangeAuthority, exemptionNoticeAt, resolveGroomingSettings, checkMaintenanceCandidate,
 } = groomingKernel;
 
 export const GROOMING_CAPABILITY_VERSION = '0.1.0';
@@ -31,10 +36,17 @@ const object = value => value && typeof value === 'object' && !Array.isArray(val
  * but every batch is held until a trusted observer exists. Downstream enforcement needs a
  * configured grooming-observation evidence provider; exact-head PE review receipts come
  * from Core decisions recorded with grooming-pe-review. Maintenance admission also needs
- * the operator opt-in `codebaseGrooming.maintenanceAdmission`. Merge delegation stays off.
+ * the operator opt-in `codebaseGrooming.maintenanceAdmission`.
+ *
+ * Merge delegation is off by default. It is enabled only when migration 041 is applied, the
+ * trusted observer is configured and at least one project explicitly opted in with
+ * `adlcProjects.<id>.codebaseGrooming.mergeDelegation` while its branch sync and sync approval
+ * are enabled. The merge guard checks the run's own project again before it passes a grant.
  */
-export function graphGroomingCapabilities({ observer = false, maintenanceOptIn = false } = {}) {
+export function graphGroomingCapabilities({ observer = false, maintenanceOptIn = false, delegation = {} } = {}) {
   const maintenance = observer && maintenanceOptIn;
+  const migration041 = delegation.migration041 === true, optedIn = delegation.projects > 0;
+  const delegated = observer && migration041 && optedIn;
   return {
     'grooming-audit': { enabled: true, version: GROOMING_CAPABILITY_VERSION },
     'grooming-remediation': { enabled: true, version: GROOMING_CAPABILITY_VERSION,
@@ -45,9 +57,11 @@ export function graphGroomingCapabilities({ observer = false, maintenanceOptIn =
     'maintenance-admission': { enabled: maintenance, version: GROOMING_CAPABILITY_VERSION,
       ...(maintenance ? {} : { reason: observer ? 'The operator has not enabled codebaseGrooming.maintenanceAdmission'
         : 'Maintenance admission needs downstream grooming enforcement and the operator opt-in codebaseGrooming.maintenanceAdmission' }) },
-    'grooming-merge-delegation': { enabled: false, version: GROOMING_CAPABILITY_VERSION, migration041: true, branchSync: false,
-      delegationOptIn: false, groomingChecksOnDelegatedPath: false,
-      reason: 'Graph has no trusted protected-input observation of intervening syncs; grooming work always needs exact G5 approval' },
+    'grooming-merge-delegation': { enabled: delegated, version: GROOMING_CAPABILITY_VERSION, migration041, branchSync: optedIn,
+      delegationOptIn: optedIn, groomingChecksOnDelegatedPath: observer,
+      ...(delegated ? {} : { reason: !observer ? 'Delegated grooming merges need a grooming-observation evidence provider'
+        : !optedIn ? 'No project with a grooming observer opted in to merge delegation, branch sync and sync approval'
+          : 'Migration 041 (adlc_branch_syncs) is not readable; grooming work needs exact G5 approval' }) },
   };
 }
 
@@ -55,8 +69,22 @@ export class GroomingMergeBlocked extends Error {
   constructor(message, details = {}) { super(message); this.code = 'grooming-merge-blocked'; this.details = details; }
 }
 
+/** Project settings that allow a grooming successor to carry a clean-sync grant. */
+export function groomingDelegationOptIn(settings) {
+  return settings?.codebaseGrooming?.mergeDelegation === true && settings.syncApprovalEnabled === true &&
+    branchSyncEnabled(settings) && Boolean(settings.ownerId) && validGitHubId(settings.githubRepositoryId);
+}
+
+// Branch sync generations from migration 041. The probe fails closed: an unreadable table
+// means the migration is missing and delegation stays disabled.
+async function branchSyncMigrationAvailable(db) {
+  try { await db.query('SELECT sync_id, mapping, result_head_sha FROM ' + table(db.namespace, 'adlc_branch_syncs') + ' LIMIT 0'); return true; }
+  catch { return false; }
+}
+
 export function createGroomingHost({ host, engineFor, getStore, hostApiFor, startRun, now = () => new Date().toISOString(),
-  evidenceProviders = companyId => getEvidenceProviders(host.db, companyId), readMainHead = readProjectMainHead }) {
+  evidenceProviders = companyId => getEvidenceProviders(host.db, companyId), readMainHead = readProjectMainHead,
+  inspectMaintenancePull = ({ companyId, run, pr }) => readProjectPullSnapshot(host, companyId, run, pr) }) {
   const ledgers = createGroomingLedgerStore(host.db);
   const reminders = createGroomingReminderStore(host.db);
   // Only operator-configured evidence providers supply observations. Project JSON, tool
@@ -69,8 +97,15 @@ export function createGroomingHost({ host, engineFor, getStore, hostApiFor, star
       catch (error) { host.logger?.warn?.('Grooming ' + label + ' unavailable; trusted grooming capabilities stay disabled', { companyId, error: error.message }); return null; }
     };
     const config = typeof host.config?.get === 'function' ? await read('configuration', () => host.config.get(companyId)) : null;
-    return graphGroomingCapabilities({ observer: await read('evidence providers', () => observer.available(companyId)) === true,
-      maintenanceOptIn: config?.codebaseGrooming?.maintenanceAdmission === true });
+    const observerEnabled = await read('evidence providers', () => observer.available(companyId)) === true;
+    const projects = [];
+    if (observerEnabled) for (const [projectId, settings] of Object.entries(config?.adlcProjects ?? {})) {
+      if (groomingDelegationOptIn(settings) && await read('evidence provider', () => observer.available(companyId, projectId)) === true)
+        projects.push(projectId);
+    }
+    return graphGroomingCapabilities({ observer: observerEnabled,
+      maintenanceOptIn: config?.codebaseGrooming?.maintenanceAdmission === true,
+      delegation: { projects: projects.length, migration041: projects.length > 0 && await branchSyncMigrationAvailable(host.db) } });
   }
   // In-process tokens prove that an architecture-offer start came from answerOffer.
   const offerStarts = new Map();
@@ -285,8 +320,9 @@ export function createGroomingHost({ host, engineFor, getStore, hostApiFor, star
         return observations(companyId, observedRun, batchIds ?? [], context);
       },
       resolveGroomingPeReviewReceipt: async input => resolvePeReceipt(companyId, input),
-      // Delegation is disabled on Graph, so no sync chain is ever reported as observed.
-      observeProtectedInputs: async () => [],
+      // Delegated path only. Graph resolves the recorded sync chain itself and asks the
+      // provider for the signed protected inventories of every step.
+      observeProtectedInputs: async input => observeProtectedInputs(companyId, input),
       verifyGroomingSettingsChange: async input => verifySettingsChange(companyId, actor, input),
       activeGroomingReviews: async key => activeReviews(companyId, await projectKey(companyId, key)),
       ...(run ? { groomingRunScope: Object.freeze({ runId: run.id }) } : {}),
@@ -577,6 +613,139 @@ export function createGroomingHost({ host, engineFor, getStore, hostApiFor, star
     return { handoffs, groomingRuns, ledgerRefs };
   }
 
+  // ---- Limited merge delegation ---------------------------------------------
+
+  async function projectSettings(companyId, projectId) {
+    const config = await host.config.get(companyId);
+    const settings = config?.adlcProjects?.[projectId];
+    return settings ? { ...settings, id: projectId } : null;
+  }
+
+  /**
+   * The grooming view of a carried clean-sync grant, built only from host state: the owner's
+   * G5 decision on the source run, the source run's own handoff and head, project revocations
+   * and recorded merges. A request field or agent evidence never supplies any of it. Returns
+   * the grant, or reasons why grooming work needs exact approval instead.
+   */
+  async function delegatedGrant(companyId, run, state, pr, capabilities, engine) {
+    const ref = run.input?.branch_sync?.grant;
+    const reasons = [];
+    if (!capabilities['grooming-merge-delegation'].enabled) reasons.push(capabilities['grooming-merge-delegation'].reason);
+    const project = await projectSettings(companyId, run.input.projectId);
+    if (!groomingDelegationOptIn(project)) reasons.push('Project ' + run.input.projectId + ' has not opted in to grooming merge delegation with branch sync and sync approval');
+    if (reasons.length) return { grant: null, reasons };
+    const source = state.runs?.[ref.sourceRun];
+    const decisions = state.decisions ?? [];
+    const g5 = source && decisions.find(d => d.id === source.nodeStates?.g5?.attempts?.at(-1)?.decisionId);
+    const time = Date.parse(now());
+    const authentic = source && hostedGrant(source, decisions, project, time);
+    if (!authentic || authentic.id !== ref.id || ['failed', 'cancelled', 'rework_required'].includes(source.status))
+      reasons.push('The original G5 grant is expired, withdrawn or unverified');
+    else if (!isDeepStrictEqual(source.input?.grooming_handoff, run.input.grooming_handoff))
+      reasons.push('The sync grant was issued for another grooming handoff');
+    else if ((await authorsOf(engine, source)).has(g5.actor.id) || (await authorsOf(engine, run)).has(g5.actor.id))
+      reasons.push('The author cannot issue a merge grant for their own work');
+    if (!reasons.length) {
+      try { await checkHostedDelegation({ db: host.db, run, project, state, now: time }); }
+      catch (error) { reasons.push(error.message); }
+    }
+    if (reasons.length) return { grant: null, reasons };
+    const consumed = Object.values(state.runs ?? {}).some(other => other.implementationMerges?.some(merge =>
+      merge.syncAuthorization?.grantId === ref.id));
+    const handoff = run.input.grooming_handoff;
+    return { reasons: [], grant: { id: ref.id, gate: 'g5', sourceRunId: source.id,
+      issuedAt: new Date(authentic.issuedAt).toISOString(), expiresAt: new Date(authentic.expiresAt).toISOString(),
+      repository: pr.repository, pullNumber: pr.pullNumber, handoffId: handoff?.id, handoffRevision: handoff?.revision,
+      approvedHeadSha: source.input.pr_head.headSha,
+      issuer: { id: g5.actor.id, kind: g5.actor.kind, roles: g5.actor.roles ?? [], executionId: g5.actor.executionId ?? null },
+      consumed } };
+  }
+
+  /**
+   * Observe every sync from the granted head to the current head. The chain, its two-parent
+   * merges of main and its overlap with the PR come from the branch sync rows Graph wrote after
+   * reading GitHub (migration 041). The protected inventories and changed paths come from the
+   * signed provider answer for exactly that chain. Anything unproven yields no qualifying sync.
+   */
+  async function observeProtectedInputs(companyId, { run, repository, pullNumber, headSha, grant }) {
+    const none = reason => { host.logger?.warn?.('Grooming protected inputs unavailable', { companyId, runId: run?.id, reason }); return []; };
+    if (run?.input?.paperclipCompanyId !== companyId) throw new AuthorizationError('Grooming run is outside this company');
+    if (!grant || grant.id !== run.input.branch_sync?.grant?.id || grant.sourceRunId !== run.input.branch_sync.grant.sourceRun)
+      return none('The grant does not belong to this run');
+    const project = await projectSettings(companyId, run.input.projectId);
+    if (!groomingDelegationOptIn(project) || String(project.repository ?? '').toLowerCase() !== String(repository).toLowerCase())
+      return none('The project does not allow delegated grooming merges for this repository');
+    let mapping;
+    try { mapping = await resolvePureSyncMapping(host.db, { companyId, repositoryId: project.githubRepositoryId,
+      pullNumber, fromHeadSha: grant.approvedHeadSha, toHeadSha: headSha }); }
+    catch (error) { return none('The recorded branch syncs are unreadable: ' + error.message); }
+    const steps = mapping?.steps ?? [];
+    if (!steps.length) return none('No recorded branch sync leads from the approved head to this head');
+    if (steps[0].sourceRunId !== grant.sourceRunId || steps.at(-1).successorRunId !== run.id ||
+        steps.at(-1).syncId !== run.input.branch_sync.syncId || steps.at(-1).sourceRunId !== run.parentRunId ||
+        !steps.every((step, index) => step.projectId === run.input.projectId && (!index || steps[index - 1].successorRunId === step.sourceRunId)))
+      return none('The recorded branch syncs do not connect the granted run to this run');
+    let observed;
+    try {
+      observed = await observer.observeSyncs({ companyId, projectId: run.input.projectId, repository: String(repository).toLowerCase(), runId: run.id, grant,
+        pr: { repository, pullNumber, headSha },
+        syncs: steps.map(step => ({ syncId: step.syncId, headBefore: step.fromHeadSha, headAfter: step.toHeadSha, baseBefore: step.oldBaseSha, baseAfter: step.newBaseSha })) });
+    } catch (error) {
+      return none('Protected inputs could not be observed: ' + error.message);
+    }
+    return observed.syncs.map((sync, index) => {
+      const recorded = steps[index].mapping;
+      const paths = sync.changes.flatMap(change => change.status === 'renamed' ? [change.from, change.to] : [change.path]).sort();
+      const pathsMatch = paths.length === recorded.mainPathCount && new Set(paths).size === paths.length &&
+        createHash('sha256').update(JSON.stringify(paths)).digest('hex') === recorded.mainPathDigest;
+      const prior = observed.syncs[index - 1];
+      const inventoriesMatch = !prior || isDeepStrictEqual([...prior.protectedAfter].sort(), [...sync.protectedBefore].sort());
+      return { ...sync, base: 'main', cleanTwoParentMerge: recorded.parents?.length === 2,
+        discoveryComplete: sync.discoveryComplete && pathsMatch && inventoriesMatch,
+        ...((recorded.syncOnlyEligible !== true || recorded.documentationOnly !== true) && { exception: true }),
+        changes: sync.changes.map(change => ({ ...change, overlapsPr: recorded.overlapCount !== 0 })), evidenceReceipt: observed.receipt };
+    });
+  }
+
+  /** True when a grooming successor of this run may carry the clean-sync grant it would get. */
+  async function delegationAllowed(companyId, projectId) {
+    const capabilities = await capabilitiesFor(companyId);
+    return capabilities['grooming-merge-delegation'].enabled && groomingDelegationOptIn(await projectSettings(companyId, projectId)) &&
+      await observer.available(companyId, projectId);
+  }
+
+  async function grantMaxAgeHours(companyId, run, project) {
+    if (!project?.ownerId || !await delegationAllowed(companyId, run.input.projectId)) return null;
+    const { engine } = await engineFor(companyId);
+    if ((await authorsOf(engine, run)).has(project.ownerId)) return null;
+    const source = await engine.getRun(run.input.grooming_handoff.origin.sourceRunId);
+    const request = source?.input?.grooming_request;
+    if (!request || source.input.paperclipCompanyId !== companyId || request.projectId !== run.input.projectId) return null;
+    return resolveGroomingSettings(request.settings).syncGrantMaxAgeHours;
+  }
+
+  // A verification run admitted through a maintenance receipt merges only after its
+  // maintenance-change run routed verify-maintenance to exactly this run.
+  async function checkMaintenanceDelivery(engine, companyId, run, pr) {
+    const receipt = run.input?.maintenance_admission_receipt;
+    if (receipt === undefined) return;
+    const maintenance = typeof receipt?.maintenanceRunId === 'string' && await engine.getRun(receipt.maintenanceRunId);
+    const route = maintenance?.nodeStates?.['verify-maintenance'];
+    const decision = route?.status === 'completed' &&
+      (await engine.listDecisions({ runId: maintenance.id })).find(d => d.id === route.attempts?.at(-1)?.decisionId);
+    if (!decision || decision.outcome !== 'verification-requested' || decision.grooming?.verificationRunRef !== run.id)
+      throw new Error('verify-maintenance has not routed the admitted maintenance change to this verification run');
+    const artifact = (nodeId, kind) => maintenance.nodeStates[nodeId]?.attempts?.at(-1)?.output?.adlcProductMethods?.[kind];
+    const contract = artifact('prepare-maintenance', 'maintenance_contract');
+    const candidate = artifact('implement-maintenance', 'maintenance_candidate');
+    const pull = await inspectMaintenancePull({ companyId, run, pr });
+    if (pull?.headSha !== candidate.headSha || !pull.changes?.length) throw new Error('The admitted maintenance diff is unavailable for this head');
+    const changedPaths = [...new Set(pull.changes.flatMap(change => [change.path, ...(change.previousPath ? [change.previousPath] : [])]))].sort();
+    checkMaintenanceCandidate({ ...candidate, changedPaths }, contract);
+    if (!isDeepStrictEqual(changedPaths, [...new Set(candidate.changedPaths)].sort()))
+      throw new Error('The observed pull request diff differs from the admitted maintenance candidate');
+  }
+
   /**
    * Decide the merge path for grooming-origin work before G5 and again before the merge
    * write. The shared groomingMergePath runs with the facts this host can actually observe;
@@ -606,24 +775,29 @@ export function createGroomingHost({ host, engineFor, getStore, hostApiFor, star
         throw new Error(capabilities['downstream-grooming-enforcement'].reason);
       const { engine } = await engineFor(companyId);
       const api = await groomingApi(companyId, engine, run.startedBy, 'assessGroomingMerge');
-      // A branch-sync grant never authorizes grooming work while delegation is disabled. The
-      // grant is withheld from the assessment, so only the exact path can result, and the
-      // human owner must approve this exact head at G5 on this run.
-      const grant = capabilities['grooming-merge-delegation'].enabled ? run.input.branch_sync?.grant : undefined;
-      const decision = await api.assessGroomingMerge({ runId: run.id, grant });
-      if (decision.path !== (grant ? 'delegated' : 'exact'))
+      const carried = Boolean(run.input.branch_sync?.grant);
+      const project = carried && await projectSettings(companyId, run.input.projectId);
+      const isOwner = candidate => candidate?.kind === 'human' && candidate.roles?.includes('human-owner') &&
+        (!project?.ownerId || candidate.id === project.ownerId);
+      const gate = run.nodeStates.g5;
+      const approval = gate?.status === 'completed' && state.decisions.find(row =>
+        row.id === gate.attempts?.at(-1)?.decisionId && row.runId === run.id && row.nodeId === 'g5' && row.outcome === 'accept' &&
+        row.status === 'decided' && !state.decisions.some(decision => decision.supersedes === row.id));
+      const exactOwner = isOwner(stage === 'g5' ? actor : approval?.actor);
+      const delegation = carried && !exactOwner ? await delegatedGrant(companyId, run, state, pr, capabilities, engine) : { grant: null, reasons: [] };
+      const decision = await api.assessGroomingMerge({ runId: run.id, grant: delegation.grant ?? undefined });
+      if (!['exact', 'delegated'].includes(decision.path) || (decision.path === 'delegated' && !delegation.grant))
         throw new Error(decision.reasons?.join('; ') || 'The selected merge authority is unavailable');
-      const ownerRequired = decision.effective === 'high' || (run.input.branch_sync?.grant && !grant);
-      if (ownerRequired && stage === 'g5' && actor && !(actor.kind === 'human' && actor.roles?.includes('human-owner')))
+      await checkMaintenanceDelivery(engine, companyId, run, pr);
+      const reasons = [...delegation.reasons, ...(decision.reasons ?? [])];
+      const delegated = decision.path === 'delegated';
+      const ownerRequired = !delegated && (decision.effective === 'high' || carried);
+      if (ownerRequired && stage === 'g5' && !exactOwner)
         throw new Error(decision.effective === 'high' ? 'High-risk work requires owner approval of the exact head'
-          : 'A sync grant cannot approve grooming work; the human owner must approve this exact head');
-      if (ownerRequired && stage === 'merge-write') {
-        const id = run.nodeStates.g5?.attempts?.at(-1)?.decisionId;
-        const approval = state.decisions.find(d => d.id === id && d.runId === run.id && d.outcome === 'accept');
-        if (approval?.actor?.kind !== 'human' || !approval.actor.roles.includes('human-owner'))
-          throw new Error('Grooming work requires the human owner to approve the exact head at G5');
-      }
-      return decision;
+          : 'The sync grant does not qualify for this grooming merge (' + reasons.join('; ') + '); the human owner must approve this exact head');
+      if (ownerRequired && stage === 'merge-write' && !exactOwner)
+        throw new Error('Grooming work requires the human owner to approve the exact head at G5');
+      return { ...decision, reasons };
     } catch (error) {
       throw new GroomingMergeBlocked('Grooming-origin work cannot merge: ' + error.message, base);
     }
@@ -633,6 +807,7 @@ export function createGroomingHost({ host, engineFor, getStore, hostApiFor, star
     capabilities: capabilitiesFor, matrix: () => groomingCapabilityMatrix,
     servicesFor, projectKey, assertStart, recordCompletion, reconcileCompletions, listOffers, answerOffer,
     ledgerView, recordEvents, recordSettingsDecision, recordPeReview, resolvePeReceipt, activeReviews, remindDue, tick, groomingOrigin, assertMergeAllowed,
+    delegationAllowed, grantMaxAgeHours,
     digest: value => 'sha256:' + createHash('sha256').update(canonical(value)).digest('hex'),
   };
 }

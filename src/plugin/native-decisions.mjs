@@ -83,7 +83,7 @@ function contractQuestions(run, node, existingEvidence, copy) {
 
 /** Mirror a paused Graph choice into Paperclip's native Decision interaction. */
 export async function syncGraphDecision({ host, companyId, run, engine, control, config,
-  trustedActor, dispatchReady }) {
+  trustedActor, dispatchReady, groomingGrantMaxAge }) {
   const handoff = createDecisionHandoff({ host, companyId, config, trustedActor: (...args) => trustedActor(...args, run) });
   const rootIssueId = run?.input?.paperclipIssueId;
   if (!rootIssueId || run.status !== 'paused') return [];
@@ -107,7 +107,8 @@ export async function syncGraphDecision({ host, companyId, run, engine, control,
     }
     const escalation = (await engine.listDecisions({ runId: run.id }))
       .find((item) => item.id === run.pendingHuman.escalationDecisionId);
-    const syncGrant = offerHostedSync(run, project, escalation);
+    const maxAgeHours = run.input.grooming_handoff ? await groomingGrantMaxAge?.(run, project) : 24;
+    const syncGrant = maxAgeHours ? offerHostedSync(run, project, escalation, Date.now(), maxAgeHours) : null;
     choices.push({ syncGrant, key: `gate:${run.pendingHuman.nodeId}:${run.pendingHuman.escalationDecisionId}`,
       kind: 'decision', requestId: run.pendingHuman.escalationDecisionId,
       nodeId: node.id, node, escalation,

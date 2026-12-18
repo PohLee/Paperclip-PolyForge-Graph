@@ -14,11 +14,11 @@ The plugin embeds `shared/adlc/runtime/grooming.mjs`. Build it with a Stacks che
 
 | Service | Graph behavior |
 | --- | --- |
-| `groomingCapabilities()` | Per company. `grooming-audit`, `grooming-remediation` and `architecture-grooming-offer` are enabled. `downstream-grooming-enforcement` is enabled only when a `grooming-observation` evidence provider is configured. `maintenance-admission` additionally needs the operator opt-in `codebaseGrooming.maintenanceAdmission: true`. `grooming-merge-delegation` is always disabled, with a reason. |
+| `groomingCapabilities()` | Per company. `grooming-audit`, `grooming-remediation` and `architecture-grooming-offer` are enabled. `downstream-grooming-enforcement` needs a `grooming-observation` provider. `maintenance-admission` also needs `codebaseGrooming.maintenanceAdmission: true`. `grooming-merge-delegation` needs a readable migration 041 and an eligible project with a configured observer. Graph checks the individual project again at G5 and before the merge write. |
 | `groomingLedger.read/append` | Stored in `grooming_ledgers` (migration 042), one row per company, Paperclip project and repository. Appends use one compare-and-set write on `revision`. Replays of an identical `eventId` are no-ops. A reused `eventId` with other content or a stale `expectedRevision` is rejected. |
 | `groomingObservations` | Reads the current `main` head through the project's GitHub App, and decision times and supersession from Core. External facts come only from a signed answer of the configured `grooming-observation` provider (see below). Missing, unsigned, stale or mismatched evidence, or an unobserved head, holds the batch. |
 | `resolveGroomingPeReviewReceipt` | Returns a `grooming_pe_review_receipt` built from the latest unrevoked Core `grooming_pe_review` decision bound to the exact repository, PR, head, handoff revision, subject digest and group revision. Recorded with `grooming-pe-review`. |
-| `observeProtectedInputs` | Always returns no syncs. Graph cannot observe the protected inputs of a branch sync. |
+| `observeProtectedInputs` | For a project that opted in, compare signed inventories and changed paths with the recorded branch sync chain. Missing evidence of eligibility prevents delegation. Missing mandatory grooming evidence blocks both approval paths. |
 | `groomingPrBindings` | Resolves `pr-binding` records across the company's project ledgers. A previously bound PR cannot omit or replace its handoff. |
 | `verifyGroomingSettingsChange` | Resolves the PE and owner decisions named in `settingsChange.decisions.*.ref` as Core `grooming_settings_change` decisions. Each must be approved, unsuperseded and bound to the same change digest. The PE must differ from the requesting actor, and the owner must be an authenticated human owner. |
 | `activeGroomingReviews` | Lists unfinished `codebase-grooming` runs of the same project and repository, with their next action. |
@@ -28,6 +28,8 @@ The plugin embeds `shared/adlc/runtime/grooming.mjs`. Build it with a Stacks che
 Every ledger key is resolved by the host. The project must exist in the caller's company. The repository is `adlcProjects.<projectId>.repository` or the project's GitHub primary workspace, stored in lower case. A different caller-supplied repository is rejected. A grooming start must come from an issue of the same project as `grooming_request.projectId`.
 
 ## Entry points
+
+Use **Company operations → Codebase grooming → Look up report and approval digests** or call `grooming-inspect` with `projectId` and `runId` to read those digests.
 
 | Path | Operation |
 | --- | --- |
@@ -69,6 +71,14 @@ For each batch the host POSTs `{ companyId, projectId, repository, runId, batchI
 
 The host drops `decisions`, `baselineSha` and `currentSha` from the facts and supplies them itself. The receipt digest is kept on the revalidation as `evidenceReceipt`. Anything that does not verify holds the batch.
 
+### Protected inputs on a branch sync
+
+Graph uses the same HTTPS endpoint, HMAC envelope and freshness requirement for requests with `purpose` set to `protected-inputs`. The request carries `companyId`, `projectId`, `repository`, `runId`, `pr`, `grant`, `syncs` and `nonce`. The `grant` contains `id` and `approvedHeadSha`. The provider must echo the repository, run, purpose, PR, grant and nonce in `data`. Set `subjectRefs` to identify the current PR head.
+
+For each entry in `data.syncs`, echo `syncId`, `headBefore`, `headAfter`, `baseBefore` and `baseAfter` from the request. Include `discoveryComplete`, both lists of repository paths (`protectedBefore` and `protectedAfter`) and a complete `changes` list. Use `status` and `path` for additions, modifications and deletions. Renames use `status: "renamed"`, `from` and `to`. A provider can also report a `repair`, `exception`, `release`, `contractOrPolicyChange`, `scopeChange` or `riskIncrease` as a boolean on each step.
+
+Graph verifies the sync chain against migration 041 and compares the signed path list, including both sides of each rename, with the digest of paths it independently read from GitHub. Each step must be a clean two-parent merge of `main`, disjoint from the PR, and limited to `README.md`, `CHANGELOG.md` or Markdown under `docs/`. A changed path found in either protected inventory disqualifies the sync. Consecutive observations must agree on the inventory for their common head. Sync rows recorded before Graph stored the path digest require exact approval.
+
 ## Merge authority for grooming work
 
 A run is grooming-origin when its lineage contains a `codebase-grooming` or `maintenance-change` run or a `grooming_handoff` input. A run is also grooming-origin when a handoff or handoff receipt in any project ledger of the company names the run, an ancestor run or the PR. Lineage follows parent workflows, parent runs and branch-sync grant sources.
@@ -77,17 +87,23 @@ A run is grooming-origin when its lineage contains a `codebase-grooming` or `mai
 * The host checks provenance, the exact PR binding and the current head, then calls the installed adapter's `assessGroomingMerge`. Missing evidence, a mismatched binding or an unavailable approval path blocks the operation. A grant never falls back to an unapproved merge.
 * Every G5 and merge-write check asks the provider again with purpose `merge`. Without a provider, `downstream-grooming-enforcement` is disabled and grooming work cannot start downstream or merge.
 * A PE records the exact-head review with `grooming-pe-review` (`runId`, `outcome: approve | revoke`, `evidenceRef`, `reason`, `idempotencyKey`). The host derives the repository, PR, head and handoff from the run. Authors of the grooming remedy or of the downstream run cannot review it. Manual-origin grooming needs a human PE. A revoke removes the receipt. The adapter also refuses a review by the agent that authored the change.
-* Only the exact path exists. Delegation is disabled. A branch-sync grant is never passed to the assessment, and a branch-sync successor of grooming work never receives a grant. If a run still carries a grant, or the effective risk is `high`, only the authenticated human owner can accept G5. The merge write checks that the recorded G5 decision was theirs.
+* To offer limited delegation, enable `adlcProjects.<projectId>.codebaseGrooming.mergeDelegation`, `syncApprovalEnabled`, `implementationBranchSyncEnabled` and `implementationMergeEnabled` on the project. Configure a GitHub App and an evidence provider that covers that project. Existing projects default to exact approval after a sync.
+* The independent configured human owner can explicitly issue a one-merge grant on the original manual G5 decision. The grant expires after the source grooming run's `syncGrantMaxAgeHours`. Only a single low-risk delivery can use it. The host authenticates that decision, reconciles the current verification and recorded sync chain, checks for grant expiry, revocation and use, and requires a fresh PE review on the current head. The merge receipt records the grant used. The per-PR journal fences concurrent and uncertain writes.
+* If the sync or grant fails to qualify, the configured human owner must confirm the exact head at G5. Effective high risk also requires human authorization. Mandatory evidence, live revalidation and the PE review apply on both paths.
 * A Verification risk above the approved batch risk returns the work to remediation approval.
 
 `grooming-merge-check` reports the path and its reasons without authorizing anything.
 
+## Maintenance delivery
+
+`maintenance-change` needs `codebaseGrooming.maintenanceAdmission: true` and a provider. Prepare and admit the maintenance contract, then record the candidate against that contract and admission decision. Start `verification@0.1.12` with the original handoff and the matching `maintenance_admission_receipt`. Before G5, record the new Verification run on `verify-maintenance`. Graph checks the exact head and the GitHub-observed diff against the admitted candidate and contract scope at G5 and before the merge write. A changed head needs a new admission, so Graph does not refresh a maintenance PR branch through the ordinary verification sync path.
+
 ## Known limits
 
 * Remediation, downstream admission and merges need a configured `grooming-observation` provider. No such provider ships with Graph. The protocol is tested only against an in-memory double.
-* The G5 guard tests seed the `prepare-g5` merge context into a real stored Verification run instead of driving every Verification node. Stacks covers those nodes.
-* The ledger store and migration 042 are validated separately against PostgreSQL. The integration tests use an in-memory SQL double.
+* Delivery integration tests drive the Graph engine from grooming through maintenance and Verification, signed evidence, G5, `request-merge` and the pre-write guard. They use in-memory SQL, GitHub and provider doubles.
+* With `POLYFORGE_RUN_POSTGRES_TESTS=1`, [ledger tests](../tests/plugin/grooming-ledger-store.test.mjs) cover concurrent writes, isolation and reminder delivery. The [restart test](../tests/plugin/grooming-postgres-integration.test.mjs) uses PostgreSQL for Core run state, adapter bindings and the ledger. It interrupts the first ledger append and retries the same request from a fresh engine.
+* A fresh plugin installation on the Paperclip image pinned in [compose.e2e.yml](../compose.e2e.yml) fails at the host's SQL validation step. The image rejects `CREATE FUNCTION`, first used by [migration 026](../migrations/026_delivery_scheduling.sql). Direct PostgreSQL migration tests do not check that host installation policy. Verify installation on a compatible host before activation. Retain the integrity checks in the existing migrations.
 * Native Paperclip decision cards cannot carry the per-batch `grooming` payload. Record `approve-remedy` and `owner-approval` decisions with the Graph command. A native card answer is rejected by the shared checks.
 * An identical retry of a recorded `revalidate-approval` decision uses its Core receipt and reconciles the ledger. A changed request, actor or dispatch needs a new decision.
-* `maintenance-change` starts only when the operator sets `codebaseGrooming.maintenanceAdmission` and a provider is configured. The worker then advertises `maintenance-admission` to Core. Start admission is tested. The full maintenance-to-Verification receipt path has not been exercised on Graph.
-* `grooming-merge-delegation` stays disabled. Graph cannot observe the protected inputs of a sync.
+* Standalone maintenance admission is unavailable on Graph.

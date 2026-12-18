@@ -49,6 +49,76 @@ export function groomingProviderFor(providers, companyId, projectId) {
  * Returns the observation in the shape createAdlcHostApi expects.
  */
 export function verifyGroomingObservation({ request, response, provider, secret, now }) {
+  const { receipt, payload, data } = verifiedEnvelope({ request, response, provider, secret, now });
+  if (String(data.repository ?? '').toLowerCase() !== request.repository || data.runId !== request.runId ||
+      data.batchId !== request.batchId || data.purpose !== request.purpose || data.currentSha !== request.currentSha)
+    fail('The grooming observation is bound to another run, batch, purpose or head');
+  if (request.pr && canonical(data.pr ?? null) !== canonical(request.pr)) fail('The grooming observation is bound to another pull request head');
+  if (!Array.isArray(receipt.subjectRefs) || !receipt.subjectRefs.some(ref => ref?.version === request.currentSha))
+    fail('The grooming observation does not name the observed head');
+  if (!plain(data.facts) || !plain(data.facts.externalEvidence)) fail('The grooming observation has no external evidence');
+  const evidence = data.facts.externalEvidence;
+  const observed = Date.parse(evidence.observedAt);
+  if (!Number.isFinite(observed) || observed > Date.parse(receipt.issuedAt) || typeof evidence.complete !== 'boolean')
+    fail('External evidence needs a completeness flag and an observation time no later than the receipt');
+  const facts = Object.fromEntries(Object.entries(data.facts).filter(([key]) => !hostOwnedFacts.includes(key)));
+  return { projectId: request.projectId, repository: request.repository, runId: request.runId, batchId: request.batchId,
+    currentSha: request.currentSha, facts, ...(plain(data.group) && { group: data.group }), receipt: receiptRef(receipt, provider, payload) };
+}
+
+// Paths the provider names must be canonical repository paths, so no alias reaches a protected input.
+const canonicalPath = value => typeof value === 'string' && value.length > 0 && value.length <= 1024 && !value.startsWith('/') &&
+  !/[\\\u0000-\u001f\u007f]/u.test(value) && value.split('/').every(part => part && part !== '.' && part !== '..');
+const changeStatuses = new Set(['added', 'modified', 'deleted', 'renamed']);
+const providerSyncFlags = ['repair', 'exception', 'release', 'contractOrPolicyChange', 'scopeChange', 'riskIncrease'];
+
+/**
+ * Authenticate the protected inputs of every sync between the granted head and the current
+ * head. The request names the host-recorded chain; the answer must restate it step by step and
+ * give, for each step, both protected inventories, the completeness of discovery and every
+ * changed path. Graph, not the provider, decides whether a step was a clean merge of main and
+ * whether it overlaps the pull request.
+ */
+export function verifySyncObservation({ request, response, provider, secret, now }) {
+  const { receipt, payload, data } = verifiedEnvelope({ request, response, provider, secret, now });
+  if (Date.parse(receipt.issuedAt) > new Date(now).getTime()) fail('The protected-input observation is dated in the future');
+  if (String(data.repository ?? '').toLowerCase() !== request.repository || data.runId !== request.runId ||
+      data.purpose !== request.purpose || canonical(data.grant ?? null) !== canonical(request.grant) || canonical(data.pr ?? null) !== canonical(request.pr))
+    fail('The protected-input observation is bound to another run, grant or pull request head');
+  if (!Array.isArray(receipt.subjectRefs) || !receipt.subjectRefs.some(ref => ref?.version === request.pr.headSha))
+    fail('The protected-input observation does not name the current head');
+  if (!Array.isArray(data.syncs) || data.syncs.length !== request.syncs.length)
+    fail('The protected-input observation does not cover every recorded sync');
+  const syncs = data.syncs.map((row, index) => {
+    const step = request.syncs[index];
+    if (!plain(row) || Object.entries(step).some(([field, value]) => row[field] !== value))
+      fail('The protected-input observation differs from the recorded sync chain at step ' + (index + 1));
+    if (typeof row.discoveryComplete !== 'boolean') fail('Each observed sync states whether protected-input discovery is complete');
+    const inventory = list => Array.isArray(list) && list.every(item => canonicalPath(typeof item === 'string' ? item : item?.path))
+      ? list.map(item => typeof item === 'string' ? item : item.path) : fail('Each observed sync lists both protected inventories as repository paths');
+    if (!Array.isArray(row.changes)) fail('Each observed sync lists its changed paths');
+    const changes = row.changes.map(change => {
+      if (!plain(change) || !changeStatuses.has(change.status)) fail('Each observed change is added, modified, deleted or renamed');
+      if (change.status === 'renamed') {
+        if (!canonicalPath(change.from) || !canonicalPath(change.to)) fail('A renamed path names both sides as repository paths');
+        return { status: 'renamed', from: change.from, to: change.to };
+      }
+      if (!canonicalPath(change.path)) fail('An observed change names a repository path');
+      return { status: change.status, path: change.path };
+    });
+    if (providerSyncFlags.some(flag => row[flag] !== undefined && typeof row[flag] !== 'boolean')) fail('Sync flags must be boolean');
+    const flags = Object.fromEntries(providerSyncFlags.filter(flag => row[flag] === true).map(flag => [flag, true]));
+    return { syncId: step.syncId, headBefore: step.headBefore, headAfter: step.headAfter, discoveryComplete: row.discoveryComplete,
+      protectedBefore: inventory(row.protectedBefore), protectedAfter: inventory(row.protectedAfter), changes, ...flags };
+  });
+  return { syncs, receipt: receiptRef(receipt, provider, payload) };
+}
+
+const receiptRef = (receipt, provider, payload) =>
+  ({ id: receipt.id, providerId: provider.id, digest: 'sha256:' + createHash('sha256').update(payload).digest('hex'), issuedAt: receipt.issuedAt });
+
+/** Signature, provider, company, project, time window and nonce of one provider answer. */
+function verifiedEnvelope({ request, response, provider, secret, now }) {
   if (!plain(response) || !plain(response.receipt)) fail('The evidence provider returned no receipt');
   const receipt = response.receipt;
   const payload = canonical(receipt);
@@ -66,21 +136,7 @@ export function verifyGroomingObservation({ request, response, provider, secret,
   if (current - issued > provider.maxAgeSeconds * 1000) fail('The grooming observation is older than the provider allows');
   const data = receipt.data;
   if (!plain(data) || data.nonce !== request.nonce) fail('The grooming observation does not answer this request');
-  if (String(data.repository ?? '').toLowerCase() !== request.repository || data.runId !== request.runId ||
-      data.batchId !== request.batchId || data.purpose !== request.purpose || data.currentSha !== request.currentSha)
-    fail('The grooming observation is bound to another run, batch, purpose or head');
-  if (request.pr && canonical(data.pr ?? null) !== canonical(request.pr)) fail('The grooming observation is bound to another pull request head');
-  if (!Array.isArray(receipt.subjectRefs) || !receipt.subjectRefs.some(ref => ref?.version === request.currentSha))
-    fail('The grooming observation does not name the observed head');
-  if (!plain(data.facts) || !plain(data.facts.externalEvidence)) fail('The grooming observation has no external evidence');
-  const evidence = data.facts.externalEvidence;
-  const observed = Date.parse(evidence.observedAt);
-  if (!Number.isFinite(observed) || observed > issued || typeof evidence.complete !== 'boolean')
-    fail('External evidence needs a completeness flag and an observation time no later than the receipt');
-  const facts = Object.fromEntries(Object.entries(data.facts).filter(([key]) => !hostOwnedFacts.includes(key)));
-  return { projectId: request.projectId, repository: request.repository, runId: request.runId, batchId: request.batchId,
-    currentSha: request.currentSha, facts, ...(plain(data.group) && { group: data.group }),
-    receipt: { id: receipt.id, providerId: provider.id, digest: 'sha256:' + createHash('sha256').update(payload).digest('hex'), issuedAt: receipt.issuedAt } };
+  return { receipt, payload, data };
 }
 
 /**
@@ -91,7 +147,42 @@ export function createGroomingObserver({ host, providers, now = () => new Date()
   async function providerFor(companyId, projectId) {
     return groomingProviderFor(await providers(companyId), companyId, projectId);
   }
+  async function ask(provider, request) {
+    let response;
+    try {
+      const reply = await host.http.fetch(provider.endpoint, { method: 'POST', redirect: 'error',
+        headers: { 'content-type': 'application/json', 'user-agent': 'polyforge-graph' }, body: JSON.stringify(request) });
+      if (!reply.ok || reply.redirected) fail('The evidence provider answered ' + reply.status);
+      const text = await reply.text();
+      if (Buffer.byteLength(text) > maxResponseBytes) fail('The grooming observation exceeds 64 KiB');
+      response = JSON.parse(text);
+    } catch (error) {
+      if (error instanceof GroomingEvidenceUnavailable) throw error;
+      fail('The evidence provider is unreachable');
+    }
+    let secret;
+    try { secret = await host.secrets.resolve(provider.secretRef, { companyId: request.companyId, configPath: 'evidence.providers.' + provider.id + '.secretRef' }); }
+    catch { fail('The evidence provider signing key is unavailable'); }
+    return { response, secret };
+  }
   return {
+    /**
+     * Protected inputs of a recorded sync chain, for the delegated merge path only. Throws
+     * GroomingEvidenceUnavailable when nothing verifies; the caller then needs exact approval.
+     */
+    async observeSyncs({ companyId, projectId, repository, runId, grant, pr, syncs }) {
+      if (!plain(grant) || typeof grant.id !== 'string' || !sha.test(grant.approvedHeadSha ?? '')) fail('The sync grant is not bound to an approved head');
+      if (!plain(pr) || !sha.test(pr.headSha ?? '') || !Array.isArray(syncs) || !syncs.length) fail('No recorded sync connects the approved head to this head');
+      const provider = await providerFor(companyId, projectId);
+      if (!provider) fail('No grooming-observation evidence provider is configured for this project');
+      const request = { companyId, projectId, repository, runId, purpose: 'protected-inputs',
+        pr: { repository: pr.repository, pullNumber: pr.pullNumber, headSha: pr.headSha },
+        grant: { id: grant.id, approvedHeadSha: grant.approvedHeadSha },
+        syncs: syncs.map(step => ({ syncId: step.syncId, headBefore: step.headBefore, headAfter: step.headAfter, baseBefore: step.baseBefore, baseAfter: step.baseAfter })),
+        nonce: nonce() };
+      const { response, secret } = await ask(provider, request);
+      return verifySyncObservation({ request, response, provider, secret, now: now() });
+    },
     async available(companyId, projectId) {
       const list = await providers(companyId);
       return projectId ? Boolean(groomingProviderFor(list, companyId, projectId))
@@ -107,19 +198,7 @@ export function createGroomingObserver({ host, providers, now = () => new Date()
       const request = { companyId, projectId, repository, runId, batchId, purpose, baselineSha: baselineSha ?? null, currentSha,
         ...(pr && { pr: { repository: pr.repository, pullNumber: pr.pullNumber, headSha: pr.headSha } }),
         ...(handoff && { handoff: { id: handoff.id, revision: handoff.revision } }), nonce: nonce() };
-      let response;
-      try {
-        const reply = await host.http.fetch(provider.endpoint, { method: 'POST', redirect: 'error',
-          headers: { 'content-type': 'application/json', 'user-agent': 'polyforge-graph' }, body: JSON.stringify(request) });
-        if (!reply.ok || reply.redirected) fail('The evidence provider answered ' + reply.status);
-        const text = await reply.text();
-        if (text.length > maxResponseBytes * 2) fail('The grooming observation exceeds 64 KiB');
-        response = JSON.parse(text);
-      } catch (error) {
-        if (error instanceof GroomingEvidenceUnavailable) throw error;
-        fail('The evidence provider is unreachable');
-      }
-      const secret = await host.secrets.resolve(provider.secretRef, { companyId, configPath: 'evidence.providers.' + provider.id + '.secretRef' });
+      const { response, secret } = await ask(provider, request);
       return verifyGroomingObservation({ request, response, provider, secret, now: now() });
     },
   };

@@ -160,6 +160,11 @@ async function connection(host, companyId, run, repository, pullNumber, access =
   return { project, app: config.githubApp, github, snapshot, trustedCheck, completedCheck };
 }
 
+export async function readProjectPullSnapshot(host, companyId, run, { repository, pullNumber }) {
+  const { snapshot } = await connection(host, companyId, run, repository, pullNumber);
+  return snapshot();
+}
+
 export function implementationServices(host, { companyId, run }, engineFor) {
   if (run?.packId !== 'adlc') return {};
   function connect(repository, pullNumber) { return connection(host, companyId, run, repository, pullNumber); }
@@ -389,7 +394,7 @@ async function lineageGroomingGuard({ run, state }) {
 }
 
 export async function executeImplementationRequests({ host, engineFor, resolveAdapter, runtimeBindingError, syncOptions = {},
-  assertGroomingMerge = lineageGroomingGuard }) {
+  assertGroomingMerge = lineageGroomingGuard, groomingDelegation }) {
   const queue = table(host.db.namespace, 'adlc_merge_requests');
   // A concurrent refresh may have taken ownership since the initial scan.
   // Recheck on admission and on every ordinary queue write.
@@ -421,12 +426,13 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
           project, decisions: new Map(state.decisions.map(item => [item.id, item])), resolveAdapter, runtimeBindingError });
         if (!admitted?.manifest) throw new Error('Current implementation admission required');
         // Checked on admission and again inside the merge authorization, immediately before the write.
-        await assertGroomingMerge({ companyId, run, state, stage: 'merge-write',
+        const grooming = await assertGroomingMerge({ companyId, run, state, stage: 'merge-write',
           pr: { repository: admitted.payload?.repository, pullNumber: admitted.payload?.pullNumber,
             headSha: manifestHead(admitted.manifest) ?? admitted.payload?.headSha } });
-        const syncAuthorization = checkGrant && run.input.branch_sync?.grant
+        const exactGroomingApproval = Boolean(run.input.branch_sync?.grant && grooming?.path === 'exact');
+        const syncAuthorization = checkGrant && run.input.branch_sync?.grant && !exactGroomingApproval
           ? await checkHostedDelegation({ db:host.db, run, project, state }) : undefined;
-        return { ...admitted, project, app: config.githubApp, run, syncAuthorization };
+        return { ...admitted, project, app: config.githubApp, run, syncAuthorization, exactGroomingApproval };
       }
       const approved = await admission({ checkGrant:false });
       if (approved) {
@@ -439,13 +445,15 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
         const merge = github.merge;
         github.merge = (input, authorize) => merge(input, async () => {
           const fresh = await admission();
-          if (!fresh || !isDeepStrictEqual(fresh.project, project) || !isDeepStrictEqual(fresh.app, app) || !isDeepStrictEqual(fresh.syncAuthorization, approved.syncAuthorization)) {
+          if (!fresh || !isDeepStrictEqual(fresh.project, project) || !isDeepStrictEqual(fresh.app, app) ||
+              fresh.exactGroomingApproval !== approved.exactGroomingApproval || !isDeepStrictEqual(fresh.syncAuthorization, approved.syncAuthorization)) {
             throw new Error('GitHub merge authorization changed');
           }
           return authorize();
         });
         await mergeImplementation({ engine, github, project, runId, pullNumber, decisionId, manifest,
-          resolveSyncAuthorization: run.input.branch_sync?.grant ? async () => {
+          exactGroomingApproval: approved.exactGroomingApproval,
+          resolveSyncAuthorization: run.input.branch_sync?.grant && !approved.exactGroomingApproval ? async () => {
             const fresh = await admission();
             if (!fresh || !isDeepStrictEqual(fresh.project, project) || !isDeepStrictEqual(fresh.app, app))
               throw Error('GitHub merge authorization changed');
@@ -481,7 +489,7 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
       }
     }
   }
-  try { await executeBranchSyncs({ host, engineFor, ...syncOptions }); }
+  try { await executeBranchSyncs({ host, engineFor, groomingDelegation, ...syncOptions }); }
   catch (error) { host.logger?.warn?.('ADLC branch sync tick deferred', { error: errorSummary(error) }); }
 }
 
@@ -494,7 +502,7 @@ function manifestHead(manifest) {
 
 // Drive durable branch refreshes: claim, update the PR branch under the verified conditions, record the
 // pure-sync proof, then start the linked verification run. Every step is fenced and resumable.
-export async function executeBranchSyncs({ host, engineFor, store = createBranchSyncStore(host.db), sleep, limit, startSuccessor, connect } = {}) {
+export async function executeBranchSyncs({ host, engineFor, store = createBranchSyncStore(host.db), sleep, limit, startSuccessor, connect, groomingDelegation } = {}) {
   const loadRun = async claimed => {
     const { engine } = await engineFor(claimed.companyId);
     const state = await new PaperclipStore(host.db, claimed.companyId).read();
@@ -517,5 +525,5 @@ export async function executeBranchSyncs({ host, engineFor, store = createBranch
       catch (error) { if (error instanceof MergeOwnershipConflict) return { conflict: true }; throw error; }
     },
     startSuccessor: startSuccessor ?? (({ context, claimed, headSha, kind, reason }) => startSuccessorRun({
-      engine: context.engine, host, run: context.run, project: context.project, headSha, syncId: claimed.syncId, kind, reason })) });
+      engine: context.engine, host, run: context.run, project: context.project, headSha, syncId: claimed.syncId, kind, reason, groomingDelegation })) });
 }

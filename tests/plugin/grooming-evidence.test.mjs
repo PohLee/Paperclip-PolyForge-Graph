@@ -77,3 +77,28 @@ test('every mismatch, forgery or outage is refused as unavailable evidence', asy
   const missing = observer({ providers: [providerConfig({ secretRef: { type: 'secret_ref', secretId: 'secret-unknown' } })] });
   await assert.rejects(missing.observer.observeBatch(ask()), /secret is unavailable/);
 });
+
+test('protected-input receipts bind both bases, the grant head and canonical rename paths', async () => {
+  const { observer: o, provider } = observer();
+  const sync = { syncId: 'sync-1', headBefore: HEAD, headAfter: 'e'.repeat(40), baseBefore: BASE, baseAfter: MAIN };
+  const request = { companyId, projectId, repository, runId: 'successor', pr: { repository, pullNumber: 7, headSha: sync.headAfter },
+    grant: { id: 'original-grant', approvedHeadSha: HEAD }, syncs: [sync] };
+  const makeSyncs = provider.syncs;
+  provider.syncs = input => makeSyncs(input).map(step => ({ ...step, protectedAfter: ['docs/glossary.md'],
+    changes: [{ status: 'renamed', from: 'docs/terms.md', to: 'docs/glossary.md' }] }));
+  const answer = await o.observeSyncs(request);
+  assert.deepEqual(answer.syncs[0].changes, [{ status: 'renamed', from: 'docs/terms.md', to: 'docs/glossary.md' }]);
+  assert.deepEqual(answer.syncs[0].protectedAfter, ['docs/glossary.md']);
+  provider.syncs = input => makeSyncs(input).map(step => ({ ...step, baseAfter: BASE }));
+  await assert.rejects(o.observeSyncs(request), /differs from the recorded sync chain/);
+  provider.syncs = input => makeSyncs(input).map(step => ({ ...step, changes: [{ status: 'renamed', from: 'docs/../runtime.md', to: 'docs/glossary.md' }] }));
+  await assert.rejects(o.observeSyncs(request), /renamed path names both sides/);
+  const fetch = provider.handle;
+  provider.handle = (url, init) => {
+    const other = JSON.parse(init.body);
+    other.grant.approvedHeadSha = BASE;
+    return fetch(url, { ...init, body: JSON.stringify(other) });
+  };
+  provider.syncs = makeSyncs;
+  await assert.rejects(o.observeSyncs(request), /another run, grant or pull request head/);
+});

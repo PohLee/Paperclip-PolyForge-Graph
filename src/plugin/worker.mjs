@@ -552,6 +552,10 @@ async function command({ companyId, issueId, body, hostActor }) {
   // persists. The host recomputes host-route payloads, such as revalidation facts, itself.
   const grooming = groomingKernel.isGroomingGraph(targetRun?.graph?.id) && payload.grooming && typeof payload.grooming === 'object' &&
     !Array.isArray(payload.grooming) ? { grooming: payload.grooming } : {};
+  if (targetRun?.input?.grooming_handoff && nodeId === 'g5' && ['decide', 'escalate', 'resolve-human-gate'].includes(operation) &&
+      list(payload.evidence).some(item => item?.kind === 'clean_sync_grant')) {
+    throw new AuthorizationError('Issue a grooming sync grant from the native Paperclip owner decision');
+  }
   let result;
   if (operation === 'submit') result = await engine.submitNode({
     ...common, output: object(payload.output), artifacts: list(payload.artifacts), evidence: list(payload.evidence),
@@ -702,6 +706,15 @@ async function groomingCommand({ companyId, hostActor, operation, payload }) {
       offerId: string(payload.offerId), answer: object(payload.answer) });
   }
   if (operation === 'grooming-ledger') return groomingHost.ledgerView(companyId, needProject());
+  if (operation === 'grooming-inspect') {
+    const runId = string(payload.runId);
+    if (!runId) throw new Error('runId is required');
+    const key = await groomingHost.projectKey(companyId, { projectId: needProject() });
+    const { engine } = await engineFor(companyId);
+    const api = packHostAdapters.hostApiFor({ companyId, engine, actor, pack: await requestedPack({}, companyId) });
+    if (!api.inspectGrooming) throw new Error('The installed ADLC adapter cannot inspect grooming approvals');
+    return api.inspectGrooming({ runId, ...key });
+  }
   if (operation === 'grooming-due') return { due: (await groomingHost.ledgerView(companyId, needProject())).due };
   if (operation === 'grooming-record') {
     return groomingHost.recordEvents({ companyId, actor, projectId: needProject(), events: list(payload.events),
@@ -723,8 +736,9 @@ async function groomingCommand({ companyId, hostActor, operation, payload }) {
     try {
       const origin = await groomingHost.groomingOrigin(companyId, run, state);
       if (!origin) return { groomingOrigin: false, path: 'standard', reasons: ['No grooming provenance found for this run or PR'] };
-      await groomingHost.assertMergeAllowed({ companyId, run, state, stage: 'check' });
-      return { groomingOrigin: true, path: 'exact' };
+      // Reports the path the guard would take; it authorizes nothing.
+      const decision = await groomingHost.assertMergeAllowed({ companyId, run, state, stage: 'check' });
+      return { groomingOrigin: true, path: decision.path, reasons: decision.reasons, authorizes: false };
     } catch (error) {
       if (error?.code !== 'grooming-merge-blocked') throw error;
       return { groomingOrigin: true, path: 'blocked', reason: error.message, details: error.details, authorizes: false };
@@ -771,6 +785,7 @@ async function dashboard(companyId, issueId = null, runId = null, hostActor = nu
   if (hostActor?.actorType === 'user') {
     try {
       if (run && !runHostError) nativeDecisions = await syncGraphDecision({ host, companyId, run, engine, control, config,
+        groomingGrantMaxAge: (target, project) => groomingHost.grantMaxAgeHours(companyId, target, project),
         trustedActor, dispatchReady: (...args) => dispatch.dispatchAfterCommit(...args) });
       const productIssueId = issueId ?? run?.input?.paperclipIssueId;
       if (productIssueId) nativeDecisions.push(...await syncProductDecisionCards({ host, companyId, engine, control,
@@ -1058,7 +1073,8 @@ const plugin = definePlugin({
     ctx.jobs.register('adlc-implementation-merge', () => {
       implementationTick ??= executeImplementationRequests({ host: ctx, engineFor,
         resolveAdapter: packHostAdapters.resolve, runtimeBindingError: packHostAdapters.runtimeBindingError,
-        assertGroomingMerge: args => groomingHost.assertMergeAllowed(args) })
+        assertGroomingMerge: args => groomingHost.assertMergeAllowed(args),
+        groomingDelegation: (run, project) => groomingHost.delegationAllowed(run.input.paperclipCompanyId, project.id) })
         .finally(() => { implementationTick = null; });
       return implementationTick;
     });

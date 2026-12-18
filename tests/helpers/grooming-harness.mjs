@@ -41,9 +41,16 @@ export function groomingSqlDouble(namespace = 'plugin_grooming_test') {
   const key = (...parts) => JSON.stringify(parts);
   const statements = [];
   const db = {
-    namespace, statements, ledgers,
+    namespace, statements, ledgers, branchSyncRows: null,
     async query(sql, params = []) {
       statements.push(sql);
+      if (/FROM \S+adlc_branch_syncs/.test(sql) && db.branchSyncRows) {
+        if (sql.endsWith('LIMIT 0')) return [];
+        const [company, repositoryId, number, head] = params;
+        return db.branchSyncRows.filter(row => row.company_id === company && row.repository_id === repositoryId &&
+          row.pull_number === number && row.result_head_sha === head && ['synced', 'completed'].includes(row.state) && row.mapping)
+          .sort((a, b) => b.generation - a.generation).slice(0, 1);
+      }
       if (/SELECT revision, events, events_digest FROM \S+grooming_ledgers/.test(sql)) {
         const row = ledgers.get(key(...params));
         return row ? [{ revision: String(row.revision), events: row.events, events_digest: row.events_digest }] : [];
@@ -115,6 +122,8 @@ export function evidenceProviderDouble({ secret = providerSecret, providerId = '
     extraFacts: {},
     now: () => new Date().toISOString(),
     tamper: null, unavailable: false, wrongRun: false, issuedAt: null, group: undefined,
+    syncs: request => request.syncs.map(step => ({ ...step, discoveryComplete: true,
+      protectedBefore: [], protectedAfter: [], changes: [{ status: 'modified', path: 'docs/guide.md' }] })),
     async handle(url, init) {
       const request = JSON.parse(init.body);
       calls.push({ url, request });
@@ -122,12 +131,14 @@ export function evidenceProviderDouble({ secret = providerSecret, providerId = '
       // Observe first, then sign: the receipt is never older than the facts it carries.
       const facts = provider.facts(request);
       const issuedAt = provider.issuedAt ?? provider.now();
+      const subjectHead = request.purpose === 'protected-inputs' ? request.pr.headSha : request.currentSha;
       const receipt = { id: 'obs-' + calls.length, providerId, kind: 'grooming-observation', companyId: request.companyId,
         projectId: request.projectId, issuedAt, expiresAt: new Date(Date.parse(issuedAt) + 600_000).toISOString(),
-        subjectRefs: [{ id: 'grooming-batch:' + request.runId + ':' + request.batchId, version: request.currentSha }],
+        subjectRefs: [{ id: 'grooming-observation:' + request.runId, version: subjectHead }],
         data: { nonce: request.nonce, repository: request.repository, runId: provider.wrongRun ? 'other-run' : request.runId,
-          batchId: request.batchId, purpose: request.purpose, currentSha: request.currentSha,
-          ...(request.pr && { pr: request.pr }), facts, ...(provider.group && { group: provider.group }) } };
+          purpose: request.purpose, ...(request.pr && { pr: request.pr }),
+          ...(request.purpose === 'protected-inputs' ? { grant: request.grant, syncs: provider.syncs(request) }
+            : { batchId: request.batchId, currentSha: request.currentSha, facts, ...(provider.group && { group: provider.group }) }) } };
       const signed = canonical(receipt);
       const signature = 'sha256:' + createHmac('sha256', provider.tamper ?? secret).update(signed).digest('hex');
       return Response.json({ receipt, signature });
@@ -165,7 +176,7 @@ export const providerConfig = (overrides = {}) => ({ id: 'flags-and-prs', compan
  * that routes every ADLC mutation through createAdlcHostApi with the Graph grooming services.
  */
 export async function groomingHarness({ providers = [providerConfig()], provider = evidenceProviderDouble(), config = {},
-  mainHead = MAIN, db, host: suppliedHost } = {}) {
+  mainHead = MAIN, db, host: suppliedHost, adlcServices = () => ({}) } = {}) {
   const host = suppliedHost ?? hostDouble({ db, provider, config, mainHead });
   const store = new MemoryStore();
   let capabilities = { 'codebase-grooming': '0.1.0', 'shadow-review-execution': '1.0.0', 'verification-report-lineage': '1.0.0' };
@@ -179,7 +190,8 @@ export async function groomingHarness({ providers = [providerConfig()], provider
     adapterId: 'adlc-host-api', adapterVersion: '1', createHostApi: createAdlcHostApi,
   }], runtimeStore: { get: async (_c, id) => bindings.get(id), record: async (_c, id, row) => bindings.set(id, row) },
   runValidationDigest, adapterBundleDigest: 'grooming-test-adapter', systemActorId: 'graph-system',
-  hostServices: { forRun: scope => groomingHost.servicesFor(scope) },
+  // Ordinary ADLC services (pull inspection, project configuration) come from isolated doubles.
+  hostServices: { forRun: scope => ({ ...adlcServices(scope), ...groomingHost.servicesFor(scope) }) },
   beforeDecision: async ({ companyId: company, run, nodeId, outcome, actor }) => {
     if (run.packId !== 'adlc' || nodeId !== 'g5' || outcome !== 'accept') return;
     await groomingHost.assertMergeAllowed({ companyId: company, run, state: await store.read(), stage: 'g5', actor });
@@ -195,6 +207,7 @@ export async function groomingHarness({ providers = [providerConfig()], provider
     hostApiFor: async ({ engine: e, actor }) => registry.hostApiFor({ companyId, engine: e, actor, pack }),
     evidenceProviders: async company => company === companyId ? currentProviders : [],
     readMainHead: async () => host.mainHead,
+    inspectMaintenancePull: ({ run, pr }) => adlcServices({ companyId, run }).inspectImplementationPull({ run, ...pr }),
     startRun: async ({ issueId, hostActor, offerToken, idempotencyKey, mode, input }) => {
       starts.push({ issueId, hostActor, idempotencyKey });
       if (control.failStart) { const message = control.failStart; control.failStart = null; throw new Error(message); }

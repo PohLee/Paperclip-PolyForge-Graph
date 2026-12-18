@@ -140,7 +140,7 @@ async function assessRisk(github, snapshot, repository, assessDeterministicRisk,
 
 // The Host supplies immutable verification bytes and resolves the author identity.
 export async function mergeImplementation({
-  engine, github, project, runId, pullNumber, decisionId, manifest, authorAgentId, resolveAuthor, resolveSyncAuthorization,
+  engine, github, project, runId, pullNumber, decisionId, manifest, authorAgentId, resolveAuthor, resolveSyncAuthorization, exactGroomingApproval = false,
 }, { assessDeterministicRisk = modelSeatRules.assessDeterministicRisk } = {}) {
   const { repository } = project;
   if (!repository || !project.id || !Number.isSafeInteger(pullNumber) || pullNumber < 1
@@ -165,7 +165,8 @@ export async function mergeImplementation({
   // A withdrawn or expired grant must stop new writes. It must never obscure
   // a receipt for an earlier write whose response was lost.
   const syncAuthorization = await resolveSyncAuthorization?.();
-  if (run.input.branch_sync?.grant && !syncAuthorization) throw Error('Missing clean sync authorization');
+  if (run.input.branch_sync?.grant && !syncAuthorization && !(exactGroomingApproval && run.input.grooming_handoff))
+    throw Error('Missing clean sync authorization');
   const subjects = [
     { artifactId: 'pr:' + repository + '#' + pullNumber, version: headSha },
     { artifactId: manifest.id, version: manifest.revisionId },
@@ -190,7 +191,7 @@ export async function mergeImplementation({
     return { current, decision };
   }
   const initial = await currentApproval();
-  if (mode === 'manual' && !owner(initial.decision, project)) throw new Error('Configured human owner approval is required');
+  if ((mode === 'manual' || exactGroomingApproval) && !owner(initial.decision, project)) throw new Error('Configured human owner approval is required');
   const baseSha = await github.getRef({ repository, ref: 'refs/heads/main' });
   if (!sha.test(baseSha)) throw new Error('Invalid main commit SHA');
   const pr = await github.getPullSnapshot({ repository, pullNumber, baseSha });
@@ -244,6 +245,7 @@ export async function mergeImplementation({
     }
     const riskLevel = deterministic && model ? levels[Math.max(levels.indexOf(deterministic.floor), levels.indexOf(model))] : null;
     const autoMerged = !owner(decision, project);
+    if (exactGroomingApproval && autoMerged) throw new Error('Configured human owner approval is required');
     if (autoMerged && (decision.actor?.kind !== 'agent' || !authorAgentId || decision.actor.id === authorAgentId
       || !riskLevel || deterministic.neverAutoMerge.length || !evidenceComplete
       || !(mode === 'full-auto' || (mode === 'assisted' && riskLevel === 'low'

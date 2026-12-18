@@ -60,6 +60,22 @@ test('owner approval binds both immutable subjects and merge replay is idempoten
   assert.equal(merges(), 1);
 });
 
+test('a grooming successor with an ineligible grant can merge through an exact configured-owner decision', async () => {
+  const { args, run, decision, merges } = fixture();
+  run.input.branch_sync = { grant: { id: 'original' } };
+  args.exactGroomingApproval = true;
+  await assert.rejects(mergeImplementation(args), /Missing clean sync authorization/);
+  run.input.grooming_handoff = { id: 'handoff-1' };
+  decision.actor = { id: 'another-owner', kind: 'human', roles: ['human-owner'] };
+  await assert.rejects(mergeImplementation(args), /Configured human owner approval is required/);
+  assert.equal(merges(), 0);
+  decision.actor.id = 'owner';
+  const receipt = await mergeImplementation(args);
+  assert.equal(receipt.autoMerged, false);
+  assert.equal(receipt.syncAuthorization, undefined);
+  assert.equal(merges(), 1);
+});
+
 test('rejects stale pins, incomplete verification, contract renames and agent decisions in manual mode', async () => {
   let f = fixture();
   f.args.engine.assertCurrentContractPins = async () => { throw new Error('Stale contract'); };
