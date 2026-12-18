@@ -3,6 +3,7 @@ import { PLUGIN_RPC_ERROR_CODES } from '@paperclipai/plugin-sdk/protocol';
 import { createHash, randomUUID } from 'node:crypto';
 import { PaperclipStore, getDispatch, claimDispatch, claimDispatchWakeup, releaseDispatchWakeup, bindDispatchRunFromCheckout, updateDispatch, getDispatchForIssue, listGraphCompanies, reconcileDispatchSlots, reserveDispatchSlot, markDispatchCheckoutVerified, dispatchExecutionFinished } from './store.mjs';
 import { contextInventory, reviewPacket } from './review-context.mjs';
+import { arenaAgents } from './seat-dispatch.mjs';
 import { createDispatchAdmission } from './dispatch-admission.mjs';
 import { beginEffect, confirmEffect, settleAbsentEffect, reconcileEffectSuccess, getEffect, retireUnsentEffect, cancelUnsentEffects } from './effect-ledger.mjs';
 import { normalizeDispatchState } from './dispatch-state.mjs';
@@ -239,7 +240,11 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
     if ((roleBindings?.[`${run.packId}:${role}`] ??
         (run.packId === 'adlc' ? unnamespaced : undefined)) === agentId) return true;
     // A model seat may also pick the agent still bound to the unnamespaced role.
-    if (phase !== 'work' || unnamespaced !== agentId) return false;
+    if (phase !== 'work') return false;
+    if (unnamespaced !== agentId) {
+      const project = (await host.config?.get(companyId))?.adlcProjects?.[run.input.projectId];
+      if (!arenaAgents(run, nodeId, project).includes(agentId)) return false;
+    }
     const { engine } = await engineFor(companyId);
     return (await engine.listDecisions({ runId: run.id })).some(item => item.type === 'model-seat-dispatch' &&
       item.nodeId === nodeId && item.actor?.kind === 'system' && item.evidence?.[0]?.attempt === attempt &&

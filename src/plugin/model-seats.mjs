@@ -22,7 +22,7 @@ function choices({ seat, layers, boundAgent, agents, project, rules, pinned, fai
     .map((profile, index) => ({ ...requested, ...profile, fallbackIndex: (pinned?.fallbackIndex ?? -1) + index + 1 })) : [requested];
   return configurations.flatMap(profile => {
     const available = agent => agent && !['paused', 'terminated', 'error'].includes(agent.status);
-    const eligible = profile.harness || seat.declaration.distinctVendor
+    const eligible = profile.harness || seat.declaration.distinctVendor || seat.groupReview
       ? [boundAgent, ...agents.filter(agent => agent.id !== boundAgent?.id)] : [boundAgent];
     const matching = eligible.filter(agent => available(agent) && (!profile.harness || agent.adapterType === profile.harness));
     return matching.map(agent => {
@@ -45,8 +45,9 @@ function choices({ seat, layers, boundAgent, agents, project, rules, pinned, fai
   });
 }
 
-export function planModelSeats({ seats, agents, project = {}, rules, pinned = {}, failureBySeat = {} }) {
-  const options = seats.map(seat => choices({ ...seat, seat,
+export function planModelSeats({ seats, agents, project = {}, rules, pinned = {}, failureBySeat = {}, requirePeer = false }) {
+  const groupReview = seats.some(seat => seat.declaration.preferVendorOutside);
+  const options = seats.map(seat => choices({ ...seat, seat: { ...seat, groupReview },
     agents: agents.filter(agent => (seat.roleAgentIds ?? [seat.boundAgentId]).includes(agent.id)), project, rules,
     boundAgent: agents.find(agent => agent.id === seat.boundAgentId),
     pinned: pinned[seat.name], failure: failureBySeat[seat.name] }));
@@ -60,6 +61,7 @@ export function planModelSeats({ seats, agents, project = {}, rules, pinned = {}
   function valid(selected, relaxVendor = false) {
     try {
       for (const { declaration } of seats) {
+        if (declaration.name === 'judge-peer' && !selected.some(row => row.name === 'judge-peer')) continue;
         if ((declaration.distinctVendor || declaration.judgeVendorNotIn?.length) &&
             selected.some(seat => !seat.vendor || seat.vendor.trim().toLowerCase() === 'unverified')) return false;
         rules.checkSeatConstraints(selected.map(seat => ({ ...seat, vendor: seat.vendor ?? 'unverified' })),
@@ -70,9 +72,11 @@ export function planModelSeats({ seats, agents, project = {}, rules, pinned = {}
       return false;
     }
   }
-  const teams = assignments(0, []);
+  const peer = requirePeer ? -1 : seats.findIndex(seat => seat.name === 'judge-peer');
+  const teams = rules.reviewAssignments ? rules.reviewAssignments(options, peer) : assignments(0, []);
   if (seats.some(seat => seat.declaration.distinctVendor) && rules.selectReviewTeam) {
-    return rules.selectReviewTeam(teams, valid);
+    return rules.selectReviewTeam(teams, valid, { strictReviewVendors: project.strictReviewVendors,
+      vendorLimit: new Set(options.flat().map(row => row.vendor)).size });
   }
   for (const team of teams) if (valid(team)) return team;
   return null;
