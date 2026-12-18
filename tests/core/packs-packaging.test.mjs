@@ -62,6 +62,7 @@ async function fixture(root, marker, mergeProducers = []) {
   await write(join(root, 'shared/adlc/efficiency/index.mjs'), `export const marker = '${marker}';`);
   await write(join(root, 'shared/adlc/continuity/index.mjs'), `export const marker = '${marker}';`);
   await write(join(root, 'shared/adlc/runtime/grooming.mjs'), `export const marker = '${marker}';`);
+  await write(join(root, 'shared/adlc/decision/index.mjs'), `export const marker = '${marker}';`);
   await write(join(root, 'shared/adlc/index.mjs'), `import { readFileSync } from 'node:fs';
     const marker = readFileSync(new URL('./marker.txt', import.meta.url), 'utf8');
     export const pack = ${JSON.stringify(adlc)};

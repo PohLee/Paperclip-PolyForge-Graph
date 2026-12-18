@@ -2,6 +2,8 @@ import * as modelSeatContracts from '../../../PolyForge-Stacks/shared/adlc/produ
 export * as schedulingKernel from '../../../PolyForge-Stacks/shared/adlc/scheduling/index.mjs';
 export * as efficiencyKernel from '../../../PolyForge-Stacks/shared/adlc/efficiency/index.mjs';
 export * as continuityKernel from '../../../PolyForge-Stacks/shared/adlc/continuity/index.mjs';
+// Shared lifecycle decision contract (P0-2): the same pure rules and shadow tools that Portable uses.
+export * as decisionKernel from '../../../PolyForge-Stacks/shared/adlc/decision/index.mjs';
 // Shared codebase-grooming contracts: ledger folding, offers, revalidation and merge paths.
 export * as groomingKernel from '../../../PolyForge-Stacks/shared/adlc/runtime/grooming.mjs';
 export const modelSeatRules = modelSeatContracts;
