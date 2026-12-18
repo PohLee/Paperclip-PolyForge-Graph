@@ -136,6 +136,7 @@ const manifest = {
     { jobKey: 'adlc-merge-discover', displayName: 'Discover ADLC merge requests', schedule: '* * * * *' },
     { jobKey: 'adlc-implementation-merge', displayName: 'Execute approved implementation merges', schedule: '* * * * *' },
     { jobKey: 'adlc-contract-verify', displayName: 'Verify ADLC contract proposals', schedule: '* * * * *' },
+    { jobKey: 'grooming-due', displayName: 'Send due codebase-grooming reminders', schedule: '*/15 * * * *' },
   ],
   webhooks: [{ endpointKey: 'telegram', displayName: 'Telegram intake' }],
   agents: [companyCeo, ...managedAgents, {
@@ -254,6 +255,7 @@ const manifest = {
         productDecisionRefs: { type: 'array', items: { type: 'string' } },
         approvedChangeDecisionId: { type: 'string' },
         changeScope: {},
+        grooming: { type: 'object', description: 'codebase-grooming decision payload, such as per-batch approvals. The trusted ADLC adapter validates it; host route payloads are recomputed by the host.' },
         idempotencyKey: { type: 'string' },
       },
       required: ['issueId', 'operation'],
@@ -292,6 +294,8 @@ const manifest = {
       contextRef: { type: 'object' }, notificationId: { type: 'string' },
       request: { type: 'object' }, temporaryAgentId: { type: 'string' },
       repair: { type: 'object' },
+      offerId: { type: 'string' }, answer: { type: 'object' }, runId: { type: 'string' }, change: { type: 'object' },
+      expectedRevision: { type: 'integer' }, settings: { type: 'object' },
     }, required: ['operation', 'reason', 'idempotencyKey'] },
   }],
   ui: { slots: [

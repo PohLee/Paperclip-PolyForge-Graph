@@ -31,7 +31,7 @@ export function CompanySidebarLink({ context }) {
 
 const operationGroups = [
   ['Company', [['overview','Overview'], ['packs','Packs'], ['organization','Organization & readiness']]],
-  ['Work', [['plans','Work plans'], ['goals','Goals & outcomes'], ['knowledge','Knowledge']]],
+  ['Work', [['plans','Work plans'], ['goals','Goals & outcomes'], ['knowledge','Knowledge'], ['grooming','Codebase grooming']]],
   ['Coordination', [['activity','Feedback & delegation'], ['notifications','Notifications']]],
 ];
 const operationViews = new Set(operationGroups.flatMap(([, items]) => items.map(([id]) => id)));
@@ -115,7 +115,7 @@ function CompanyOperations({ context, requestedView }) {
     finally { setBusy(false); refresh(); }
   }
   const control = data?.control ?? {}, catalog = array(data?.catalog), enabled = array(data?.enabledPacks ?? data?.setup?.enabledPacks);
-  const operations = { data, control, catalog, enabled, command, busy, navigation, companyId, setTab, setupOrganization,
+  const operations = { data, control, catalog, enabled, command, busy, navigation, companyId, setTab, setupOrganization, action, revision,
     openPackUpdates: () => navigation.navigate('/graph-settings?section=updates') };
   return <section className="pfg-company" aria-label="Company operations"><style>{css}</style><WorkspaceNav active="operations" /><header className="pfg-company-head"><div><h1>Company operations</h1></div><button type="button" onClick={() => { setError(''); refresh(); }} disabled={loading || busy}>Refresh</button></header>
     {!companyId ? <Empty>Select a company to view its work.</Empty> : <>
@@ -128,10 +128,60 @@ function CompanyOperations({ context, requestedView }) {
         {tab === 'plans' && <Plans {...operations} />}
         {tab === 'goals' && <><Goals {...operations} /><EvidenceSettings {...operations}/></>}
         {tab === 'knowledge' && <Knowledge {...operations} />}
+        {tab === 'grooming' && <GroomingOffers {...operations} />}
         {tab === 'activity' && <Activity {...operations} />}
         {tab === 'notifications' && <><Notifications {...operations} /><ChannelSettings {...operations}/></>}
       </> : null}
     </div></div></>}
+  </section>;
+}
+
+// Architecture follow-up offers for codebase grooming. Each answer is recorded once per offer;
+// starting creates an audit-only review rooted at the architecture run's issue.
+function GroomingOffers({ action, command, companyId, busy, revision, navigation }) {
+  const [state, setState] = useState({ loading: true, offers: [], capabilities: null, error: '' });
+  const [scopes, setScopes] = useState({}), [baselines, setBaselines] = useState({});
+  useEffect(() => {
+    let live = true;
+    setState(current => ({ ...current, loading: true, error: '' }));
+    Promise.all([
+      action({ companyId, operation: 'grooming-offers', reason: 'Read grooming offers', idempotencyKey: crypto.randomUUID() }),
+      action({ companyId, operation: 'grooming-capabilities', reason: 'Read grooming capabilities', idempotencyKey: crypto.randomUUID() }),
+    ]).then(([offers, capabilities]) => { if (live) setState({ loading: false, offers: array(offers?.offers), capabilities: capabilities?.capabilities ?? null, error: '' }); })
+      .catch(err => { if (live) setState({ loading: false, offers: [], capabilities: null, error: err.message ?? String(err) }); });
+    return () => { live = false; };
+  }, [companyId, revision]);
+  function answer(offer, choice, extra = {}) {
+    const paths = String(scopes[offer.offerId] ?? '').split(/[\n,]/).map(item => item.trim()).filter(Boolean);
+    const scope = choice === 'start-affected' ? { kind: 'scoped', paths, exclusions: [] } : undefined;
+    return command('grooming-offer-answer', { projectId: offer.projectId, offerId: offer.offerId,
+      reason: 'Operator answered the codebase grooming offer',
+      answer: { answerId: crypto.randomUUID(), choice, ...(scope && { scope }),
+        ...(baselines[offer.offerId] ? { baselineSha: baselines[offer.offerId].trim() } : {}), ...extra } }).catch(() => {});
+  }
+  const disabled = Object.entries(state.capabilities ?? {}).filter(([, value]) => !value.enabled);
+  return <section className="pfg-company-section"><h2>Codebase grooming</h2>
+    <p className="pfg-company-muted">After an architecture review finishes, choose whether to start an audit-only grooming review. An architecture hold stays binding. Silence leaves the offer pending.</p>
+    {state.error && <p className="pfg-company-notice" role="alert">{state.error}</p>}
+    {state.loading ? <p role="status">Loading grooming offers…</p> : state.offers.length ? <ul className="pfg-company-list">{state.offers.map(offer => <li key={offer.offerId}>
+      <strong>{offer.prompt}</strong>
+      <p className="pfg-company-muted">Outcome: {name(offer.outcome)}{offer.holdBinding ? ' · ' + offer.holdBinding : ''} · Status: {name(offer.status)}</p>
+      {offer.decisionLink && <p className="pfg-company-muted">Decision: {offer.decisionLink}</p>}
+      {offer.status === 'starting' ? array(offer.answers).filter(a => a.result?.status === 'starting').map(a =>
+        <button key={a.answerId} type="button" disabled={busy} onClick={() => answer(offer, a.choice, { answerId: a.answerId })}>Resume audit start</button>) : <>
+      {array(offer.activeReviews).length > 0 && <div><p>A grooming review is already in progress for this project.</p><ul>{offer.activeReviews.map(review => <li key={review.runId}>
+        {review.scope?.kind === 'scoped' ? 'Scoped: ' + array(review.scope.paths).join(', ') : 'Full review'} · Next: {review.nextAction}
+        {review.issueId && <> · <a {...navigation.linkProps('/issues/' + encodeURIComponent(review.issueId))}>Open</a></>}
+        <button type="button" disabled={busy} onClick={() => answer(offer, 'continue', { runId: review.runId })}>Continue existing review</button></li>)}</ul></div>}
+      <Field label="Affected paths for a scoped review (one per line)"><textarea value={scopes[offer.offerId] ?? ''} onChange={event => setScopes({ ...scopes, [offer.offerId]: event.target.value })}/></Field>
+      <Field label="Baseline commit SHA (optional; defaults to the observed main head)"><input value={baselines[offer.offerId] ?? ''} onChange={event => setBaselines({ ...baselines, [offer.offerId]: event.target.value })}/></Field>
+      <div>
+        <button type="button" className="pfg-primary" disabled={busy} onClick={() => answer(offer, 'start-full', array(offer.activeReviews).length ? { startNew: true } : {})}>Start full review</button>
+        <button type="button" disabled={busy || !String(scopes[offer.offerId] ?? '').trim()} onClick={() => answer(offer, 'start-affected', array(offer.activeReviews).length ? { startNew: true } : {})}>Review affected areas</button>
+        <button type="button" disabled={busy} onClick={() => answer(offer, 'later')}>Later</button>
+        <button type="button" disabled={busy} onClick={() => answer(offer, 'skip')}>Skip this time</button>
+      </div></>}<Evidence value={offer}/></li>)}</ul> : <Empty>No grooming offers are waiting. Offers appear after a completed architecture review.</Empty>}
+    {disabled.length > 0 && <><h3>Unavailable on this host</h3><ul className="pfg-company-list">{disabled.map(([id, value]) => <li key={id}><strong>{name(id)}</strong> · {value.reason}</li>)}</ul></>}
   </section>;
 }
 

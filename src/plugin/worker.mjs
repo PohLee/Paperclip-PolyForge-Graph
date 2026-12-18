@@ -7,6 +7,8 @@ import { reconcileSeatRuntime } from './seat-runtime.mjs';
 import { createUnitExecutionVerifier } from './scheduling-verify.mjs';
 import { recordExecutionEvent } from './execution-facts.mjs';
 import { createNativeCapacityReader } from './native-capacity-reader.mjs';
+import { createGroomingHost, GROOMING_CAPABILITY_VERSION } from './grooming-host.mjs';
+import { withholdGroomingSelfReview } from './grooming-visibility.mjs';
 // Ship the private component inside the integrity-checked worker artifact.
 // Exporting a factory does not register an unauthenticated command or capability.
 export { createGraphDecisionExports, createGraphContinuityHost } from './decisions-export.mjs';
@@ -26,7 +28,7 @@ import { validateSettings } from './settings.mjs';
 import { createGithubPacks, importedPacks } from './github-packs.mjs';
 import { createPackRegistry } from './pack-registry.mjs';
 import { createPackHostAdapterRegistry } from './pack-host-support.mjs';
-import { trustedPackAdapters, adapterBundleDigest, modelSeatRules, mergeProducers } from './trusted-pack-adapters.mjs';
+import { trustedPackAdapters, adapterBundleDigest, modelSeatRules, mergeProducers, groomingKernel } from './trusted-pack-adapters.mjs';
 import { runReviewSummary } from './run-review-summary.mjs';
 import { createCreativeHostServices, findPackageRoot } from './creative-host-services.mjs';
 import { loadSmallChangePilotHost } from './small-change-pilot-host.mjs';
@@ -68,6 +70,7 @@ let packRegistry;
 let packHostAdapters;
 let creativeHostServices;
 let smallChangePilot;
+let groomingHost;
 const ownerDispatches = createOwnerDispatchSingleflight();
 const capabilityCache = createCapabilityCache(loadCompanyCapabilities);
 function invalidateCapabilities(companyId) { capabilityCache.invalidate(companyId); }
@@ -91,6 +94,9 @@ async function requestedPack(payload, companyId) {
 
 const availableCapabilities = {
   'dashboard-read-model': '1.0.0',
+  // Satisfies codebase-grooming@0.1.0 compatibility.requiredCapabilities. maintenance-admission
+  // is not advertised, so maintenance-change cannot start on this host.
+  'codebase-grooming': GROOMING_CAPABILITY_VERSION,
 };
 
 async function companyCapabilities(companyId) { return capabilityCache.get(companyId); }
@@ -460,6 +466,10 @@ async function command({ companyId, issueId, body, hostActor }) {
     const usesAutomationCeiling = (pack.id === 'adlc' && graphId === 'verification' && verificationPolicy(graph).automationCeiling)
       || (pack.id === 'creative-team' && graphId === 'g3-visual-contract' &&
         graph?.nodes.some(node => node.id === 'g3' && node.decisionType === 'g3-visual-auto-approval'));
+    if (groomingKernel.isGroomingGraph(graphId) || input.grooming_handoff !== undefined) {
+      await groomingHost.assertStart({ companyId, issueProjectId: projectId, graphId, input,
+        offerToken: string(payload.groomingOfferToken) });
+    }
     if (usesAutomationCeiling && projectId) {
       const operator = await host.config?.get(companyId);
       const project = operator?.adlcProjects?.[projectId];
@@ -480,12 +490,13 @@ async function command({ companyId, issueId, body, hostActor }) {
   const runId = string(payload.runId);
   if (!runId) throw new Error('runId is required');
   const nodeId = string(payload.nodeId);
-  let dispatchRun, expectedDispatch;
+  let dispatchRun, expectedDispatch, targetRun;
   if (operation !== 'dispatch') {
     const callbackOperation = operation === 'decide' && payload.outcome === 'human' ? 'escalate' : operation;
     const checked = await assertRunIssue(engine, companyId, issueId, runId, actor, nodeId,
       callbackOperation, string(payload.idempotencyKey));
     const { run } = checked;
+    targetRun = run;
     expectedDispatch = checked.expectedDispatch;
     if (actor.kind === 'human' && run.input?.projectId) {
       ({ actor } = await trustedActor(companyId, hostActor, config, run));
@@ -535,6 +546,10 @@ async function command({ companyId, issueId, body, hostActor }) {
     }
   }
   const common = { runId, nodeId, actor, expectedDispatch, idempotencyKey: string(payload.idempotencyKey) };
+  // Grooming decisions carry a structured payload that the ADLC adapter validates and Core
+  // persists. The host recomputes host-route payloads, such as revalidation facts, itself.
+  const grooming = groomingKernel.isGroomingGraph(targetRun?.graph?.id) && payload.grooming && typeof payload.grooming === 'object' &&
+    !Array.isArray(payload.grooming) ? { grooming: payload.grooming } : {};
   let result;
   if (operation === 'submit') result = await engine.submitNode({
     ...common, output: object(payload.output), artifacts: list(payload.artifacts), evidence: list(payload.evidence),
@@ -562,14 +577,14 @@ async function command({ companyId, issueId, body, hostActor }) {
   });
   else if (operation === 'decide') result = await engine.decideNode({
     ...common, outcome: payload.outcome, reason: payload.reason, expectedRunDigest: payload.expectedRunDigest,
-    evidence: list(payload.evidence), artifacts: list(payload.artifacts), options: list(payload.options),
+    evidence: list(payload.evidence), artifacts: list(payload.artifacts), options: list(payload.options), ...grooming,
   });
   else if (operation === 'escalate') result = await engine.escalateNode({
     ...common, reason: payload.reason, evidence: list(payload.evidence), options: list(payload.options),
   });
   else if (operation === 'resolve-human-gate') result = await engine.resolveHumanGate({
     ...common, outcome: payload.outcome, reason: payload.reason, expectedDecisionId: payload.expectedDecisionId, expectedRunDigest: payload.expectedRunDigest, evidence: list(payload.evidence),
-    artifacts: list(payload.artifacts), options: list(payload.options),
+    artifacts: list(payload.artifacts), options: list(payload.options), ...grooming,
   });
   else if (operation === 'pause' || operation === 'resume') {
     if (actor.kind !== 'human' || !actor.roles.includes('human-owner')) throw new AuthorizationError('A human owner is required for run control');
@@ -648,7 +663,13 @@ async function command({ companyId, issueId, body, hostActor }) {
     : await dispatch.dispatchAfterCommit(companyId, engine, dispatchId, config);
   const response = { result, run: null, dispatch: actions, productDecisions, productDecisionError };
   try {
-    const updatedRun = await engine.getRun(runId);
+    const finished = await engine.getRun(runId);
+    if (finished?.packId === 'adlc' && finished.graph?.id === 'architecture-improvement' && finished.status === 'completed') {
+      response.groomingOffer = await groomingHost.recordCompletion(companyId, runId);
+    }
+  } catch (error) { response.groomingOfferError = errorMessage(error); }
+  try {
+    const updatedRun = withholdGroomingSelfReview(await engine.getRun(runId));
     const agentDispatch = actor.kind === 'agent' ? await getDispatchForRunIssue(host.db, companyId, issueId, runId) : null;
     if (actor.kind === 'agent' && !agentDispatch) return response;
     response.run = agentDispatch && isIndependentReview(updatedRun, nodeId, agentDispatch.phase)
@@ -657,6 +678,61 @@ async function command({ companyId, issueId, body, hostActor }) {
       }) : updatedRun;
   } catch (error) { response.readbackError = errorMessage(error); }
   return response;
+}
+
+// Company-scoped codebase-grooming operations: offers, ledger, observations and checks.
+// Authority is resolved per project; no response or check trusts caller-supplied host facts.
+async function groomingCommand({ companyId, hostActor, operation, payload }) {
+  const config = await getGraphConfig(host.db, companyId);
+  const projectId = string(payload.projectId);
+  const resolved = await trustedActor(companyId, hostActor, config, projectId ? { input: { projectId } } : undefined);
+  const actor = actorForPack(resolved.actor, await requestedPack({}, companyId));
+  const engineer = ['lead-engineer', 'principal-engineer', 'human-owner'].some(role => actor.roles.includes(role));
+  if (actor.kind !== 'human' && !engineer) throw new AuthorizationError('Codebase grooming needs a company member, the LE or the PE');
+  const needProject = () => { if (!projectId) throw new Error('projectId is required'); return projectId; };
+  if (operation === 'grooming-capabilities') return { capabilities: groomingHost.capabilities(), matrix: groomingHost.matrix() };
+  if (operation === 'grooming-offers') {
+    if (actor.kind === 'human') await groomingHost.reconcileCompletions(companyId);
+    return { offers: await groomingHost.listOffers(companyId, projectId) };
+  }
+  if (operation === 'grooming-offer-answer') {
+    return groomingHost.answerOffer({ companyId, actor, hostActor, projectId: needProject(),
+      offerId: string(payload.offerId), answer: object(payload.answer) });
+  }
+  if (operation === 'grooming-ledger') return groomingHost.ledgerView(companyId, needProject());
+  if (operation === 'grooming-due') return { due: (await groomingHost.ledgerView(companyId, needProject())).due };
+  if (operation === 'grooming-record') {
+    return groomingHost.recordEvents({ companyId, actor, projectId: needProject(), events: list(payload.events),
+      expectedRevision: Number.isSafeInteger(payload.expectedRevision) ? payload.expectedRevision : undefined });
+  }
+  if (operation === 'grooming-settings-decision') {
+    const reason = string(payload.reason), idempotencyKey = string(payload.idempotencyKey);
+    if (!reason || !idempotencyKey) throw new Error('reason and idempotencyKey are required');
+    return groomingHost.recordSettingsDecision({ companyId, actor, projectId: needProject(), change: object(payload.change),
+      role: string(payload.role), outcome: string(payload.outcome), reason, idempotencyKey });
+  }
+  if (operation === 'grooming-merge-check') {
+    const runId = string(payload.runId);
+    if (!runId) throw new Error('runId is required');
+    const store = (await packRegistry.forCompany(companyId)).store;
+    const state = await store.read();
+    const run = state?.runs?.[runId];
+    if (!run) throw new Error('Graph run not found');
+    try {
+      const origin = await groomingHost.groomingOrigin(companyId, run, state);
+      if (!origin) return { groomingOrigin: false, path: 'standard', reasons: ['No grooming provenance found for this run or PR'] };
+      await groomingHost.assertMergeAllowed({ companyId, run, state, stage: 'check' });
+      return { groomingOrigin: true, path: 'exact' };
+    } catch (error) {
+      if (error?.code !== 'grooming-merge-blocked') throw error;
+      return { groomingOrigin: true, path: 'blocked', reason: error.message, details: error.details, authorizes: false };
+    }
+  }
+  if (operation === 'grooming-reconcile-offers') {
+    if (actor.kind !== 'human' || !(resolved.isAdministrator || actor.roles.includes('human-owner'))) throw new AuthorizationError('A human owner or admin is required');
+    return { offers: await groomingHost.reconcileCompletions(companyId) };
+  }
+  throw new Error(`Unknown grooming operation: ${operation}`);
 }
 
 async function dashboard(companyId, issueId = null, runId = null, hostActor = null) {
@@ -697,6 +773,11 @@ async function dashboard(companyId, issueId = null, runId = null, hostActor = nu
     }
   }
   if (nativeDecisions.length) run = await engine.getRun(runId);
+  // A native decision can complete an architecture run outside the command path.
+  if (run?.packId === 'adlc' && run.graph?.id === 'architecture-improvement' && run.status === 'completed' && hostActor?.actorType === 'user') {
+    try { await groomingHost.recordCompletion(companyId, run.id); }
+    catch (error) { host.logger.warn('Grooming offer deferred', { companyId, runId: run.id, error: errorMessage(error) }); }
+  }
   if (run && issueId && run.input.paperclipIssueId !== issueId) {
     if (!issueDispatch) throw new Error('Run is not attached to this issue');
     if (hostActor?.actorType === 'agent' && issueDispatch.agent_id !== hostActor.agentId) {
@@ -746,7 +827,7 @@ async function dashboard(companyId, issueId = null, runId = null, hostActor = nu
     runs: reviewScope ? runs.filter(item => item.id === runId) : runs,
     run: reviewScope ? projectReviewRun(run, issueDispatch.node_id, issueDispatch.phase, {
       includeSupervisorRequirements: scopedSupervisor,
-    }) : run,
+    }) : withholdGroomingSelfReview(run),
     delivery: run && !reviewScope ? await engine.getDeliveryStatus(runId) : undefined,
     handoff: run && !reviewScope ? handoffSnapshot(run, { decisions: runDecisions, workItems }) : undefined,
     dispatches: reviewScope ? dispatches.filter(item => item.nodeId === issueDispatch.node_id && item.phase === issueDispatch.phase) : dispatches,
@@ -788,10 +869,18 @@ const plugin = definePlugin({
     const packageRoot = await findPackageRoot();
     const creative = await createCreativeHostServices({ root: packageRoot });
     const unitExecutionVerifier = createUnitExecutionVerifier({ ctx, engineFor });
+    groomingHost = createGroomingHost({ host: ctx, engineFor,
+      getStore: async companyId => (await packRegistry.forCompany(companyId)).store,
+      hostApiFor: async ({ companyId, engine, actor }) => packHostAdapters.hostApiFor({ companyId, engine, actor,
+        pack: await requestedPack({}, companyId) }),
+      startRun: ({ companyId, issueId, hostActor, offerToken, idempotencyKey, mode, input }) => command({ companyId, issueId, hostActor,
+        body: { operation: 'start', packId: 'adlc', graphId: 'codebase-grooming', input, idempotencyKey, groomingOfferToken: offerToken,
+          ...(mode ? { mode } : {}) } }) });
     creativeHostServices = {
       ...creative,
       forRun: scope => ({
         ...(creative.forRun?.(scope) ?? creative.services),
+        ...groomingHost.servicesFor(scope),
         ...implementationServices(ctx, scope, engineFor),
         verifyUnitExecution: unitExecutionVerifier.forRun(scope),
         getProjectConfig: async projectId => (await ctx.config?.get(scope.companyId))?.adlcProjects?.[projectId] ?? {},
@@ -823,6 +912,13 @@ const plugin = definePlugin({
           ...(smallChangePilot.supportsCompany(scope.companyId) ? { inspectSmallChange } : {}) }),
       } : creativeHostServices,
       systemActorId: ctx.manifest.id,
+      // G5 for grooming-origin work needs the grooming handoff, PE review receipt and live
+      // checks. Without them the decision is refused, on the exact and the delegated path.
+      beforeDecision: async ({ companyId, run, nodeId, outcome }) => {
+        if (run.packId !== 'adlc' || nodeId !== 'g5' || outcome !== 'accept') return;
+        const state = await (await packRegistry.forCompany(companyId)).store.read();
+        await groomingHost.assertMergeAllowed({ companyId, run, state, stage: 'g5' });
+      },
       runtimeStore: { get: (companyId, runId) => getPackRuntime(ctx.db, companyId, runId),
         getLatestValidation: (companyId, runId) => getLatestPackRuntimeValidation(ctx.db, companyId, runId),
         record: (companyId, runId, identity) => recordPackRuntime(ctx.db, companyId, runId, identity) } });
@@ -834,6 +930,7 @@ const plugin = definePlugin({
       resolveParentAuthority: createTemporaryAgentParentResolver({ host: ctx, engineFor,
         getConfig: getGraphConfig, dispatch }) });
     companyApi = createCompanyApi({ host: ctx, catalog: companyId => packRegistry.catalog(companyId), engineFor, packHostAdapters,
+      groomingCommand,
       getConfig: getGraphConfig, setConfig: async (...args) => { try { return await setGraphConfig(...args); } finally { invalidateCapabilities(args[1]); } },
       compareAndSetConfig: async (...args) => { try { return await compareAndSetGraphConfig(...args); } finally { invalidateCapabilities(args[1]); } },
       patchRoleBindings: async (...args) => { try { return await patchGraphRoleBindings(...args); } finally { invalidateCapabilities(args[1]); } }, trustedActor, invalidateCapabilities,
@@ -950,11 +1047,13 @@ const plugin = definePlugin({
     let implementationTick;
     ctx.jobs.register('adlc-implementation-merge', () => {
       implementationTick ??= executeImplementationRequests({ host: ctx, engineFor,
-        resolveAdapter: packHostAdapters.resolve, runtimeBindingError: packHostAdapters.runtimeBindingError })
+        resolveAdapter: packHostAdapters.resolve, runtimeBindingError: packHostAdapters.runtimeBindingError,
+        assertGroomingMerge: args => groomingHost.assertMergeAllowed(args) })
         .finally(() => { implementationTick = null; });
       return implementationTick;
     });
     ctx.jobs.register('adlc-contract-verify', contractVerify.tick);
+    ctx.jobs.register('grooming-due', () => groomingHost.tick());
     ctx.jobs.register('temporary-agent-reconcile', async () => {
       for (const companyId of await companiesWithTemporaryWork(ctx.db)) {
         try { await temporaryAgentRuntime.reconcile({ companyId, allowNativeEffects: false }); }

@@ -70,6 +70,31 @@ export function implementationJournal(db, companyId, repositoryId, pullNumber) {
   };
 }
 
+/**
+ * Read the current main commit of a configured project repository through the GitHub App
+ * with inspection permissions only. Returns null when the project has no App access; the
+ * caller then treats the head as unobserved instead of trusting a supplied value.
+ */
+export async function readProjectMainHead(host, companyId, projectId, repository) {
+  const config = await host.config.get(companyId);
+  const project = config?.adlcProjects?.[projectId];
+  if (!project || !validGitHubId(project.githubRepositoryId) || !/^[\w.-]+\/[\w.-]+$/.test(repository ?? '') ||
+      project.repository?.toLowerCase() !== repository.toLowerCase() || project.githubAccess === 'paperclip' || !config?.githubApp) return null;
+  const transport = createHostGitHubTransport(host);
+  const tokens = createInstallationTokenProvider({ host, companyId, app: config.githubApp, allowedPermissions: githubInspectionPermissions });
+  const prefix = 'https://api.github.com/repos/' + repository + '/';
+  const github = createImplementationGitHubAdapter({
+    getInstallationToken: () => tokens.getToken({ repositoryId: project.githubRepositoryId }),
+    fetch: (url, options) => {
+      if (!url.startsWith(prefix)) throw new Error('Unexpected repository');
+      return transport('https://api.github.com/repositories/' + project.githubRepositoryId + '/' + url.slice(prefix.length), options);
+    },
+    installedValidator: {}, receipts: null, readBlobResponse: readGitHubBlob,
+  });
+  const head = await github.getRef({ repository, ref: 'refs/heads/main' });
+  return /^[a-f0-9]{40}$/.test(head ?? '') ? head : null;
+}
+
 // `access` is 'read', 'merge' or 'sync'. The booleans of earlier callers still mean read and merge.
 async function connection(host, companyId, run, repository, pullNumber, access = 'read') {
   const mode = access === true ? 'merge' : access === false ? 'read' : access;
@@ -348,7 +373,23 @@ export async function assertSchedulingLineageReady(db, companyId, run, runs, pro
   }
   if (scheduled) return verifyScheduledCandidate({ companyId, run, lineage, decisions:proof.decisions, project:await proof.project() });
 }
-export async function executeImplementationRequests({ host, engineFor, resolveAdapter, runtimeBindingError, syncOptions = {} }) {
+// Without the host's ledger-aware guard, still refuse any run whose lineage is grooming work.
+async function lineageGroomingGuard({ run, state }) {
+  const seen = new Set(), queue = [run];
+  while (queue.length) {
+    const current = queue.shift();
+    if (!current || seen.has(current.id)) continue;
+    seen.add(current.id);
+    if (['codebase-grooming', 'maintenance-change'].includes(current.graph?.id) || current.input?.grooming_handoff) {
+      throw Object.assign(new Error('Grooming-origin work cannot merge without the grooming merge guard'), { code: 'grooming-merge-blocked' });
+    }
+    for (const id of [current.parentWorkflow?.runId, current.parentRunId, current.input?.parentRunId, current.input?.branch_sync?.grant?.sourceRun])
+      if (id) queue.push(state.runs?.[id]);
+  }
+}
+
+export async function executeImplementationRequests({ host, engineFor, resolveAdapter, runtimeBindingError, syncOptions = {},
+  assertGroomingMerge = lineageGroomingGuard }) {
   const queue = table(host.db.namespace, 'adlc_merge_requests');
   // A concurrent refresh may have taken ownership since the initial scan.
   // Recheck on admission and on every ordinary queue write.
@@ -379,6 +420,10 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
         const admitted = await resolveCurrentMergeAdmission({ companyId, run, runs: state.runs, occurrence: row,
           project, decisions: new Map(state.decisions.map(item => [item.id, item])), resolveAdapter, runtimeBindingError });
         if (!admitted?.manifest) throw new Error('Current implementation admission required');
+        // Checked on admission and again inside the merge authorization, immediately before the write.
+        await assertGroomingMerge({ companyId, run, state, stage: 'merge-write',
+          pr: { repository: admitted.payload?.repository, pullNumber: admitted.payload?.pullNumber,
+            headSha: manifestHead(admitted.manifest) ?? admitted.payload?.headSha } });
         const syncAuthorization = checkGrant && run.input.branch_sync?.grant
           ? await checkHostedDelegation({ db:host.db, run, project, state }) : undefined;
         return { ...admitted, project, app: config.githubApp, run, syncAuthorization };
@@ -414,7 +459,7 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
     } catch (error) {
       host.logger?.warn?.('ADLC implementation verification deferred', { companyId, runId, error: errorSummary(error) });
       const conflict = error instanceof MergeOwnershipConflict;
-      let reason = conflict ? error.reason : 'implementation-verification-pending';
+      let reason = conflict ? error.reason : error?.code === 'grooming-merge-blocked' ? 'grooming-merge-blocked' : 'implementation-verification-pending';
       if (error?.code === 'base-drift' && drift) {
         // Main advanced under the approved head. A project that opted in gets a durable refresh; the rest
         // keep a typed reason instead of the generic pending one.

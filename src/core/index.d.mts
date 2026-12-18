@@ -142,9 +142,9 @@ export class GraphEngine {
   submitNode(args: { runId: string; nodeId: string; actor: Actor; expectedDispatch?: DispatchAttempt; output?: unknown; artifacts?: any[]; evidence?: Evidence[]; decisionIds?: string[]; productDecisionRefs?: string[]; approvedChangeDecisionId?: string; changeScope?: string; idempotencyKey?: string }): Promise<any>;
   recordSelfReview(args: { runId: string; nodeId: string; actor: Actor; expectedDispatch?: DispatchAttempt; findings?: any[]; fixes?: any[]; artifactVersion: string; revisedArtifact?: any; evidence?: Evidence[]; idempotencyKey?: string }): Promise<any>;
   reviewWork(args: { runId: string; nodeId: string; actor: Actor; expectedDispatch?: DispatchAttempt; outcome: 'accept' | 'rework'; reason: string; evidence?: Evidence[]; knownRisks?: any[]; idempotencyKey?: string }): Promise<any>;
-  decideNode(args: { runId: string; nodeId: string; actor: Actor; expectedDispatch?: DispatchAttempt; outcome: string; reason: string; evidence?: Evidence[]; artifacts?: any[]; options?: any[]; idempotencyKey?: string }): Promise<any>;
+  decideNode(args: { runId: string; nodeId: string; actor: Actor; expectedDispatch?: DispatchAttempt; outcome: string; reason: string; evidence?: Evidence[]; artifacts?: any[]; options?: any[]; idempotencyKey?: string; grooming?: Record<string, unknown> }): Promise<any>;
   escalateNode(args: { runId: string; nodeId: string; actor: Actor; expectedDispatch?: DispatchAttempt; reason: string; evidence?: Evidence[]; options?: any[]; idempotencyKey?: string }): Promise<any>;
-  resolveHumanGate(args: { runId: string; nodeId: string; expectedDecisionId: string; expectedRunDigest: string; actor: Actor; outcome: string; reason: string; evidence?: Evidence[]; artifacts?: any[]; options?: any[]; idempotencyKey?: string }): Promise<any>;
+  resolveHumanGate(args: { runId: string; nodeId: string; expectedDecisionId: string; expectedRunDigest: string; actor: Actor; outcome: string; reason: string; evidence?: Evidence[]; artifacts?: any[]; options?: any[]; idempotencyKey?: string; grooming?: Record<string, unknown> }): Promise<any>;
   /** Requires a human owner or system actor. */
   pauseRun(args: { runId: string; actor: Actor; reason: string; idempotencyKey?: string }): Promise<any>;
   /** Requires a human owner or system actor. */

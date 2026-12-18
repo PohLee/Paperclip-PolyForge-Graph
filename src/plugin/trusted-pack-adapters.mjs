@@ -2,6 +2,8 @@ import * as modelSeatContracts from '../../../PolyForge-Stacks/shared/adlc/produ
 export * as schedulingKernel from '../../../PolyForge-Stacks/shared/adlc/scheduling/index.mjs';
 export * as efficiencyKernel from '../../../PolyForge-Stacks/shared/adlc/efficiency/index.mjs';
 export * as continuityKernel from '../../../PolyForge-Stacks/shared/adlc/continuity/index.mjs';
+// Shared codebase-grooming contracts: ledger folding, offers, revalidation and merge paths.
+export * as groomingKernel from '../../../PolyForge-Stacks/shared/adlc/runtime/grooming.mjs';
 export const modelSeatRules = modelSeatContracts;
 export { verificationPolicy, checkCompatibilityProof, checkModernizeBasis } from '../../../PolyForge-Stacks/shared/adlc/runtime/technical-workflow.mjs';
 import { createHash } from 'node:crypto';

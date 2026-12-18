@@ -41,7 +41,7 @@ function versionMatches(version, range = {}) {
 export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, getConfig, setConfig, compareAndSetConfig, invalidateCapabilities = () => {},
   patchRoleBindings, trustedActor, dispatchReady,
   capabilitiesFor, getEvidenceProviders, setEvidenceProviders, shadowRuntime: suppliedShadowRuntime, temporaryAgentRuntime,
-  packRegistry, githubPacks }) {
+  packRegistry, githubPacks, groomingCommand = null }) {
   const provisioning = new Set();
   const shadowRuntime = suppliedShadowRuntime ?? createShadowRuntime({ host, engineFor, getConfig });
   async function identity(companyId, hostActor) {
@@ -370,6 +370,12 @@ export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, g
   async function command({ companyId, hostActor, body }) {
     const payload = object(body);
     const operation = required(payload.operation, 'operation');
+    // Codebase grooming has read operations without a reason or idempotency key, and resolves
+    // project-scoped authority itself. See src/plugin/grooming-host.mjs.
+    if (operation.startsWith('grooming-')) {
+      if (typeof groomingCommand !== 'function') throw new Error('Codebase grooming is unavailable on this host');
+      return groomingCommand({ companyId, hostActor, operation, payload });
+    }
     const { actor, isAdministrator, config } = await identity(companyId, hostActor);
     const capabilities = await capabilitiesFor(companyId);
     const { store, engine, control } = await engineFor(companyId);
