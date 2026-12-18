@@ -136,6 +136,55 @@ function CompanyOperations({ context, requestedView }) {
   </section>;
 }
 
+// Codebase grooming is registered but unvalidated, so it runs only after an operator turns it on explicitly.
+// This panel shows what is active and why not, and prepares the activation document. It writes nothing:
+// the operator reads the document and saves it in the Graph plugin configuration.
+function GroomingActivation({ report, companyId, action }) {
+  const [by, setBy] = useState(''), [expires, setExpires] = useState(''), [chosen, setChosen] = useState(null);
+  const [draft, setDraft] = useState(null), [busy, setBusy] = useState(false);
+  if (!report) return null;
+  const capabilities = report.capabilities ?? {}, support = report.support ?? {}, activation = report.activation ?? {};
+  const supported = Object.keys(support).filter(id => support[id]?.enabled);
+  const selected = chosen ?? supported;
+  async function prepare(event) {
+    event.preventDefault();
+    setBusy(true);
+    setDraft(null);
+    try {
+      setDraft(await action({ operation: 'grooming-activation-draft', companyId, acknowledgedBy: by.trim(), capabilities: selected,
+        ...(expires ? { expiresAt: new Date(expires).toISOString() } : {}),
+        reason: 'Prepare the codebase grooming activation document', idempotencyKey: crypto.randomUUID() }));
+    } catch (error) { setDraft({ error: error.message ?? String(error) }); }
+    finally { setBusy(false); }
+  }
+  const ids = Object.keys(capabilities);
+  return <details open={!report.active}>
+    <summary>Activation · {report.active ? 'on at the experimental level' : 'off'}</summary>
+    <p className="pfg-company-muted">Grooming is not validated in this release, so nothing turns it on by default. It runs only for this company, on this Graph release ({report.host?.version}) and ADLC pack ({report.pack?.version}), after an operator accepts the experiment. Ordinary work is not affected.</p>
+    {activation.problem ? <p role="alert">Activation document · {activation.problem.reason}</p>
+      : activation.configured ? <p>Activation document accepted · by {activation.acknowledgedBy} · {activation.expiresAt ? 'ends ' + activation.expiresAt : 'no end date'}</p>
+        : <p>No activation document is configured.</p>}
+    {ids.length > 0 && <Table headings={['Capability', 'State', 'Detail']}>{ids.map(id => <tr key={id}>
+      <td>{name(id)}</td><td>{capabilities[id].enabled ? 'Active · ' + capabilities[id].level + (capabilities[id].experimental ? ' (experimental)' : '') : 'Off'}</td>
+      <td>{capabilities[id].enabled ? 'Version ' + capabilities[id].version : capabilities[id].reason ?? ''}</td></tr>)}</Table>}
+    <form onSubmit={prepare}>
+      <h3>Turn on or renew the experiment</h3>
+      <p className="pfg-company-muted">{report.statement}</p>
+      <Field label="Accepted by (name)"><input required disabled={busy} value={by} onChange={event => { setBy(event.target.value); setDraft(null); }}/></Field>
+      <Field label="End date (optional)"><input type="datetime-local" disabled={busy} value={expires} onChange={event => { setExpires(event.target.value); setDraft(null); }}/></Field>
+      <fieldset><legend>Capabilities to turn on</legend>{supported.length ? supported.map(id => <label key={id} className="pfg-company-field">
+        <input type="checkbox" checked={selected.includes(id)} disabled={busy} onChange={event => { setChosen(event.target.checked ? [...selected, id] : selected.filter(item => item !== id)); setDraft(null); }}/> {name(id)}</label>)
+        : <p className="pfg-company-muted">This host supports none right now. See the reasons above.</p>}</fieldset>
+      <button type="submit" disabled={busy || !by.trim() || !selected.length}>{busy ? 'Preparing…' : 'Prepare activation document'}</button>
+    </form>
+    {draft?.error ? <p role="alert">{draft.error}</p> : draft?.activation && <div aria-live="polite">
+      <p>Read the document, then save it as <code>{activation.path}</code> in this company's Graph plugin configuration. Nothing has been saved or turned on.</p>
+      <textarea readOnly rows={14} value={JSON.stringify(draft.activation, null, 2)} aria-label="Activation document"/>
+      <ol>{array(draft.help).map(line => <li key={line}>{line}</li>)}</ol></div>}
+    <p className="pfg-company-muted">Revoke by removing <code>{activation.path}</code> or setting a capability to <code>enabled: false</code>. After a Graph or ADLC pack upgrade the document no longer matches; prepare and save a new one. Grooming work stops where it is and the ledger stays as it was.</p>
+  </details>;
+}
+
 function GroomingApprovalLookup({ companyId, action }) {
   const [project, setProject] = useState(''), [run, setRun] = useState('');
   const [result, setResult] = useState(null), [loading, setLoading] = useState(false);
@@ -168,7 +217,7 @@ function GroomingApprovalLookup({ companyId, action }) {
 // Architecture follow-up offers for codebase grooming. Each answer is recorded once per offer;
 // starting creates an audit-only review rooted at the architecture run's issue.
 function GroomingOffers({ action, command, companyId, busy, revision, navigation }) {
-  const [state, setState] = useState({ loading: true, offers: [], capabilities: null, error: '' });
+  const [state, setState] = useState({ loading: true, offers: [], capabilities: null, report: null, blocked: null, error: '' });
   const [scopes, setScopes] = useState({}), [baselines, setBaselines] = useState({});
   useEffect(() => {
     let live = true;
@@ -176,8 +225,9 @@ function GroomingOffers({ action, command, companyId, busy, revision, navigation
     Promise.all([
       action({ companyId, operation: 'grooming-offers', reason: 'Read grooming offers', idempotencyKey: crypto.randomUUID() }),
       action({ companyId, operation: 'grooming-capabilities', reason: 'Read grooming capabilities', idempotencyKey: crypto.randomUUID() }),
-    ]).then(([offers, capabilities]) => { if (live) setState({ loading: false, offers: array(offers?.offers), capabilities: capabilities?.capabilities ?? null, error: '' }); })
-      .catch(err => { if (live) setState({ loading: false, offers: [], capabilities: null, error: err.message ?? String(err) }); });
+    ]).then(([offers, capabilities]) => { if (live) setState({ loading: false, offers: array(offers?.offers), blocked: offers?.blocked ?? null,
+      capabilities: capabilities?.capabilities ?? null, report: capabilities ?? null, error: '' }); })
+      .catch(err => { if (live) setState({ loading: false, offers: [], capabilities: null, report: null, blocked: null, error: err.message ?? String(err) }); });
     return () => { live = false; };
   }, [companyId, revision]);
   function answer(offer, choice, extra = {}) {
@@ -190,9 +240,11 @@ function GroomingOffers({ action, command, companyId, busy, revision, navigation
   }
   const disabled = Object.entries(state.capabilities ?? {}).filter(([, value]) => !value.enabled);
   return <section className="pfg-company-section"><h2>Codebase grooming</h2>
+    <GroomingActivation report={state.report} companyId={companyId} action={action}/>
     <GroomingApprovalLookup key={companyId + ':' + revision} companyId={companyId} action={action}/>
     <p className="pfg-company-muted">After an architecture review finishes, choose whether to start an audit-only grooming review. An architecture hold stays binding. Silence leaves the offer pending.</p>
     {state.error && <p className="pfg-company-notice" role="alert">{state.error}</p>}
+    {state.blocked && <p className="pfg-company-muted" role="status">Offers are hidden while grooming offers are off: {state.blocked.reason}</p>}
     {state.loading ? <p role="status">Loading grooming offers…</p> : state.offers.length ? <ul className="pfg-company-list">{state.offers.map(offer => <li key={offer.offerId}>
       <strong>{offer.prompt}</strong>
       <p className="pfg-company-muted">Outcome: {name(offer.outcome)}{offer.holdBinding ? ' · ' + offer.holdBinding : ''} · Status: {name(offer.status)}</p>
@@ -211,7 +263,7 @@ function GroomingOffers({ action, command, companyId, busy, revision, navigation
         <button type="button" disabled={busy} onClick={() => answer(offer, 'later')}>Later</button>
         <button type="button" disabled={busy} onClick={() => answer(offer, 'skip')}>Skip this time</button>
       </div></>}<Evidence value={offer}/></li>)}</ul> : <Empty>No grooming offers are waiting. Offers appear after a completed architecture review.</Empty>}
-    {disabled.length > 0 && <><h3>Unavailable on this host</h3><ul className="pfg-company-list">{disabled.map(([id, value]) => <li key={id}><strong>{name(id)}</strong> · {value.reason}</li>)}</ul></>}
+    {disabled.length > 0 && <><h3>Not active</h3><ul className="pfg-company-list">{disabled.map(([id, value]) => <li key={id}><strong>{name(id)}</strong> · {value.reason}</li>)}</ul></>}
   </section>;
 }
 

@@ -174,3 +174,15 @@ export function pullDouble({ authors = { [pull.headSha]: 'agent-impl' }, bases =
   };
   return double;
 }
+
+/** Self-review and independent review of the merge request, as dispatch completes it. */
+export async function completeMergeRequest(h, runId) {
+  const run = await h.engine.getRun(runId);
+  const node = run.graph.nodes.find(n => n.id === 'request-merge');
+  const rule = run.pack.decisionRules.find(r => r.type === node.review.decisionType && r.mode === run.mode);
+  const attempt = run.nodeStates['request-merge'].attempts.at(-1);
+  const request = attempt.output.adlcProductMethods.implementation_merge_request;
+  await h.engine.recordSelfReview({ runId, nodeId: 'request-merge', actor: attempt.actor, artifactVersion: request.version, findings: [] });
+  await h.engine.reviewWork({ runId, nodeId: 'request-merge', actor: rule.requiresHuman ? crew.hcto : crew.cto, outcome: 'accept', reason: 'Reviewed the request',
+    evidence: rule.requiredEvidence.map(kind => ({ kind, summary: kind, subjectRefs: [{ artifactId: request.id, version: request.version }] })) });
+}

@@ -1,4 +1,5 @@
 import { escalationRisk } from './risk-brief.mjs';
+import { hasStandaloneMaintenanceAdmission } from './standalone-maintenance.mjs';
 import { activeDispatchAttempt, nextAttemptNumber, nodeAttemptNumber } from './node-attempt.mjs';
 import { selfReviewKey } from './self-review-receipt.mjs';
 import { contractHistory } from './contract-history.mjs';
@@ -223,7 +224,7 @@ export function affectedNodes(run, initialIds) {
   return ids;
 }
 
-function present(value, name) {
+function present(value, name, run) {
   if (value === null || value === undefined || value === '') return false;
   if (name === 'product_decision_refs') return Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === 'string' && item);
   if (name.startsWith('versioned_') || name.endsWith('_identity') || name === 'implementation_candidate') {
@@ -234,7 +235,7 @@ function present(value, name) {
     }
     return false;
   }
-  if (Array.isArray(value)) return value.length > 0;
+  if (Array.isArray(value)) return value.length > 0 || (name === 'contract_pins' && hasStandaloneMaintenanceAdmission(run));
   if (typeof value === 'object') return Object.keys(value).length > 0;
   return true;
 }
@@ -242,7 +243,7 @@ function present(value, name) {
 function missingInputs(run, node, active) {
   const prior = ancestors(run.graph, node.id);
   const available = new Set();
-  for (const [name, value] of Object.entries(run.input ?? {})) if (present(value, name)) available.add(name);
+  for (const [name, value] of Object.entries(run.input ?? {})) if (present(value, name, run)) available.add(name);
   for (const id of prior) {
     if (!active.has(id) || run.nodeStates[id].status !== 'completed') continue;
     for (const artifact of run.nodeStates[id].artifacts ?? []) if (artifact.kind && artifact.id && artifact.version) available.add(artifact.kind);

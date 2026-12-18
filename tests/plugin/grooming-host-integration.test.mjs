@@ -92,7 +92,7 @@ test('downstream admission verifies the carried handoff, records one receipt and
 
   // Without trusted evidence the admission cannot revalidate and stays blocked.
   h.setProviders([]);
-  await assert.rejects(triageStart(h, handoff, { key: 'triage-no-evidence' }), /downstream-grooming-enforcement is not enabled/);
+  await assert.rejects(triageStart(h, handoff, { key: 'triage-no-evidence' }), /downstream-grooming-enforcement is not active on this host/);
   h.setProviders([providerConfig()]);
   const calls = h.provider.calls.length;
   const run = await triageStart(h, handoff);

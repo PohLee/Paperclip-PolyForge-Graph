@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { createPostgresShadowDatabase, postgresShadowAvailable } from '../helpers/postgres-shadow.mjs';
 import { createGroomingLedgerStore, createGroomingReminderStore } from '../../src/plugin/grooming-ledger-store.mjs';
 import { createGroomingHost } from '../../src/plugin/grooming-host.mjs';
+import { postgresAuditConfig } from '../helpers/grooming-postgres-config.mjs';
 
 const postgres = { skip: !postgresShadowAvailable && 'Set POLYFORGE_RUN_POSTGRES_TESTS=1 for PostgreSQL' };
 const key = { projectId: 'project-a', repository: 'example/repo' };
@@ -118,9 +119,12 @@ test('concurrent Graph due jobs route architecture offers and scoped observation
   ]);
   const comments = [];
   const issues = { createComment: async (issue, body, company) => comments.push({ issue, body, company }) };
-  const job = (database, time) => createGroomingHost({
-    host: { db: database, issues }, now: () => time, getStore: () => ({ read: async () => ({ runs }) }),
+  const job = (database, time, config = postgresAuditConfig(companyId)) => createGroomingHost({
+    host: { db: database, issues, config: { get: async () => config } },
+    now: () => time, getStore: () => ({ read: async () => ({ runs }) }),
   });
+  await job(db, nextReviewAt, {}).tick();
+  assert.deepEqual(comments, []);
   await job(db, at).remindDue(companyId);
   assert.deepEqual(comments.map(c => c.issue), ['architecture']);
   assert.match(comments[0].body, /offer-a/);

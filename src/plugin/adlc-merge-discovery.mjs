@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { canonical } from '../core/canonical.mjs';
+import { hasStandaloneMaintenanceAdmission } from '../core/standalone-maintenance.mjs';
 import { bindCandidateArtifact, currentCandidates } from '../core/engine.mjs';
 import { governedPackGraph, hasValidPackSnapshot } from './pack-host-support.mjs';
 import { mergeProducers } from './trusted-pack-adapters.mjs';
@@ -71,8 +72,15 @@ function checkAdmission({ run, row, descriptor, payload, decisions, project, com
   if ((row.section === 'product' && !firstPublication) ||
       (row.kind === 'design_publication_request' && run.graph.version !== '0.1.1') ||
       ['technical_publication_request', 'implementation_merge_request'].includes(row.kind)) {
-    const pins = normalizedPins(payload.contract_pins);
-    if (!pins || canonical(pins) !== canonical(normalizedPins(run.input.contract_pins))) return 'contract-pins-mismatch';
+    // Standalone maintenance carries no pins by design (docs/grooming-standalone.md). Only its own
+    // receipt-bound run may carry an empty list; any pin, or a missing run list, still mismatches.
+    if (row.kind === 'implementation_merge_request' && run.input.standalone_maintenance_admission !== undefined) {
+      if (!hasStandaloneMaintenanceAdmission(run) ||
+          !(payload.contract_pins === undefined || (Array.isArray(payload.contract_pins) && payload.contract_pins.length === 0))) return 'contract-pins-mismatch';
+    } else {
+      const pins = normalizedPins(payload.contract_pins);
+      if (!pins || canonical(pins) !== canonical(normalizedPins(run.input.contract_pins))) return 'contract-pins-mismatch';
+    }
   }
   return null;
 }

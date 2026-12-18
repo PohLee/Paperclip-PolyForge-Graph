@@ -53,6 +53,46 @@ test('a sync grant is required for a new write but an old response can be recove
   assert.equal(merges(),1);
 });
 
+test('standalone maintenance rechecks the receipt pair at the write even without product pins', async () => {
+  for (const drift of [false, true]) {
+    const { args, run, merges, pr } = fixture();
+    const head = { repository: 'org/repo', pullNumber: 1, headSha: pr.headSha };
+    const binding = { ...head, receiptId: 'm:a', maintenanceRunId: 'm', admissionDecisionId: 'a', contractDigest: 'digest' };
+    run.packId = 'adlc';
+    Object.assign(run.graph, { id: 'verification', version: '0.1.12' });
+    run.contract_pins = [];
+    Object.assign(run.input, { pr_head: head, contract_pins: [],
+      grooming_handoff: { id: 'h', delivery: { destination: 'maintenance-change' } },
+      maintenance_admission_receipt: { kind: 'maintenance-admission-receipt', version: 1, handoffId: 'h', ...binding },
+      standalone_maintenance_admission: { kind: 'standalone-maintenance-admission', version: 1, ...binding },
+    });
+    args.standaloneMaintenance = true;
+    const completed = adlcProductMethods => ({ status: 'completed', attempts: [{ output: { adlcProductMethods } }] });
+    const reviews = Object.fromEntries(['interrogate', 'deep-review', 'edge-cases', 'security-review'].map(name =>
+      [name, { status: 'completed', findings: [] }]));
+    run.nodeStates['review-head'] = completed({ pr_reviews: { headSha: pr.headSha, reviews } });
+    run.nodeStates['security-review'] = completed({ head_security_review: { headSha: pr.headSha, review: reviews['security-review'] } });
+    run.nodeStates.modernize = completed({ modernize_report: {
+      id: 'plan', version: '1', outcome: 'MODERNIZE', headSha: pr.headSha, baseBranch: 'main', baseSha: pr.baseSha,
+      mergeBaseSha: pr.baseSha, intent: 'Remove unused code', rationale: 'Private helper', evidenceRefs: ['git-history'],
+      riskProbe: { applicable: false, reason: 'Private code with no consumers' },
+    } });
+    args.github.getDependencyChanges = async () => [];
+    let regressionChecks = 0;
+    args.github.assertRegressionCheck = async () => { regressionChecks++; };
+    pr.changes[0].status = 'modified';
+    const merge = args.github.merge;
+    args.github.merge = (...params) => {
+      if (drift) run.input.maintenance_admission_receipt.headSha = 'd'.repeat(40);
+      return merge(...params);
+    };
+    if (drift) await assert.rejects(mergeImplementation(args), /requires both admissions/);
+    else await mergeImplementation(args);
+    assert.equal(merges(), drift ? 0 : 1);
+    assert.equal(regressionChecks, drift ? 0 : 1);
+  }
+});
+
 test('owner approval binds both immutable subjects and merge replay is idempotent', async () => {
   const { args, merges } = fixture();
   const receipt = await mergeImplementation(args);
@@ -188,6 +228,8 @@ test('G5 requires pins, fresh evidence after a pin update, and the full verifica
   let f = fixture();
   f.run.contract_pins = [];
   await assert.rejects(mergeImplementation(f.args), /non-empty contract pins/);
+  f.run.input.standalone_maintenance_admission = { kind: 'standalone-maintenance-admission', version: 1 };
+  await assert.rejects(mergeImplementation({ ...f.args, standaloneMaintenance: true }), /requires both admissions/);
   f = fixture();
   f.run.contractPinsUpdatedAt = '2026-11-26T01:00:00Z';
   f.decision.at = '2026-11-26T02:00:00Z';

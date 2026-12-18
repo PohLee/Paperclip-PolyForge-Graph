@@ -12,7 +12,7 @@ Core 0.7.0 adds optional technical design, comprehension, multi-axis audit and p
 
 Delivery scheduling is under development and remains disabled pending the paired release and verified project baseline. See the [delivery optimization index](docs/delivery-optimization.md).
 
-Codebase grooming (`codebase-grooming@0.1.0` in `adlc@1.1.0`) is registered on this host but not activated. Grooming-origin merges stay blocked until the review receipt and live checks exist. See [Codebase grooming on Graph](docs/codebase-grooming-host.md).
+Codebase grooming (`codebase-grooming@0.1.0` in `adlc@1.1.0`) is experimental and off by default. Review the [Paperclip installation constraint](docs/grooming-installation.md) and [activation requirements](docs/grooming-activation.md) first. [Codebase grooming on Graph](docs/codebase-grooming-host.md) covers the audit, maintenance, merge and closure checks.
 
 ## Install into an existing Paperclip instance
 

@@ -28,6 +28,16 @@ export function pullPins(body) {
   return pins;
 }
 
+// Standalone maintenance has no contract pins. A PR body may omit the block or carry an empty one; any pin is a mismatch.
+export function standalonePullPins(body) {
+  const blocks = [...body.matchAll(/^\x60{3}polyforge-contract-pins\r?\n([\s\S]*?)^\x60{3}[ \t]*\r?$/gm)];
+  if (blocks.length > 1) throw new Error('Expected at most one polyforge-contract-pins block in PR body');
+  if (!blocks.length) return [];
+  const pins = JSON.parse(blocks[0][1]);
+  if (!Array.isArray(pins) || pins.length) throw new Error('Standalone maintenance PR must not carry contract pins');
+  return [];
+}
+
 class MergeOwnershipConflict extends Error {
   constructor(reason) { super(reason); this.reason = reason; }
 }
@@ -99,6 +109,7 @@ export async function readProjectMainHead(host, companyId, projectId, repository
 async function connection(host, companyId, run, repository, pullNumber, access = 'read') {
   const mode = access === true ? 'merge' : access === false ? 'read' : access;
   const write = mode !== 'read';
+  const standalone = run.input?.standalone_maintenance_admission !== undefined;
   const config = await host.config.get(companyId);
   const project = { ...config?.adlcProjects?.[run.input.projectId], id: run.input.projectId };
   if (!validGitHubId(project.githubRepositoryId) || !Number.isSafeInteger(pullNumber) || pullNumber < 1 ||
@@ -155,6 +166,10 @@ async function connection(host, companyId, run, repository, pullNumber, access =
     }
   };
   github.assertPullPins = (pr, pins) => {
+    if (standalone) {
+      if (pins?.length || standalonePullPins(pr.body).length) throw new Error('PR contract pins changed');
+      return;
+    }
     if (!isDeepStrictEqual(normalizedPins(pullPins(pr.body)), normalizedPins(pins))) throw new Error('PR contract pins changed');
   };
   return { project, app: config.githubApp, github, snapshot, trustedCheck, completedCheck };
@@ -318,7 +333,7 @@ export function implementationServices(host, { companyId, run }, engineFor) {
       const deps = dependencyChanges ?? [{ name: 'unclassified', from: null, to: null }];
       const assessment = modelSeatRules.assessDeterministicRisk({ ...project, changes, dependencyChanges: deps });
       return { headSha, baseRef: pr.baseRef, baseSha: pr.baseSha, upToDate: true, checksPassed: true, currentPins: (await engine.getRun(run.id)).contract_pins,
-        prPins: pullPins(pr.body), changes, dependencyChanges: deps, changedFiles: changes.flatMap(c => [c.path, c.previousPath].filter(Boolean)),
+        prPins: run.input.standalone_maintenance_admission !== undefined ? standalonePullPins(pr.body) : pullPins(pr.body), changes, dependencyChanges: deps, changedFiles: changes.flatMap(c => [c.path, c.previousPath].filter(Boolean)),
         majorDependencyBump: assessment.rules.includes('major-dependency-bump'), neverAutoMerge: assessment.neverAutoMerge,
         authorAgentId: Object.hasOwn(project.githubAuthors ?? {}, pr.author.toLowerCase()) ? project.githubAuthors[pr.author.toLowerCase()] : null };
     },
@@ -430,6 +445,8 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
           pr: { repository: admitted.payload?.repository, pullNumber: admitted.payload?.pullNumber,
             headSha: manifestHead(admitted.manifest) ?? admitted.payload?.headSha } });
         const exactGroomingApproval = Boolean(run.input.branch_sync?.grant && grooming?.path === 'exact');
+        if (run.input.standalone_maintenance_admission !== undefined && grooming?.path !== 'exact')
+          throw new Error('Standalone maintenance requires exact grooming approval before the merge write');
         const syncAuthorization = checkGrant && run.input.branch_sync?.grant && !exactGroomingApproval
           ? await checkHostedDelegation({ db:host.db, run, project, state }) : undefined;
         return { ...admitted, project, app: config.githubApp, run, syncAuthorization, exactGroomingApproval };
@@ -452,6 +469,7 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
           return authorize();
         });
         await mergeImplementation({ engine, github, project, runId, pullNumber, decisionId, manifest,
+          standaloneMaintenance: run.input.standalone_maintenance_admission !== undefined,
           exactGroomingApproval: approved.exactGroomingApproval,
           resolveSyncAuthorization: run.input.branch_sync?.grant && !approved.exactGroomingApproval ? async () => {
             const fresh = await admission();

@@ -1,4 +1,5 @@
 import { verificationPolicy } from './verification-policy.mjs';
+import { hasStandaloneMaintenanceAdmission } from '../core/standalone-maintenance.mjs';
 import { contractPublicationError } from './contract-publication-causes.mjs';
 import { resolveAutomationMode } from './automation-mode.mjs';
 import { checkCompatibilityProof, checkModernizeBasis, modelSeatRules } from '../plugin/trusted-pack-adapters.mjs';
@@ -141,6 +142,8 @@ async function assessRisk(github, snapshot, repository, assessDeterministicRisk,
 // The Host supplies immutable verification bytes and resolves the author identity.
 export async function mergeImplementation({
   engine, github, project, runId, pullNumber, decisionId, manifest, authorAgentId, resolveAuthor, resolveSyncAuthorization, exactGroomingApproval = false,
+  // Standalone maintenance: the run carries no pins by design. Ordinary runs keep both checks below.
+  standaloneMaintenance = false,
 }, { assessDeterministicRisk = modelSeatRules.assessDeterministicRisk } = {}) {
   const { repository } = project;
   if (!repository || !project.id || !Number.isSafeInteger(pullNumber) || pullNumber < 1
@@ -184,8 +187,15 @@ export async function mergeImplementation({
     }
     const current = await engine.getRun(runId);
     if (['paused', 'stopped'].includes(current?.status)) throw new Error('Implementation run is on hold');
-    if (!current?.contract_pins?.length) throw new Error('Implementation requires non-empty contract pins');
-    if (!current.contract_pins.some(pin => pin.section === 'product')) throw new Error('Implementation requires a product contract pin');
+    if (standaloneMaintenance) {
+      if (!hasStandaloneMaintenanceAdmission(current) || current.input.pr_head.repository !== repository ||
+          current.input.pr_head.pullNumber !== pullNumber || current.input.pr_head.headSha !== headSha)
+        throw new Error('Standalone maintenance requires both admissions for this verification and PR head');
+      if (!Array.isArray(current?.contract_pins) || current.contract_pins.length) throw new Error('Standalone maintenance must not carry contract pins');
+    } else {
+      if (!current?.contract_pins?.length) throw new Error('Implementation requires non-empty contract pins');
+      if (!current.contract_pins.some(pin => pin.section === 'product')) throw new Error('Implementation requires a product contract pin');
+    }
     const decision = approval(current, await engine.listDecisions({ runId }), decisionId, subjects);
     assertFreshImplementationEvidence(current, decision, manifest);
     return { current, decision };

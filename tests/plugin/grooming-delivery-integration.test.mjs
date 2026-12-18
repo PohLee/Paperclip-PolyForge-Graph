@@ -24,6 +24,9 @@ test('a maintenance contract and its exact candidate reach real Verification, G5
   await assert.rejects(v.maintenanceToCandidate(h, handoff, { key: 'out-of-scope', changedPaths: ['src/upload/public/index.mjs'] }), /Scope expansion/);
   const m = await v.maintenanceToCandidate(h, handoff);
   const receipt = v.admissionReceipt(m.run.id, { ...m, handoff });
+  const evidence = { companyId, projectId, runId: m.run.id, actor: people.pe, operation: 'grooming-maintenance-receipt' };
+  assert.deepEqual(await h.groomingHost.maintenanceEvidence(evidence), { maintenance_admission_receipt: receipt });
+  await assert.rejects(h.groomingHost.maintenanceEvidence({ ...evidence, projectId: 'another-project' }), /not found/);
   await assert.rejects(v.verificationStart(h, { handoff, receipt: { ...receipt, acceptanceIds: ['other'] } }), /does not match the admitted maintenance run/);
   const verify = await v.verificationStart(h, { handoff, receipt });
   assert.equal(verify.graph.version, '0.1.12');
@@ -38,6 +41,13 @@ test('a maintenance contract and its exact candidate reach real Verification, G5
   gh.changes = changes;
   assert.equal((await v.g5(h, verify.id, people.owner)).decision.outcome, 'accept');
   await v.requestMerge(h, verify.id);
+  assert.equal((await guard(h, verify.id, 'merge-write')).path, 'exact');
+  // Neither the accepted G5 nor the receipt can outlive the operator's activation.
+  h.host.setActivation(['grooming-audit', 'grooming-remediation', 'downstream-grooming-enforcement']);
+  await assert.rejects(guard(h, verify.id, 'merge-write'), /maintenance-admission/);
+  h.host.removeActivation();
+  await assert.rejects(guard(h, verify.id, 'merge-write'), /activat/i);
+  h.host.setActivation(true);
   assert.equal((await guard(h, verify.id, 'merge-write')).path, 'exact');
   const recorded = (await h.services().groomingLedger.read({ projectId })).events.filter(event => event.type === 'maintenance-admission');
   assert.deepEqual(recorded.map(event => event.record.verificationRunId), [verify.id]);

@@ -2,11 +2,11 @@
 
 Graph hosts ADLC `codebase-grooming@0.1.0` through the trusted ADLC Host API. The design and shared checks live in Stacks [`docs/codebase-grooming.md`](https://github.com/PohLee/PolyForge-Stacks/blob/main/docs/codebase-grooming.md). This page describes what the Graph host provides and what it still blocks.
 
-**Registered for local validation.** The shared capability matrix keeps `tested: false` until the host activation scenarios pass. `tests/plugin/grooming-host-integration.test.mjs` runs the real Graph engine with the adjacent Stacks Pack and `createAdlcHostApi`. It covers audit-only runs, revalidation, handoff, downstream admission, the G5 and merge-write guard, maintenance admission, offer retry and visibility. The evidence provider, GitHub and the ledger database are in-memory doubles. No PR is merged. Production activation still requires a published Pack, the real PostgreSQL ledger checks and a real evidence provider.
+**Experimental and off by default.** The shared capability matrix keeps `tested: false` until both hosts pass the activation scenarios. Review the [Paperclip installation constraint](grooming-installation.md) before configuring [company activation](grooming-activation.md). The host integration tests exercise the real Graph engine and ADLC adapter with simulated GitHub and evidence services. The PostgreSQL tests below cover storage and worker recovery separately. No test merges a real PR.
 
 ## Build requirement
 
-The plugin embeds `shared/adlc/runtime/grooming.mjs`. Build it with a Stacks checkout that contains the grooming release, either the adjacent `PolyForge-Stacks` checkout or `POLYFORGE_PACKS_SOURCE_DIR`. The Stacks revision pinned in `install.sh` and `.github/workflows/graph.yml` predates grooming. Update both pins only after that Stacks revision is published.
+The plugin embeds `shared/adlc/runtime/grooming.mjs`. The [installer](../install.sh) and [CI](../.github/workflows/graph.yml) pin the same Stacks commit. An adjacent `PolyForge-Stacks` checkout or `POLYFORGE_PACKS_SOURCE_DIR` overrides the installer download. Use the pinned revision to reproduce CI. A source pin alone does not authorize activation.
 
 ## Host services
 
@@ -14,7 +14,8 @@ The plugin embeds `shared/adlc/runtime/grooming.mjs`. Build it with a Stacks che
 
 | Service | Graph behavior |
 | --- | --- |
-| `groomingCapabilities()` | Per company. `grooming-audit`, `grooming-remediation` and `architecture-grooming-offer` are enabled. `downstream-grooming-enforcement` needs a `grooming-observation` provider. `maintenance-admission` also needs `codebaseGrooming.maintenanceAdmission: true`. `grooming-merge-delegation` needs a readable migration 041 and an eligible project with a configured observer. Graph checks the individual project again at G5 and before the merge write. |
+| `groomingCapabilities()` | Reports versioned support. `downstream-grooming-enforcement` needs a `grooming-observation` provider. `maintenance-admission` also needs `codebaseGrooming.maintenanceAdmission: true`. `grooming-merge-delegation` needs a readable migration 041 and an eligible project with a configured observer. Graph checks the individual project again at G5 and before the merge write. |
+| `groomingActivation()` | Supplies the running host identity, company scope and operator document. The shared policy checks versions, prerequisites, acknowledgement and expiry. An absent or revoked opt-in prevents further grooming work, including after a restart. |
 | `groomingLedger.read/append` | Stored in `grooming_ledgers` (migration 042), one row per company, Paperclip project and repository. Appends use one compare-and-set write on `revision`. Replays of an identical `eventId` are no-ops. A reused `eventId` with other content or a stale `expectedRevision` is rejected. |
 | `groomingObservations` | Reads the current `main` head through the project's GitHub App, and decision times and supersession from Core. External facts come only from a signed answer of the configured `grooming-observation` provider (see below). Missing, unsigned, stale or mismatched evidence, or an unobserved head, holds the batch. |
 | `resolveGroomingPeReviewReceipt` | Returns a `grooming_pe_review_receipt` built from the latest unrevoked Core `grooming_pe_review` decision bound to the exact repository, PR, head, handoff revision, subject digest and group revision. Recorded with `grooming-pe-review`. |
@@ -35,7 +36,7 @@ Use **Company operations → Codebase grooming → Look up report and approval d
 | --- | --- |
 | Graph issue command | `start` with `graphId: 'codebase-grooming'` and `input.grooming_request`. Starts with an `architecture-offer` source are accepted only from an offer answer. |
 | Graph issue command | `decide` and `resolve-human-gate` accept a `grooming` object. Core stores it on the decision, `listDecisions` returns it and the result carries `decisionId`. The host replaces the `revalidate-approval` payload with its own observations. |
-| Company command | `grooming-capabilities`, `grooming-offers`, `grooming-offer-answer`, `grooming-ledger`, `grooming-due`, `grooming-record`, `grooming-settings-decision`, `grooming-pe-review`, `grooming-merge-check`, `grooming-reconcile-offers`. |
+| Company command | `grooming-capabilities`, `grooming-activation-draft`, `grooming-offers`, `grooming-offer-answer`, `grooming-ledger`, `grooming-due`, `grooming-record`, `grooming-settings-decision`, `grooming-pe-review`, `grooming-merge-check`, `grooming-reconcile-offers`, `grooming-inspect`, `grooming-inspect-delivery`, `grooming-verify-prevention`. |
 | Company operations UI | **Codebase grooming** lists pending offers with **Start full review**, **Review affected areas**, **Continue existing review**, **Later** and **Skip this time**. |
 | Job | `grooming-due` sends each due reminder once per due key: observation reviews, exemption notices and cleanups, waiting offers and interrupted offer starts. Reminders are comments on the latest grooming issue of the project, or on the architecture issue for an offer. |
 
@@ -98,12 +99,19 @@ A run is grooming-origin when its lineage contains a `codebase-grooming` or `mai
 
 `maintenance-change` needs `codebaseGrooming.maintenanceAdmission: true` and a provider. Prepare and admit the maintenance contract, then record the candidate against that contract and admission decision. Start `verification@0.1.12` with the original handoff and the matching `maintenance_admission_receipt`. Before G5, record the new Verification run on `verify-maintenance`. Graph checks the exact head and the GitHub-observed diff against the admitted candidate and contract scope at G5 and before the merge write. A changed head needs a new admission, so Graph does not refresh a maintenance PR branch through the ordinary verification sync path.
 
+For [standalone maintenance](grooming-standalone.md), the operator also enables `codebaseGrooming.standaloneMaintenance` and activates `standalone-maintenance-admission`. Only a private, behavior-preserving change with a complete, independently observed empty contract inventory can use this route.
+
+Two company commands take `projectId` and the maintenance `runId`. After `prepare-maintenance`, use `grooming-maintenance-inventory` for a standalone change. The host observes and records the inventory at the prepared baseline. Review the inventory before citing its `applicabilityDigest` in the PE decision. After `implement-maintenance`, use `grooming-maintenance-receipt` for either route. Pass the returned receipt fields unchanged to Verification alongside the original handoff. Verification independently reconstructs them.
+
+## Delivery, closure and prevention
+
+Use [the closure and lint protocol](grooming-closure.md) for the signed provider responses, event shapes and required reviewers. `grooming-inspect-delivery` previews the exact verification subject. `grooming-record` with `dryRun: true` previews ledger changes. A merge receipt alone leaves the finding open until an independent PE checks the post-merge evidence. `grooming-verify-prevention` checks the current installation before a rule can be relied on.
+
 ## Known limits
 
 * Remediation, downstream admission and merges need a configured `grooming-observation` provider. No such provider ships with Graph. The protocol is tested only against an in-memory double.
 * Delivery integration tests drive the Graph engine from grooming through maintenance and Verification, signed evidence, G5, `request-merge` and the pre-write guard. They use in-memory SQL, GitHub and provider doubles.
 * With `POLYFORGE_RUN_POSTGRES_TESTS=1`, [ledger tests](../tests/plugin/grooming-ledger-store.test.mjs) cover concurrent writes, isolation and reminder delivery. The [restart test](../tests/plugin/grooming-postgres-integration.test.mjs) uses PostgreSQL for Core run state, adapter bindings and the ledger. It interrupts the first ledger append and retries the same request from a fresh engine.
-* A fresh plugin installation on the Paperclip image pinned in [compose.e2e.yml](../compose.e2e.yml) fails at the host's SQL validation step. The image rejects `CREATE FUNCTION`, first used by [migration 026](../migrations/026_delivery_scheduling.sql). Direct PostgreSQL migration tests do not check that host installation policy. Verify installation on a compatible host before activation. Retain the integrity checks in the existing migrations.
+* A fresh installation on the Paperclip image pinned in [compose.e2e.yml](../compose.e2e.yml) fails at SQL validation. The first rejection is `CREATE FUNCTION` in [migration 026](../migrations/026_delivery_scheduling.sql). Direct PostgreSQL tests cannot certify plugin installation. See the [compatibility evidence and reproduction](grooming-installation.md). Keep the database integrity checks intact.
 * Native Paperclip decision cards cannot carry the per-batch `grooming` payload. Record `approve-remedy` and `owner-approval` decisions with the Graph command. A native card answer is rejected by the shared checks.
 * An identical retry of a recorded `revalidate-approval` decision uses its Core receipt and reconciles the ledger. A changed request, actor or dispatch needs a new decision.
-* Standalone maintenance admission is unavailable on Graph.

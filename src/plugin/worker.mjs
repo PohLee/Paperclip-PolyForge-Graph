@@ -9,6 +9,8 @@ import { recordExecutionEvent } from './execution-facts.mjs';
 import { createNativeCapacityReader } from './native-capacity-reader.mjs';
 import { createGroomingHost, GROOMING_CAPABILITY_VERSION } from './grooming-host.mjs';
 import { withholdGroomingSelfReview } from './grooming-visibility.mjs';
+import { groomingActivationConfigErrors } from './grooming-activation.mjs';
+import { createGroomingActivationGate } from './grooming-dispatch-gate.mjs';
 // Ship the private component inside the integrity-checked worker artifact.
 // Exporting a factory does not register an unauthenticated command or capability.
 export { createGraphDecisionExports, createGraphContinuityHost } from './decisions-export.mjs';
@@ -80,6 +82,7 @@ const object = (value) => value && typeof value === 'object' && !Array.isArray(v
 const list = (value) => Array.isArray(value) ? value : [];
 const errorMessage = (error) => error instanceof Error ? error.message : String(error);
 
+const pick = (source, keys) => Object.fromEntries(keys.filter(key => key in source).map(key => [key, source[key]]));
 const roleIn = (pack, role) => Boolean(pack.roles?.[role]);
 const packRole = (pack, role) => resourceKey(pack.id, role);
 const boundRole = (pack, role, bindings) => bindings[packRole(pack, role)] ?? (pack.id === 'adlc' ? bindings[role] : undefined);
@@ -172,6 +175,10 @@ async function engineFor(companyId) {
     getSetup: () => prepared.control.getSetup() });
   return { ...prepared, engine };
 }
+
+// Grooming is opt-in: its runs are dispatched, resumed and retried only while their capabilities are active.
+let groomingGate;
+const assertGroomingRunActive = (companyId, run) => groomingGate.assertRunActive(companyId, run);
 
 async function dispatchOwnerOnce(companyId, engine, runId, config) {
   return ownerDispatches.run(companyId, runId, () => dispatch.dispatchAfterCommit(companyId, engine, runId, config));
@@ -511,6 +518,9 @@ async function command({ companyId, issueId, body, hostActor }) {
     if (!dispatchRun || dispatchRun.input.paperclipIssueId !== issueId || actor.kind !== 'human' ||
       !actor.roles.includes('human-owner')) throw new AuthorizationError('Dispatch must use the root issue and a human owner');
   }
+  // Revoking or lapsing the activation stops grooming work where it is. Resuming or retrying it waits for
+  // the operator to confirm the activation again; ordinary runs never reach this check.
+  if (['resume', 'retry-node'].includes(operation)) await assertGroomingRunActive(companyId, await engine.getRun(runId));
   if (operation === 'schedule-status' || operation === 'schedule-admit') {
     const run = await engine.getRun(runId);
     if (actor.kind !== 'agent' || run?.input?.paperclipCompanyId !== companyId || nodeId !== 'build-tickets' ||
@@ -696,8 +706,20 @@ async function groomingCommand({ companyId, hostActor, operation, payload }) {
   const engineer = ['lead-engineer', 'principal-engineer', 'human-owner'].some(role => actor.roles.includes(role));
   if (actor.kind !== 'human' && !engineer) throw new AuthorizationError('Codebase grooming needs a company member, the LE or the PE');
   const needProject = () => { if (!projectId) throw new Error('projectId is required'); return projectId; };
-  if (operation === 'grooming-capabilities') return { capabilities: await groomingHost.capabilities(companyId), matrix: groomingHost.matrix() };
+  // Read-only commands stay available. Every other command needs its capabilities active now, checked before it
+  // reads or writes anything. A new command is held to the audit capability until it is listed in grooming-host.mjs.
+  await groomingHost.assertOperation(companyId, operation, payload);
+  if (operation === 'grooming-capabilities') return { ...await groomingHost.capabilityReport(companyId), matrix: groomingHost.matrix() };
+  if (operation === 'grooming-activation-draft') {
+    // The draft writes nothing. A human owner or admin reads it and saves it as plugin configuration.
+    if (actor.kind !== 'human' || !(resolved.isAdministrator || actor.roles.includes('human-owner'))) throw new AuthorizationError('A human owner or admin must prepare the grooming activation');
+    return { activation: await groomingHost.activationDraft(companyId, { acknowledgedBy: string(payload.acknowledgedBy) ?? undefined,
+      capabilities: payload.capabilities === undefined ? undefined : list(payload.capabilities).map(String), expiresAt: string(payload.expiresAt) ?? undefined }),
+      written: false, ...pick(await groomingHost.capabilityReport(companyId), ['host', 'pack', 'statement', 'help']) };
+  }
   if (operation === 'grooming-offers') {
+    const blocked = await groomingHost.blocker(companyId, ['architecture-grooming-offer']);
+    if (blocked) return { offers: [], blocked };
     if (actor.kind === 'human') await groomingHost.reconcileCompletions(companyId);
     return { offers: await groomingHost.listOffers(companyId, projectId) };
   }
@@ -706,6 +728,21 @@ async function groomingCommand({ companyId, hostActor, operation, payload }) {
       offerId: string(payload.offerId), answer: object(payload.answer) });
   }
   if (operation === 'grooming-ledger') return groomingHost.ledgerView(companyId, needProject());
+  if (operation === 'grooming-maintenance-inventory' || operation === 'grooming-maintenance-receipt') {
+    const runId = string(payload.runId);
+    if (!runId) throw new Error('runId is required');
+    return groomingHost.maintenanceEvidence({ companyId, projectId: needProject(), runId, actor, operation });
+  }
+  if (operation === 'grooming-inspect-delivery') {
+    const runId = string(payload.runId);
+    if (!runId) throw new Error('runId is required');
+    return groomingHost.inspectDelivery({ companyId, projectId: needProject(), runId });
+  }
+  if (operation === 'grooming-verify-prevention') {
+    const ruleId = string(payload.ruleId);
+    if (!ruleId) throw new Error('ruleId is required');
+    return groomingHost.verifyPrevention({ companyId, projectId: needProject(), ruleId });
+  }
   if (operation === 'grooming-inspect') {
     const runId = string(payload.runId);
     if (!runId) throw new Error('runId is required');
@@ -717,7 +754,9 @@ async function groomingCommand({ companyId, hostActor, operation, payload }) {
   }
   if (operation === 'grooming-due') return { due: (await groomingHost.ledgerView(companyId, needProject())).due };
   if (operation === 'grooming-record') {
-    return groomingHost.recordEvents({ companyId, actor, projectId: needProject(), events: list(payload.events),
+    // Delivery, closure and prevention events carry only the names the host needs (finding, run, rule, transition and the PE's own checks).
+    // The host observes the merge, binds the reviewer to the authenticated actor and rebuilds every record. dryRun writes nothing.
+    return groomingHost.recordEvents({ companyId, actor, projectId: needProject(), events: list(payload.events), dryRun: payload.dryRun === true,
       expectedRevision: Number.isSafeInteger(payload.expectedRevision) ? payload.expectedRevision : undefined });
   }
   if (operation === 'grooming-settings-decision') {
@@ -880,7 +919,7 @@ async function dashboard(companyId, issueId = null, runId = null, hostActor = nu
 const plugin = definePlugin({
   multiCompanyConfig: true,
   async onValidateConfig(config) {
-    const errors = githubAppConfigErrors(config);
+    const errors = [...githubAppConfigErrors(config), ...groomingActivationConfigErrors(config)];
     return errors.length ? { ok: false, errors } : { ok: true };
   },
   async onConfigChanged(_config, context) {
@@ -948,7 +987,9 @@ const plugin = definePlugin({
         getLatestValidation: (companyId, runId) => getLatestPackRuntimeValidation(ctx.db, companyId, runId),
         record: (companyId, runId, identity) => recordPackRuntime(ctx.db, companyId, runId, identity) } });
     shadowRuntime = createShadowRuntime({ host: ctx, engineFor, getConfig: getGraphConfig });
-    dispatch = createDispatch(ctx, engineFor, getGraphConfig, undefined, shadowRuntime, { confirmGate, resolveSeat: createSeatDispatch(ctx, modelSeatRules) });
+    groomingGate = createGroomingActivationGate({ runBlocker: (companyId, run) => groomingHost.runBlocker(companyId, run),
+      blockedError: (code, reason) => new groomingKernel.GroomingBlocked(code, reason), warn: (message, fields) => ctx.logger.warn(message, fields) });
+    dispatch = groomingGate.wrapDispatch(createDispatch(ctx, engineFor, getGraphConfig, undefined, shadowRuntime, { confirmGate, resolveSeat: createSeatDispatch(ctx, modelSeatRules) }));
     temporaryAgentRuntime = createTemporaryAgentRuntime({ host: ctx,
       getPolicy: async companyId => (await engineFor(companyId)).control.getTemporaryAgentPolicy(),
       getDeliveryLimits: async companyId => (await getGraphConfig(ctx.db, companyId)).deliveryLimits,

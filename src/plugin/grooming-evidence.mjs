@@ -114,6 +114,38 @@ export function verifySyncObservation({ request, response, provider, secret, now
   return { syncs, receipt: receiptRef(receipt, provider, payload) };
 }
 
+const standalonePurposes = new Set(['standalone-inventory', 'standalone-change']);
+
+/**
+ * Authenticate a provider answer about the standalone maintenance path (docs/grooming-standalone.md).
+ * `standalone-inventory` answers with the contract inventory of one commit; `standalone-change` with what
+ * the provider observed about one pull request head. Graph reads the actual diff and baseline itself and
+ * compares, so the provider cannot widen or narrow either.
+ */
+export function verifyStandaloneObservation({ request, response, provider, secret, now }) {
+  const { receipt, payload, data } = verifiedEnvelope({ request, response, provider, secret, now });
+  if (String(data.repository ?? '').toLowerCase() !== request.repository || data.runId !== request.runId || data.purpose !== request.purpose)
+    fail('The standalone observation is bound to another run, repository or purpose');
+  const issued = Date.parse(receipt.issuedAt);
+  const named = version => Array.isArray(receipt.subjectRefs) && receipt.subjectRefs.some(ref => ref?.version === version);
+  const observedBefore = (value, what) => { const at = Date.parse(value); if (!Number.isFinite(at) || at > issued) fail(what + ' needs an observation time no later than the receipt'); };
+  if (request.purpose === 'standalone-inventory') {
+    const inventory = data.inventory;
+    if (data.commitSha !== request.commitSha || !named(request.commitSha)) fail('The standalone observation does not name the observed commit');
+    if (!plain(inventory) || inventory.kind !== 'contract-inventory' || inventory.version !== 1 || inventory.projectId !== request.projectId ||
+        String(inventory.repository ?? '').toLowerCase() !== request.repository || inventory.commitSha !== request.commitSha || typeof inventory.complete !== 'boolean')
+      fail('The contract inventory is bound to another project, repository or commit');
+    observedBefore(inventory.observedAt, 'The contract inventory');
+    return { inventory: { ...inventory, repository: request.repository }, receipt: receiptRef(receipt, provider, payload) };
+  }
+  if (canonical(data.pr ?? null) !== canonical(request.pr) || data.baselineSha !== request.baselineSha || !named(request.pr.headSha))
+    fail('The standalone observation is bound to another pull request head or baseline');
+  const change = data.change;
+  if (!plain(change)) fail('The standalone observation has no change record');
+  observedBefore(change.observedAt, 'The change observation');
+  return { change, receipt: receiptRef(receipt, provider, payload) };
+}
+
 const receiptRef = (receipt, provider, payload) =>
   ({ id: receipt.id, providerId: provider.id, digest: 'sha256:' + createHash('sha256').update(payload).digest('hex'), issuedAt: receipt.issuedAt });
 
@@ -182,6 +214,22 @@ export function createGroomingObserver({ host, providers, now = () => new Date()
         nonce: nonce() };
       const { response, secret } = await ask(provider, request);
       return verifySyncObservation({ request, response, provider, secret, now: now() });
+    },
+    /**
+     * A signed provider answer for the standalone path: `standalone-inventory` (commitSha) or
+     * `standalone-change` (pr, baselineSha). Throws GroomingEvidenceUnavailable when nothing verifies.
+     */
+    async observeStandalone({ companyId, projectId, repository, runId = null, purpose, commitSha, pr, baselineSha }) {
+      if (!standalonePurposes.has(purpose)) fail('Unknown standalone observation purpose');
+      if (purpose === 'standalone-inventory' && !sha.test(commitSha ?? '')) fail('The commit to observe is unknown');
+      if (purpose === 'standalone-change' && (!plain(pr) || !sha.test(pr.headSha ?? '') || !Number.isSafeInteger(pr.pullNumber) || !sha.test(baselineSha ?? '')))
+        fail('The change to observe needs a pull request head and the admitted baseline');
+      const provider = await providerFor(companyId, projectId);
+      if (!provider) fail('No grooming-observation evidence provider is configured for this project');
+      const request = { companyId, projectId, repository, runId, purpose,
+        ...(purpose === 'standalone-inventory' ? { commitSha } : { pr: { repository: pr.repository, pullNumber: pr.pullNumber, headSha: pr.headSha }, baselineSha }), nonce: nonce() };
+      const { response, secret } = await ask(provider, request);
+      return verifyStandaloneObservation({ request, response, provider, secret, now: now() });
     },
     async available(companyId, projectId) {
       const list = await providers(companyId);

@@ -7,10 +7,10 @@ import { GraphEngine, MemoryStore, runValidationDigest } from '../../src/core/in
 import { canonical } from '../../src/core/canonical.mjs';
 import { createPackHostAdapterRegistry } from '../../src/plugin/pack-host-support.mjs';
 import { packDigest } from '../../src/plugin/pack-snapshot.mjs';
-import { createGroomingHost } from '../../src/plugin/grooming-host.mjs';
+import { createGroomingHost, graphExperimentalActivation, GROOMING_CAPABILITY_VERSION } from '../../src/plugin/grooming-host.mjs';
 import { createAdlcHostApi } from '../../../PolyForge-Stacks/shared/adlc/runtime/host-api.mjs';
 import { pack } from '../../../PolyForge-Stacks/shared/adlc/index.mjs';
-import { groomingDigest, protectedInputDigest, validateGroomingRequest } from '../../../PolyForge-Stacks/shared/adlc/runtime/grooming.mjs';
+import { groomingDigest, protectedInputDigest, validateGroomingRequest, groomingCapabilityMatrix } from '../../../PolyForge-Stacks/shared/adlc/runtime/grooming.mjs';
 
 export const BASE = 'a'.repeat(40);
 export const MAIN = 'c'.repeat(40);
@@ -147,14 +147,46 @@ export function evidenceProviderDouble({ secret = providerSecret, providerId = '
   return provider;
 }
 
+// ---- Operator activation ----------------------------------------------------------------------
+// Grooming is off until an operator saves an experimental activation document in the company's plugin
+// configuration. Tests do the same: they build the document with the host's own builder, which pins the real
+// Graph release and ADLC pack, and put it in the configuration double. No test flag, environment name or
+// matrix edit enables anything.
+
+/** The activation document never replaces host support or the separate maintenance opt-ins. */
+export const activatableCapabilities = Object.keys(groomingCapabilityMatrix);
+export const acknowledgedBy = 'grooming-test-fixture';
+
+/**
+ * The activation document for this company, built as an operator would obtain it.
+ *   capabilities  names to turn on (default: all)
+ */
+export function activationDocument({ capabilities = activatableCapabilities, company = companyId, ...overrides } = {}) {
+  return graphExperimentalActivation({ companyId: company, acknowledgedBy,
+    capabilities: Object.fromEntries(capabilities.map(name => [name, GROOMING_CAPABILITY_VERSION])), ...overrides });
+}
+// `activation`: undefined or true = all capabilities, a list = those, false = none, an object = that document.
+const activationFrom = activation => activation === false || activation === null ? undefined
+  : Array.isArray(activation) ? activationDocument({ capabilities: activation })
+    : activation && typeof activation === 'object' ? activation : activationDocument();
+
 /** A Paperclip host double: projects, configuration, issues, secrets and outbound HTTP. */
-export function hostDouble({ db = groomingSqlDouble(), provider = evidenceProviderDouble(), config = {}, mainHead = MAIN } = {}) {
+export function hostDouble({ db = groomingSqlDouble(), provider = evidenceProviderDouble(), config = {}, mainHead = MAIN, activation } = {}) {
   const comments = [];
+  const state = { activation: activationFrom(activation) };
   const host = {
     db, comments,
     projects: { get: async (id, company) => (company === companyId && [projectId, 'project-other'].includes(id)) ? { id } : null },
-    config: { get: async company => company === companyId ? {
-      adlcProjects: { [projectId]: { repository }, 'project-other': { repository: 'org/other' } }, ...config } : {} },
+    config: { get: async company => {
+      if (state.unreadable) throw new Error('configuration store unavailable');
+      return company === companyId ? {
+        adlcProjects: { [projectId]: { repository }, 'project-other': { repository: 'org/other' } }, ...config,
+        codebaseGrooming: { ...config.codebaseGrooming, ...(state.activation && { activation: state.activation }) } } : {};
+    } },
+    /** Save, replace or (with undefined) remove the operator's activation document, as editing the plugin configuration does. */
+    setActivation(next) { state.activation = activationFrom(next); },
+    removeActivation() { state.activation = undefined; },
+    breakConfig(broken = true) { state.unreadable = broken; },
     issues: { createComment: async (issueId, body, company) => { comments.push({ issueId, body, company }); return { id: 'comment-' + comments.length }; } },
     secrets: { resolve: async ref => ref?.secretId === 'secret-grooming' ? providerSecret : null },
     http: { fetch: async (url, init) => {
@@ -176,8 +208,8 @@ export const providerConfig = (overrides = {}) => ({ id: 'flags-and-prs', compan
  * that routes every ADLC mutation through createAdlcHostApi with the Graph grooming services.
  */
 export async function groomingHarness({ providers = [providerConfig()], provider = evidenceProviderDouble(), config = {},
-  mainHead = MAIN, db, host: suppliedHost, adlcServices = () => ({}) } = {}) {
-  const host = suppliedHost ?? hostDouble({ db, provider, config, mainHead });
+  mainHead = MAIN, db, host: suppliedHost, adlcServices = () => ({}), activation, hostVersion } = {}) {
+  const host = suppliedHost ?? hostDouble({ db, provider, config, mainHead, activation });
   const store = new MemoryStore();
   let capabilities = { 'codebase-grooming': '0.1.0', 'shadow-review-execution': '1.0.0', 'verification-report-lineage': '1.0.0' };
   const raw = new GraphEngine({ store, availableCapabilities: capabilities });
@@ -203,7 +235,7 @@ export async function groomingHarness({ providers = [providerConfig()], provider
   };
   const starts = [];
   const control = { failStart: null };
-  groomingHost = createGroomingHost({ host, engineFor, getStore: async () => store,
+  groomingHost = createGroomingHost({ host, engineFor, getStore: async () => store, ...(hostVersion && { hostVersion }),
     hostApiFor: async ({ engine: e, actor }) => registry.hostApiFor({ companyId, engine: e, actor, pack }),
     evidenceProviders: async company => company === companyId ? currentProviders : [],
     readMainHead: async () => host.mainHead,
@@ -222,6 +254,8 @@ export async function groomingHarness({ providers = [providerConfig()], provider
     setProviders(next) { currentProviders = next; },
     setCapability(name, version) { capabilities = { ...capabilities, [name]: version }; raw.availableCapabilities = capabilities; },
     services: (actor = null, run = null) => groomingHost.servicesFor({ companyId, actor, run }),
+    /** The trusted ADLC Host API the engine routes through, for operations the engine does not expose, such as validateRun. */
+    hostApi: (actor = null) => registry.hostApiFor({ companyId, engine, actor, pack }),
   };
 }
 

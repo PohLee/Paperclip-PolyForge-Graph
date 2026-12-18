@@ -1,5 +1,6 @@
 import { recoveryAgentKey } from './company-recovery.mjs';
 import { githubAppSchema, githubPublicationProjectProperties } from './github-app-config.mjs';
+import { groomingActivationSchema } from './grooming-activation.mjs';
 import { strategicGoalsSchema } from '../core/goal-revisions.mjs';
 import { loadCatalog, resourceKey, latestPackReleases } from './catalog.mjs';
 
@@ -77,7 +78,10 @@ const manifest = {
       adlcProfiles: { type: 'object', additionalProperties: { type: 'object' } },
       codebaseGrooming: { type: 'object', properties: {
         maintenanceAdmission: { type: 'boolean', default: false,
-          description: 'Allow maintenance-change and maintenance admission receipts. Takes effect only with a grooming-observation evidence provider.' },
+          description: 'Allow maintenance-change and maintenance admission receipts. Takes effect only with a grooming-observation evidence provider, and only while grooming is activated.' },
+        standaloneMaintenance: { type: 'boolean', default: false,
+          description: 'Allow standalone maintenance for private changes with proof of no applicable contracts. Requires maintenance admission, explicit activation and trusted observations.' },
+        activation: groomingActivationSchema,
       } },
     },
   },
@@ -300,6 +304,11 @@ const manifest = {
       repair: { type: 'object' },
       offerId: { type: 'string' }, answer: { type: 'object' }, runId: { type: 'string' }, change: { type: 'object' },
       expectedRevision: { type: 'integer' }, settings: { type: 'object' }, evidenceRef: { type: 'string' },
+      ruleId: { type: 'string', description: 'Rule to recheck with grooming-verify-prevention.' },
+      dryRun: { type: 'boolean', description: 'Preview grooming-record without appending events.' },
+      acknowledgedBy: { type: 'string', description: 'grooming-activation-draft: who accepts the grooming experiment.' },
+      capabilities: { type: 'array', items: { type: 'string' }, description: 'grooming-activation-draft: capabilities to turn on; default every capability this host supports.' },
+      expiresAt: { type: 'string', description: 'grooming-activation-draft: optional UTC end of the experiment.' },
     }, required: ['operation', 'reason', 'idempotencyKey'] },
   }],
   ui: { slots: [
