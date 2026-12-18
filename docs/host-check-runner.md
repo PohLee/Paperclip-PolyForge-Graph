@@ -32,6 +32,8 @@ Every command receives `POLYFORGE_CHECK_ATTEMPT` and `POLYFORGE_CHECK_FEEDBACK` 
 
 `startChecks(config, options)` starts the same runner without waiting for completion and returns `{manifestPath, completion, cancel}`. The caller can await `completion` later without starting another process. `readCheckResult(manifestPath)` reads the durable status, active step and `unreadCompletion`; after consuming the log, pass `{acknowledge:true}` to clear the unread marker. A manifest still marked `running` after restart returns `requiresHostReconciliation:true`. The host must determine whether that execution survived or was interrupted before choosing a new attempt. Per-step `deadlineAt` is recorded before execution and does not reset when the caller switches to background observation.
 
+For scheduled checks, the check handle owns its resource reservations until the host verifies settlement. An unknown or still-running handle must retain those resources through reconciliation; a timeout alone is not proof of release. This is a Phase 01 integration requirement, not a guarantee of the standalone runner.
+
 ## Agent adapter
 
 The library accepts `runAgent({id, attempt, feedback, cwd, signal})`. The host maps the step ID to its trusted agent prompt/runtime. Return exactly `{status:"pass"|"retry"|"stop", summary:"observed result"}`; extra fields, strings, missing summaries and unknown statuses stop. The callback must honor AbortSignal and cancel external work. The CLI intentionally accepts only command steps; it does not provision an agent runtime or credentials.

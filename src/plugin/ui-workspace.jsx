@@ -1,5 +1,18 @@
 import React from 'react';
 import { useHostNavigation } from '@paperclipai/plugin-sdk/ui';
+import { schedulingView } from './ui-scheduling.mjs';
+
+export function SchedulingSummary({ scheduling }) {
+  const view = schedulingView(scheduling);
+  if (!view) return null;
+  const show = value => value == null ? 'Not recorded' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+  return <section aria-label="Delivery scheduling"><h3>Delivery scheduling</h3>
+    {view.bindingLimit && <p>Binding limit: {show(view.bindingLimit.key)} = {show(view.bindingLimit.value)} · source: {show(view.bindingLimit.source)} · scope: {show(view.bindingLimit.scope)}</p>}
+    {view.preview && <p>Capacity preview: {show(view.preview.active)} active · {show(view.preview.queued)} queued · {view.preview.draining ? 'Draining' : 'No drain recorded'}</p>}
+    {view.nextAction && <p>Next action: {show(view.nextAction.code)} · owner: {show(view.nextAction.owner)} · cause: {show(view.nextAction.reason)}</p>}
+    {view.waits.map((wait, index) => <p key={`${wait.id ?? 'wait'}:${index}`}>Wait {show(wait.id)}: {show(wait.state)} · cause: {show(wait.cause)} · owner: {show(wait.owner)} · release: {show(wait.release)}</p>)}
+  </section>;
+}
 
 const styles = `
 .pfg-destinations {display:flex;align-items:center;flex-wrap:wrap;gap:4px 18px;margin:0 0 22px;padding:0 0 2px;border-bottom:1px solid var(--border)}

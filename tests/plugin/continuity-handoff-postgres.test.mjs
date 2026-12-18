@@ -1,0 +1,118 @@
+﻿import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createPostgresShadowDatabase } from '../helpers/postgres-shadow.mjs';
+import { createOwner, claimOwner, createGraphHandoff, graphHandoffAuthorityMessage, appendEvent, listEvents, readOwner } from '../../src/plugin/continuity-store.mjs';
+import { createReceiverJournal } from '../../../PolyForge-Stacks/runtime/delivery-handoff.mjs';
+import { instanceId, freezeHandoff, createEvent } from '../../../PolyForge-Stacks/shared/adlc/continuity/index.mjs';
+const at='2026-12-14T00:00:00.000Z';
+async function fixture(t, deliveryId='d') {
+ const pg=await createPostgresShadowDatabase(t,{full:true});
+ const dir=mkdtempSync(path.join(os.tmpdir(),'graph-handoff-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const source=generateKeyPairSync('ed25519'), receiver=generateKeyPairSync('ed25519'), human=generateKeyPairSync('ed25519');
+ const aid=instanceId(source.publicKey), bid=instanceId(receiver.publicKey), binding={projectId:'p',deliveryId,deliveryKey:'key'};
+ const spkiDigest=`sha256:${createHash('sha256').update(receiver.publicKey.export({type:'spki',format:'der'})).digest('hex')}`;
+ const receiverTrust={[bid]:{publicKey:receiver.publicKey,spkiDigest,ledgerHeadSeen:{seq:0,digest:null}}};
+ const journal=createReceiverJournal({dir:path.join(dir,'receiver'),ledgerId:'receiver-ledger',instancePrivateKey:receiver.privateKey,verifyIncoming:({packet})=>({packetVerified:packet?.valid===true,owner:{id:'receiver-owner',kind:'human',roles:['human-owner']}})});
+ const ownerKeys=[{id:'owner',kind:'human',roles:['human-owner'],publicKey:human.publicKey.export({type:'spki',format:'pem'})}];
+ const makeHost=(db,services={})=>createGraphHandoff({db,companyId:pg.companyId,binding,instancePrivateKey:source.privateKey,ownerKeys,receiverTrust,receiverProofService:journal,...services});
+ await createOwner(pg.db,pg.companyId,deliveryId,aid,{activeOwner:{instanceId:aid,epoch:1,state:'active'}});
+ const owner={writerInstanceId:aid,epoch:1,revision:0,state:'active',freeze:null};
+ const frozen=freezeHandoff(owner,{instanceId:aid,epoch:1,revision:0,projectId:'p',deliveryId},bid,'audit','materials');
+ const auth=(action,o,f=frozen)=>({keyId:'owner',signature:sign(null,graphHandoffAuthorityMessage(action,binding,o,f),human.privateKey).toString('base64')});
+ const freezeArgs={expected:{epoch:1,revision:0},receivingInstanceId:bid,frozenAuditReceiptDigest:'audit',materialsDigest:'materials',authorization:auth('freeze',owner),eventId:'freeze',at};
+ return {...pg,host:makeHost(pg.db),makeHost,binding,owner,frozen,auth,freezeArgs,journal,aid,bid};
+}
+const opts={skip:process.env.POLYFORGE_RUN_POSTGRES_TESTS!=='1'};
+test('Graph atomically freezes and thaws with signed durable refusal, then fences old epoch',opts,async t=>{
+ const f=await fixture(t); const frozen=await f.host.freeze(f.freezeArgs);
+ assert.equal(frozen.status,'frozen'); assert.equal((await f.host.freeze(f.freezeArgs)).status,'duplicate');
+ assert.equal(frozen.owner.revision,1); assert.equal(frozen.owner.freeze.handoffId,f.frozen.handoffId);
+ f.journal.decide({freeze:f.frozen,packet:{valid:true},decision:'refused',at});
+ const proof=f.journal.refusalProof(f.frozen,at), old={writerInstanceId:f.aid,epoch:1,revision:1,state:'frozen',freeze:f.frozen};
+ const args={expected:{epoch:1,revision:1},proof,authorization:f.auth('thaw',old),eventId:'thaw',at};
+ const thaw=await f.host.thaw(args); assert.equal(thaw.owner.epoch,2); assert.equal(thaw.owner.revision,2); assert.equal(thaw.owner.freeze,null);
+ assert.equal((await f.host.thaw(args)).status,'duplicate');
+ const replay=await f.host.read(); assert.ok(replay.state.handoff[f.frozen.handoffId].voided); assert.equal(replay.state.delivery.writer.epoch,2);
+ assert.equal(await claimOwner(f.db,f.companyId,'d',{epoch:1,revision:1,writerInstanceId:f.aid,authorizeTakeover:()=>true},'late'),false);
+ assert.equal(await claimOwner(f.db,f.companyId,'d',{epoch:2,revision:2,writerInstanceId:f.aid,authorizeTakeover:()=>true},'new-owner'),false);
+ const late=createEvent({binding:f.binding,events:replay.events,eventId:'late',type:'delivery.started',epoch:1,actor:{ref:f.aid},body:{},at});
+ assert.equal((await appendEvent(f.db,f.companyId,'d',{epoch:1,revision:1,writerInstanceId:f.aid},late,f.binding,f.host.policy)).status,'stale_or_invalid_chain');
+ const event=createEvent({binding:f.binding,events:replay.events,eventId:'new',type:'delivery.started',epoch:2,actor:{ref:f.aid},body:{},at});
+ assert.equal((await appendEvent(f.db,f.companyId,'d',{epoch:1,revision:1,writerInstanceId:f.aid},event,f.binding,f.host.policy).catch(()=>({status:'rejected'}))).status,'rejected');
+ assert.equal((await appendEvent(f.db,f.companyId,'d',{epoch:2,revision:2,writerInstanceId:f.aid},event,f.binding,f.host.policy)).status,'appended');
+ await assert.rejects(f.sql.unsafe(`INSERT INTO ${f.namespace}.graph_capacity_entry(company_id,entry_id,delivery_key,project_id,role_class,pool_id,state,reserved_at,request) VALUES ($1,'old-writer','key','p','dev','pool','reserved',$2,'{}')`,[f.companyId,at]),/capacity frozen or fenced/);
+ await assert.rejects(f.host.freeze(f.freezeArgs),/stale_writer/);
+});
+test('competing thaw requests commit only one event',opts,async t=>{
+ const f=await fixture(t); await f.host.freeze(f.freezeArgs);
+ f.journal.decide({freeze:f.frozen,packet:{valid:true},decision:'refused',at});
+ const proof=f.journal.refusalProof(f.frozen,at), old={writerInstanceId:f.aid,epoch:1,revision:1,state:'frozen',freeze:f.frozen};
+ const args={expected:{epoch:1,revision:1},proof,authorization:f.auth('thaw',old),eventId:'thaw',at};
+ const other=f.makeHost(f.independentDatabase());
+ const results=await Promise.allSettled([f.host.thaw(args),other.thaw({...args,eventId:'other'})]);
+ assert.equal(results.filter(r=>r.status==='fulfilled' && r.value.status==='thawed').length,1);
+ assert.equal((await listEvents(f.db,f.companyId,'d')).length,2);
+ assert.equal((await readOwner(f.db,f.companyId,'d')).epoch,2);
+});
+test('Graph refuses a modified signed refusal without changing the frozen owner',opts,async t=>{
+ const f=await fixture(t); await f.host.freeze(f.freezeArgs);
+ f.journal.decide({freeze:f.frozen,packet:{valid:true},decision:'refused',at});
+ const proof=f.journal.refusalProof(f.frozen,at), old={writerInstanceId:f.aid,epoch:1,revision:1,state:'frozen',freeze:f.frozen};
+ const args={expected:{epoch:1,revision:1},authorization:f.auth('thaw',old),eventId:'thaw',at};
+ await assert.rejects(f.host.thaw({...args,proof:{...proof,materialsDigest:'tampered'}}));
+ await assert.rejects(f.host.thaw({...args,proof:{...proof,receivingInstanceId:'other'}}));
+ assert.equal((await readOwner(f.db,f.companyId,'d')).revision,1);
+ assert.equal((await listEvents(f.db,f.companyId,'d')).length,1);
+});
+test('Graph rejects untrusted authority, mismatched proof and accepted receiver without mutation',opts,async t=>{
+ const f=await fixture(t); await assert.rejects(f.host.freeze({...f.freezeArgs,authorization:true}),/local_authority_required/);
+ await assert.rejects(f.host.freeze({...f.freezeArgs,expected:{epoch:1,revision:1}}),/stale_writer/);
+ const frozen=await f.host.freeze(f.freezeArgs); f.journal.decide({freeze:f.frozen,packet:{valid:true},decision:'accepted',at});
+ assert.throws(()=>f.journal.refusalProof(f.frozen,at),/refusal_proof_missing/);
+ const old={writerInstanceId:f.aid,epoch:1,revision:1,state:'frozen',freeze:f.frozen};
+ await assert.rejects(f.host.thaw({expected:{epoch:1,revision:1},authorization:f.auth('thaw',old),eventId:'bad',at,proof:{receivingInstanceId:'other'}}));
+ assert.equal((await readOwner(f.db,f.companyId,'d')).freeze.handoffId,frozen.freeze.handoffId);
+ assert.equal((await listEvents(f.db,f.companyId,'d')).length,1);
+});
+test('Graph freeze fails on capacity holds and serializes competing freezes',opts,async t=>{
+ const f=await fixture(t);
+ await f.sql.unsafe(`INSERT INTO ${f.namespace}.graph_capacity_entry(company_id,entry_id,delivery_key,project_id,role_class,pool_id,state,reserved_at,request) VALUES ($1,'e','key','p','dev','pool','reserved',$2,'{}')`,[f.companyId,at]);
+ await assert.rejects(f.host.freeze(f.freezeArgs),/capacity_unsettled/);
+ assert.equal((await listEvents(f.db,f.companyId,'d')).length,0);
+ await f.sql.unsafe(`DELETE FROM ${f.namespace}.graph_capacity_entry WHERE company_id=$1`,[f.companyId]);
+ const h2=f.makeHost(f.independentDatabase());
+ const results=await Promise.allSettled([f.host.freeze(f.freezeArgs),h2.freeze({...f.freezeArgs,eventId:'other'})]);
+ assert.equal(results.filter(r=>r.status==='fulfilled' && r.value.status==='frozen').length,1);
+ assert.equal((await listEvents(f.db,f.companyId,'d')).length,1);
+ await assert.rejects(f.sql.unsafe(`INSERT INTO ${f.namespace}.graph_capacity_entry(company_id,entry_id,delivery_key,project_id,role_class,pool_id,state,reserved_at,request) VALUES ($1,'late','key','p','dev','pool','reserved',$2,'{}')`,[f.companyId,at]),/capacity frozen/);
+});
+test('Graph does not freeze released entries with unverified outstanding cost',opts,async t=>{
+ const f=await fixture(t);
+ await f.sql.unsafe(`INSERT INTO ${f.namespace}.graph_capacity_entry(company_id,entry_id,delivery_key,project_id,role_class,pool_id,state,reserved_at,request) VALUES ($1,'cost','key','p','dev','pool','released',$2,$3::jsonb)`,[f.companyId,at,JSON.stringify({commitment:{outstanding:true}})]);
+ await assert.rejects(f.host.freeze(f.freezeArgs),/capacity_unsettled/);
+ assert.equal((await listEvents(f.db,f.companyId,'d')).length,0);
+ const host=f.makeHost(f.db,{capacitySettlementService:{verifySettlement:row=>row.company_id===f.companyId && row.entry_id==='cost'}});
+ assert.equal((await host.freeze(f.freezeArgs)).status,'frozen');
+});
+test('Graph freeze loses the capacity revision race to an in-flight reservation',opts,async t=>{
+ const f=await fixture(t);
+ let release, inserted, revisionRead;
+ const insertedPromise=new Promise(resolve=>{inserted=resolve});
+ const releasePromise=new Promise(resolve=>{release=resolve});
+ const revisionPromise=new Promise(resolve=>{revisionRead=resolve});
+ const tx=f.sql.begin(async sql=>{
+  await sql.unsafe(`INSERT INTO ${f.namespace}.graph_capacity_entry(company_id,entry_id,delivery_key,project_id,role_class,pool_id,state,reserved_at,request) VALUES ($1,'race','key','p','dev','pool','reserved',$2,'{}')`,[f.companyId,at]);
+  inserted(); await releasePromise;
+ });
+ await insertedPromise;
+ const base=f.independentDatabase();
+ const instrumented={...base,async query(sql,args){const result=await base.query(sql,args);if(sql.includes('graph_capacity_scope') && sql.includes('SELECT revision')) revisionRead();return result;}};
+ const host=f.makeHost(instrumented); const attempt=host.freeze(f.freezeArgs);
+ await revisionPromise; release(); await tx;
+ await assert.rejects(attempt,/capacity_unsettled|stale_or_unsettled/);
+ assert.equal((await listEvents(f.db,f.companyId,'d')).length,0);
+});

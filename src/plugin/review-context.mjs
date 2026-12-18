@@ -1,8 +1,19 @@
 import { supervisorReviewRequirements } from '../core/engine.mjs';
 import { modelSeatRules } from './trusted-pack-adapters.mjs';
 import { latestAttemptArtifacts, artifactBody } from '../core/artifact-output.mjs';
+import { continuityKernel } from './trusted-pack-adapters.mjs';
 
 const copy = value => structuredClone(value);
+
+export function exactContinuityEvidence(requirements, evidence) {
+  return requirements.map(requirement => ({ requirement: copy(requirement),
+    ...continuityKernel.requireExact(requirement, evidence) }));
+}
+
+export function deliveryMessage(state, viewer, now) {
+  const snapshot = continuityKernel.buildSnapshot(state, viewer, now);
+  return { snapshot, final: continuityKernel.renderFinal(snapshot, now) };
+}
 
 export function isIndependentReview(run, nodeId, phase = 'work') {
   const node = run.graph.nodes.find(item => item.id === nodeId);

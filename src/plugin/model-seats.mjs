@@ -82,7 +82,7 @@ export function planModelSeats({ seats, agents, project = {}, rules, pinned = {}
   return null;
 }
 
-export function seatUnavailable(declaration, firstWaitAt, now) {
+export function seatUnavailable(declaration, firstWaitAt, now, excludedMs = 0) {
   if (declaration.onUnavailable !== 'wait') return 'blocked';
-  return now >= firstWaitAt + (declaration.waitDeadlineMs ?? 0) ? 'escalate' : 'waiting_seats';
+  return now - firstWaitAt - Math.max(0, excludedMs) >= (declaration.waitDeadlineMs ?? 0) ? 'escalate' : 'waiting_seats';
 }

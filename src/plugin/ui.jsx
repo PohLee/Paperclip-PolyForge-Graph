@@ -1,3 +1,4 @@
+import { riskSummary } from '../core/risk-brief.mjs';
 import { ownerCopy } from './owner-language.mjs';
 import React, { useEffect, useRef, useState } from 'react';
 import { usePluginAction, useHostContext, useHostNavigation, useHostLocation } from '@paperclipai/plugin-sdk/ui';
@@ -554,6 +555,7 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
 
     {needsAction && issueId ? <section className="pfg-section" aria-label="Human decision">
       <h3>{actionTitle}</h3>
+      {pendingHuman?.riskBrief && <p style={{ whiteSpace: 'pre-wrap' }}>{riskSummary(pendingHuman.riskBrief, globalThis.navigator?.language)}</p>}
       {operation === 'resolve-human-gate' && <p>{copy.effect(actionNode?.id, outcomes.map(id => ({ id, label: outcomeLabel(id) })))}</p>}
       <ReviewGuide candidate={candidate} choices={outcomes.map(outcomeLabel)} />
       {operation === 'resolve-conflict' && waitingConflict ? <ConflictDossier conflict={waitingConflict} /> : null}
@@ -684,7 +686,8 @@ function GraphSurface({ companyId, issueId = undefined, title: pageTitle, initia
   const activeId = selected || listedRuns[0]?.id;
   const notice = scopedNotice && scopedNotice.runId === activeId ? scopedNotice.text : '';
   const setNotice = (text, runId = activeId) => setScopedNotice({ runId, text });
-  const detail = useGraph(activeId ? companyId : null, issueId, activeId);
+  const activeProjectId = listedRuns.find(run => run.id === activeId)?.input?.projectId;
+  const detail = useGraph(activeId ? companyId : null, issueId, activeId, activeProjectId);
   const receiptNotice = dispatchReceiptNotice(detail.data?.dispatches?.map(({ nodeId, receiptStatus }) => ({ nodeId, status: receiptStatus })));
   // A child task can point to a parent run outside its ordinary task list.
   const linkedRun = selected && detail.data?.runs?.find(run => run.id === selected);

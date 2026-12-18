@@ -280,6 +280,15 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
       return result;
     }
     return new Proxy(engine, { get(target, property) {
+      if (property === 'verifyUnitExecution') return async args => {
+        const run = await engine.getRun(args.runId);
+        if (!run || run.input?.paperclipCompanyId !== companyId) throw new Error('Graph run is unavailable in this company');
+        const resolution = await runResolution(engine, companyId, run);
+        if (!resolution) throw unsupportedError(run.pack, run.graph?.id, 'trusted unit execution verification is unavailable');
+        const api = hostApi(resolution, engine, args.actor, companyId, structuredClone(run));
+        if (typeof api.verifyUnitExecution !== 'function') throw unsupportedError(run.pack, run.graph?.id, 'trusted unit execution verification is unavailable');
+        return api.verifyUnitExecution({ nodeId: args.nodeId, attempt: args.attempt, unitId: args.unitId, entryId: args.entryId });
+      };
       const method = target[property];
       if (typeof method !== 'function') return method;
       if (property === 'startChildWorkflow') return async args => {

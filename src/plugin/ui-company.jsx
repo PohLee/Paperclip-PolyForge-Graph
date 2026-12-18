@@ -330,7 +330,7 @@ function Goals({ data, control, command, busy, companyId }) {
   const [reviewGoal,setReviewGoal]=useState(''),[reviewProject,setReviewProject]=useState(''),[receiptIds,setReceiptIds]=useState({}),[reviewRun,setReviewRun]=useState('');
 
   const goals=revisions.flatMap(revision=>revision.goals.map(goal=>({...goal,revisionId:revision.id,subjectId:revision.subjectId})));
-  const delivery=useGraphData(reviewRun?companyId:null,undefined,reviewRun||undefined);
+  const delivery=useGraphData(reviewRun?companyId:null,undefined,reviewRun||undefined,reviewProject||undefined);
   const reviewGoals=reviewRun?array(delivery.data?.run?.goalContext?.revisions).flatMap(revision=>revision.goals.map(goal=>({...goal,revisionId:revision.id}))):goals;
   const selectedGoal=reviewGoals.find(goal=>goal.id===reviewGoal);
   const receipts=array(control.evidenceReceipts).map(item=>item.receipt).filter(Boolean).filter(receipt=>receipt.kind==='metric'&&receipt.projectId===reviewProject&&receipt.data?.goalId===reviewGoal&&receipt.data?.goalRevisionId===selectedGoal?.revisionId&&Date.parse(receipt.expiresAt)>Date.now());
@@ -482,7 +482,7 @@ function ShadowRecord({ shadow, launch, command, busy, navigation, owner }) {
 
 function Activity({ control, data, command, busy, companyId, navigation }) {
   const [runId,setRunId]=useState(''),[body,setBody]=useState(''),[nodeId,setNodeId]=useState('');
-  const details=useGraphData(companyId,undefined,runId||undefined);
+  const details=useGraphData(companyId,undefined,runId||undefined,array(data.runs).find(item=>item.id===runId)?.input?.projectId);
   const selectedRun=details.data?.run?.id===runId?details.data.run:null;
   async function intervene(){try{await command(selectedRun?.takeover?'resolve-takeover':'take-over',{runId,nodeId,takeoverId:selectedRun?.takeover?.id,outcome:'resume',reason:body});details.refresh();}catch{}}
   const run=array(data.runs).find(item=>item.id===runId);

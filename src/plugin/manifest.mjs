@@ -180,12 +180,15 @@ const manifest = {
       type: 'object',
       properties: {
         issueId: { type: 'string' },
-        operation: { type: 'string', enum: ['start', 'record-work-decision', 'submit', 'self-review', 'review', 'decide', 'escalate', 'pause', 'resume', 'open-conflict', 'record-conflict-position', 'product-decision', 'record-intervention', 'propose-improvement', 'update-improvement'] },
+        operation: { type: 'string', enum: ['start', 'verify-unit-execution', 'schedule-status', 'schedule-admit', 'schedule-enable', 'record-work-decision', 'submit', 'self-review', 'review', 'decide', 'escalate', 'pause', 'resume', 'open-conflict', 'record-conflict-position', 'product-decision', 'record-intervention', 'propose-improvement', 'update-improvement'] },
         graphId: { type: 'string' },
         mode: { type: 'string', enum: ['manual', 'assisted', 'autonomous'] },
         input: { type: 'object' },
         runId: { type: 'string' },
         nodeId: { type: 'string' },
+        attempt: { type: 'integer', minimum: 1 },
+        unitId: { type: 'string' },
+        entryId: { type: 'string' },
         output: { type: 'object' },
         payloads: { type: 'object', description: 'Versioned Pack artifact payloads keyed by kind; the trusted host wrapper validates these before storing.' },
         artifacts: { type: 'array', items: { type: 'object', properties: {

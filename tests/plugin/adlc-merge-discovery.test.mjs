@@ -202,7 +202,7 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
     run.nodeStates[row.auditNodeId] = completed(namespace, { [row.auditKind]: audit });
   } else {
     const pr = implementationPr;
-    if (graph.version === '0.1.11') {
+    if (['0.1.11', '0.1.12'].includes(graph.version)) {
       const baseSha = contractPins?.find(pin => pin.section === 'technical')?.commit ?? base;
       run.nodeStates.modernize = completed(namespace, { modernize_report: { id: 'review-base', version: '1',
         outcome: 'MODERNIZE', headSha: pr.headSha, baseSha, mergeBaseSha: baseSha, baseBranch: 'main',

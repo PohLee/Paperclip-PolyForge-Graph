@@ -1,4 +1,16 @@
 import { randomUUID } from 'node:crypto';
+import { continuityKernel } from './trusted-pack-adapters.mjs';
+
+// These prepare decisions only. Callers must durably serialize the decision and
+// any ownership change before acting on it.
+export function previewHandoffDecision(existing, decision, packet, local, localAuthority) {
+  const checks = continuityKernel.verifyHandoff(packet, local);
+  return { checks, ...continuityKernel.decideHandoff(existing, decision, packet, checks, localAuthority) };
+}
+
+export function previewHandoffThaw(owner, freeze, proof, trust, localAuthority) {
+  return continuityKernel.thawHandoff(owner, freeze, proof, trust, localAuthority);
+}
 
 function table(namespace, name) {
   if (!/^plugin_[a-z0-9_]+$/.test(namespace)) throw new Error('Invalid host database namespace');

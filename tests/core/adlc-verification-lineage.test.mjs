@@ -237,7 +237,16 @@ test('unverified reports retain human exception handling and report names are pr
   await assert.rejects(engine.submitNode({ ...work.request, output: inventedProof }), /proof is missing from its current accepted verification report/);
   await work.submit();
   const decision = await gate(engine, run);
-  const escalated = await engine.escalateNode({ ...decision, reason: 'No evidence, request human disposition' });
+  const request = { ...decision, reason: 'No evidence, request human disposition' };
+  await assert.rejects(engine.escalateNode(request), /risk_brief/);
+  const risk = { id: 'AC-1', risk: 'A regression may remain undetected', impact: 'The expected behavior may fail',
+    affected: 'Users of the proposed release', safeguards: 'Keep the release on hold',
+    evidence: 'Current acceptance matrix v2 records no result', residualRisk: 'AC-1 has not been exercised',
+    approveEffect: 'Record a verification exception', declineEffect: 'Require a new report',
+    recommendation: 'Require a new report', rationale: 'The current report cannot demonstrate AC-1',
+    approver: 'Project owner', whyAsked: 'Only the owner may accept unverified work', started: false };
+  const escalated = await engine.escalateNode({ ...request, evidence: [...decision.evidence,
+    { kind: 'risk_brief', summary: JSON.stringify(risk) }] });
   const answer = { ...decision, expectedRunDigest: runValidationDigest(await engine.getRun(run.id)), expectedDecisionId: escalated.decision.id };
   await assert.rejects(engine.resolveHumanGate(answer), /exception reason for AC-1/);
   await engine.resolveHumanGate({ ...answer, evidence: [...answer.evidence, { kind: 'acceptance_exception',

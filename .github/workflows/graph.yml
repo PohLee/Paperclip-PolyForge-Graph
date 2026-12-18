@@ -11,6 +11,18 @@ permissions:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: polyforge_test
+          POSTGRES_DB: polyforge_test
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d polyforge_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: Paperclip-PolyForge-Graph
@@ -29,4 +41,10 @@ jobs:
         with:
           node-version: 24
       - run: sh ./install.sh --build-only
-      - run: npm test
+      - run: npm install --prefix "$RUNNER_TEMP/polyforge-postgres" --no-save --package-lock=false postgres@3.4.7
+      - run: |
+          export POLYFORGE_TEST_POSTGRES_MODULE="$RUNNER_TEMP/polyforge-postgres/node_modules/postgres/src/index.js"
+          npm test
+        env:
+          POLYFORGE_RUN_POSTGRES_TESTS: '1'
+          POLYFORGE_TEST_DATABASE_URL: postgres://postgres:polyforge_test@127.0.0.1:5432/polyforge_test
