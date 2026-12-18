@@ -9,7 +9,7 @@ const { replayInput, runShadow, legacyGraphRoute, buildReplaySubjects, DECISION_
 // so a vector change always ships to both hosts together.
 export const decisionContractPin = Object.freeze({
   contractVersion: DECISION_CONTRACT_VERSION,
-  vectorDigest: 'sha256:68acec8ddbbab0db0e9c40df8d96aa0c6fe33bdbc775c90014e6a37c40fe00fd'
+  vectorDigest: 'sha256:1b65d128282003f85c9a70b11e7bb48aa5645e6eec782269a9aadb971959acd5'
 });
 
 const legacyFromKind = kind => (kind === 'agent'
