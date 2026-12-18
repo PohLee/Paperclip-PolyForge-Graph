@@ -3,6 +3,7 @@ import { PLUGIN_RPC_ERROR_CODES } from '@paperclipai/plugin-sdk/protocol';
 import { createHash, randomUUID } from 'node:crypto';
 import { PaperclipStore, getDispatch, claimDispatch, claimDispatchWakeup, releaseDispatchWakeup, bindDispatchRunFromCheckout, updateDispatch, getDispatchForIssue, listGraphCompanies, reconcileDispatchSlots, reserveDispatchSlot, markDispatchCheckoutVerified, dispatchExecutionFinished } from './store.mjs';
 import { contextInventory, reviewPacket } from './review-context.mjs';
+import { withholdGroomingSelfReview } from './grooming-visibility.mjs';
 import { arenaAgents } from './seat-dispatch.mjs';
 import { createDispatchAdmission } from './dispatch-admission.mjs';
 import { beginEffect, confirmEffect, settleAbsentEffect, reconcileEffectSuccess, getEffect, retireUnsentEffect, cancelUnsentEffects } from './effect-ledger.mjs';
@@ -323,6 +324,7 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
   }
 
   async function dispatchContext(engine, run, node, phase, options) {
+    run = withholdGroomingSelfReview(run);
     const cleanReview = reviewPacket(run, node.id, phase, options);
     if (cleanReview) return JSON.stringify(bounded(cleanReview), null, 2);
     const upstream = new Set();

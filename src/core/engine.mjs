@@ -1,4 +1,5 @@
 import { escalationRisk } from './risk-brief.mjs';
+import { hasStandaloneMaintenanceAdmission } from './standalone-maintenance.mjs';
 import { activeDispatchAttempt, nextAttemptNumber, nodeAttemptNumber } from './node-attempt.mjs';
 import { selfReviewKey } from './self-review-receipt.mjs';
 import { contractHistory } from './contract-history.mjs';
@@ -223,7 +224,7 @@ export function affectedNodes(run, initialIds) {
   return ids;
 }
 
-function present(value, name) {
+function present(value, name, run) {
   if (value === null || value === undefined || value === '') return false;
   if (name === 'product_decision_refs') return Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === 'string' && item);
   if (name.startsWith('versioned_') || name.endsWith('_identity') || name === 'implementation_candidate') {
@@ -234,7 +235,7 @@ function present(value, name) {
     }
     return false;
   }
-  if (Array.isArray(value)) return value.length > 0;
+  if (Array.isArray(value)) return value.length > 0 || (name === 'contract_pins' && hasStandaloneMaintenanceAdmission(run));
   if (typeof value === 'object') return Object.keys(value).length > 0;
   return true;
 }
@@ -242,7 +243,7 @@ function present(value, name) {
 function missingInputs(run, node, active) {
   const prior = ancestors(run.graph, node.id);
   const available = new Set();
-  for (const [name, value] of Object.entries(run.input ?? {})) if (present(value, name)) available.add(name);
+  for (const [name, value] of Object.entries(run.input ?? {})) if (present(value, name, run)) available.add(name);
   for (const id of prior) {
     if (!active.has(id) || run.nodeStates[id].status !== 'completed') continue;
     for (const artifact of run.nodeStates[id].artifacts ?? []) if (artifact.kind && artifact.id && artifact.version) available.add(artifact.kind);
@@ -488,10 +489,19 @@ function decisionRecord(state, run, actor, details, now) {
     issueId: details.issueId ?? run?.input?.paperclipIssueId ?? null,
     affectedRefs: copy(details.affectedRefs ?? []),
     ...(details.candidateBinding ? { candidateBinding: details.candidateBinding } : {}),
+    ...(details.grooming !== undefined ? { grooming: copy(details.grooming) } : {}),
   };
   state.decisions.push(record);
   audit(state, 'decision.recorded', { decisionId: record.id, runId: run?.id ?? null, nodeId: record.nodeId }, now);
   return record;
+}
+
+// Pack adapters bind codebase-grooming decisions to a structured payload. Core stores it
+// verbatim on the decision record; only plain JSON objects are accepted.
+function groomingPayload(value) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error('Decision grooming payload must be an object');
+  return JSON.parse(JSON.stringify(value));
 }
 
 function authorizedDecisionRule(run, type, actor) {
@@ -1655,7 +1665,8 @@ export class GraphEngine {
     return binding;
   }
 
-  async decideNode({ runId, nodeId, actor, outcome, reason, evidence = [], artifacts = [], options = [], expectedDispatch, expectedRunDigest, idempotencyKey, confirmation = false, confirmationDocument }) {
+  async decideNode({ runId, nodeId, actor, outcome, reason, evidence = [], artifacts = [], options = [], expectedDispatch, expectedRunDigest, idempotencyKey, confirmation = false, confirmationDocument, grooming: groomingInput }, { hostRequestDigest } = {}) {
+    const grooming = groomingPayload(groomingInput);
     if (outcome === 'human') return this.escalateNode({ runId, nodeId, actor, reason, evidence, options, expectedDispatch, expectedRunDigest, idempotencyKey });
     const identity = trustedActor(actor);
     return this.#change(idempotencyKey && `decide:${runId}:${nodeId}:${idempotencyKey}`, (state) => {
@@ -1675,7 +1686,7 @@ export class GraphEngine {
       const isRework = node.reworkTarget && outcome === (node.reworkOutcome ?? 'rework');
       if (!isRework && !outgoing.some((edge) => selected(edge, { outcome }))) throw new Error('Decision outcome has no route');
       const candidateBinding = this.#freezeApproval(run, node, outcome, confirmation, confirmationDocument);
-      const record = decisionRecord(state, run, identity, { type: node.decisionType ?? nodeId, status: 'decided', outcome, reason, evidence, artifacts, options, candidateBinding, nodeId, rule }, this.now);
+      const record = decisionRecord(state, run, identity, { type: node.decisionType ?? nodeId, status: 'decided', outcome, reason, evidence, artifacts, options, candidateBinding, nodeId, rule, grooming }, this.now);
       nodeState.attempts.push({ at: this.now(), actor: identity, outcome, decisionId: record.id, artifacts: copy(artifacts), evidence: copy(evidence) });
       nodeState.outcome = outcome; nodeState.artifacts = copy(artifacts);
       if (isRework) {
@@ -1686,8 +1697,8 @@ export class GraphEngine {
           audit(state, 'rework.waiting_human', { runId, nodeId, decisionId: record.id }, this.now);
         } else this.#rework(state, run, nodeId, node.reworkTarget, record.id);
       } else this.#finish(state, run, nodeId, this.now);
-      return { node: copy(nodeState), decision: copy(record) };
-    }, { runId, nodeId, actor: identity, outcome, reason, evidence, artifacts, options, expectedDispatch, expectedRunDigest, confirmation });
+      return { node: copy(nodeState), decision: copy(record), decisionId: record.id };
+    }, { runId, nodeId, actor: identity, outcome, reason, evidence, artifacts, options, expectedDispatch, expectedRunDigest, confirmation, ...(grooming !== undefined && { grooming }) }, { hostRequestDigest });
   }
   async escalateNode({ runId, nodeId, actor, reason, evidence = [], options = [], expectedDispatch, expectedRunDigest, idempotencyKey }) {
     const identity = trustedActor(actor);
@@ -1702,8 +1713,9 @@ export class GraphEngine {
       return { run: copy(run), decision: copy(record) };
     }, { runId, nodeId, actor: identity, reason, evidence, options, expectedDispatch, expectedRunDigest });
   }
-  async resolveHumanGate({ runId, nodeId, actor, outcome, reason, evidence = [], artifacts = [], options = [], expectedDecisionId, expectedRunDigest, idempotencyKey, confirmation = false, confirmationDocument }) {
+  async resolveHumanGate({ runId, nodeId, actor, outcome, reason, evidence = [], artifacts = [], options = [], expectedDecisionId, expectedRunDigest, idempotencyKey, confirmation = false, confirmationDocument, grooming: groomingInput }, { hostRequestDigest } = {}) {
     const identity = trustedActor(actor);
+    const grooming = groomingPayload(groomingInput);
     if (identity.kind !== 'human' || !identity.roles.includes('human-owner')) throw new Error('Human owner decision required');
     return this.#change(idempotencyKey && `human-gate:${runId}:${nodeId}:${idempotencyKey}`, (state) => {
       const run = state.runs[runId], pending = run?.pendingHuman;
@@ -1726,7 +1738,7 @@ export class GraphEngine {
       const isRework = node.reworkTarget && outcome === (node.reworkOutcome ?? 'rework');
       if (!isRework && !run.graph.edges.some((edge) => edge.from === nodeId && selected(edge, { outcome }))) throw new Error('Decision outcome has no route');
       const candidateBinding = this.#freezeApproval(run, node, outcome, confirmation, confirmationDocument);
-      const record = decisionRecord(state, run, identity, { type: node.decisionType ?? nodeId, status: 'decided', outcome, reason, evidence, artifacts, options, candidateBinding, nodeId, rule: { ...rule, humanEscalation: true }, supersedes: pending.escalationDecisionId }, this.now);
+      const record = decisionRecord(state, run, identity, { type: node.decisionType ?? nodeId, status: 'decided', outcome, reason, evidence, artifacts, options, candidateBinding, nodeId, rule: { ...rule, humanEscalation: true }, supersedes: pending.escalationDecisionId, grooming }, this.now);
       ns.attempts.push({ at: this.now(), actor: identity, outcome, decisionId: record.id, artifacts: copy(artifacts), evidence: copy(evidence) });
       ns.outcome = outcome; ns.artifacts = copy(artifacts); delete run.pendingHuman; run.status = 'running';
       if (isRework) {
@@ -1736,8 +1748,8 @@ export class GraphEngine {
           audit(state, 'rework.waiting_human', { runId, nodeId, decisionId: record.id }, this.now);
         } else this.#rework(state, run, nodeId, node.reworkTarget, record.id);
       } else this.#finish(state, run, nodeId, this.now);
-      return { run: copy(run), decision: copy(record) };
-    }, { runId, nodeId, actor: identity, outcome, reason, evidence, artifacts, options, expectedDecisionId, expectedRunDigest, confirmation }, { bindRunDigest: true });
+      return { run: copy(run), decision: copy(record), decisionId: record.id };
+    }, { runId, nodeId, actor: identity, outcome, reason, evidence, artifacts, options, expectedDecisionId, expectedRunDigest, confirmation, ...(grooming !== undefined && { grooming }) }, { bindRunDigest: true, hostRequestDigest });
   }
   async pauseRun({ runId, actor, reason, idempotencyKey }) {
     const identity = trustedActor(actor);

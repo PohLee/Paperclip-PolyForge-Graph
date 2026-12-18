@@ -12,6 +12,8 @@ Core 0.7.0 adds optional technical design, comprehension, multi-axis audit and p
 
 Delivery scheduling is under development and remains disabled pending the paired release and verified project baseline. See the [delivery optimization index](docs/delivery-optimization.md).
 
+Codebase grooming (`codebase-grooming@0.1.0` in `adlc@1.1.0`) is experimental and off by default. Review the [Paperclip installation constraint](docs/grooming-installation.md) and [activation requirements](docs/grooming-activation.md) first. [Codebase grooming on Graph](docs/codebase-grooming-host.md) covers the audit, maintenance, merge and closure checks.
+
 ## Install into an existing Paperclip instance
 
 Use Node.js 24.11 or newer, npm, and Git. On Windows, run the commands in Git Bash. The Paperclip server must be able to read the checkout, and its CLI profile must have permission to install plugins.

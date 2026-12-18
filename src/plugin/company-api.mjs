@@ -19,6 +19,7 @@ import { createShadowLaunchStore } from './shadow-launch-store.mjs';
 import { temporaryAgentFingerprint } from './temporary-agent-launch-store.mjs';
 import { nativeIntakeAssignee, wakeCeoIssue } from './ceo-dispatch.mjs';
 import { configureEvidenceProviders, providerConfiguration } from './evidence-config.mjs';
+import { groomingEvidenceKinds, groomingProviderErrors } from './grooming-evidence.mjs';
 import { applyGraphConfigChange } from './graph-config-change.mjs';
 import { settingsRoles, mappingSuggestions, validateSettings } from './settings.mjs';
 import { DELIVERY_LIMITS, DELIVERY_LIMIT_HARD_MAX } from '../core/delivery-limits.mjs';
@@ -41,7 +42,7 @@ function versionMatches(version, range = {}) {
 export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, getConfig, setConfig, compareAndSetConfig, invalidateCapabilities = () => {},
   patchRoleBindings, trustedActor, dispatchReady,
   capabilitiesFor, getEvidenceProviders, setEvidenceProviders, shadowRuntime: suppliedShadowRuntime, temporaryAgentRuntime,
-  packRegistry, githubPacks }) {
+  packRegistry, githubPacks, groomingCommand = null }) {
   const provisioning = new Set();
   const shadowRuntime = suppliedShadowRuntime ?? createShadowRuntime({ host, engineFor, getConfig });
   async function identity(companyId, hostActor) {
@@ -370,6 +371,12 @@ export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, g
   async function command({ companyId, hostActor, body }) {
     const payload = object(body);
     const operation = required(payload.operation, 'operation');
+    // Codebase grooming has read operations without a reason or idempotency key, and resolves
+    // project-scoped authority itself. See src/plugin/grooming-host.mjs.
+    if (operation.startsWith('grooming-')) {
+      if (typeof groomingCommand !== 'function') throw new Error('Codebase grooming is unavailable on this host');
+      return groomingCommand({ companyId, hostActor, operation, payload });
+    }
     const { actor, isAdministrator, config } = await identity(companyId, hostActor);
     const capabilities = await capabilitiesFor(companyId);
     const { store, engine, control } = await engineFor(companyId);
@@ -499,7 +506,7 @@ export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, g
         }
         ids.add(provider.id);
         if (provider.companyId !== companyId || !Array.isArray(provider.kinds) || !provider.kinds.length ||
-            provider.kinds.some((kind) => !['release', 'metric'].includes(kind))) throw new Error('Evidence provider scope or kinds are invalid');
+            provider.kinds.some((kind) => !['release', 'metric', ...groomingEvidenceKinds].includes(kind))) throw new Error('Evidence provider scope or kinds are invalid');
         if (!provider.secretRef || provider.secretRef.type !== 'secret_ref' || !uuid(provider.secretRef.secretId)) {
           throw new Error('Evidence provider requires a Paperclip secret reference');
         }
@@ -511,6 +518,9 @@ export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, g
         for (const projectId of provider.projectIds ?? []) await project(companyId, projectId);
         if (provider.maxAgeSeconds !== undefined && (!Number.isInteger(provider.maxAgeSeconds) ||
           provider.maxAgeSeconds < 1 || provider.maxAgeSeconds > 90 * 86400)) throw new Error('Invalid evidence receipt age limit');
+        const groomingErrors = groomingProviderErrors(provider);
+        if (groomingErrors.length) throw new Error(groomingErrors.join('; '));
+        if (provider.endpoint !== undefined && !provider.kinds.includes('grooming-observation')) throw new Error('Only a grooming-observation provider has an endpoint');
       }
       } });
     }

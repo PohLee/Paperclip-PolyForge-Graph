@@ -247,7 +247,7 @@ export async function resolvePureSyncMapping(db, { companyId, repositoryId, pull
   const rows = await store.chain({ companyId, repositoryId, pullNumber, fromHeadSha, toHeadSha });
   if (!rows?.length) return null;
   const steps = rows.map(row => ({
-    syncId: row.syncId, generation: row.generation, sourceRunId: row.sourceRunId, successorRunId: row.successorRunId,
+    syncId: row.syncId, generation: row.generation, projectId: row.projectId, sourceRunId: row.sourceRunId, successorRunId: row.successorRunId,
     fromHeadSha: row.authorizedHeadSha, toHeadSha: row.resultHeadSha, oldBaseSha: row.baseSha, newBaseSha: row.resultBaseSha,
     mapping: row.mapping,
   }));

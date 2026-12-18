@@ -55,7 +55,7 @@ const runMutations = new Set([...routedMethods, 'recordWorkDecision', 'reviewWor
 
 /** Host-owned adapter registry. Pack data describes requirements but never authorizes executable code. */
 export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDigest, runtimeStore, runValidationDigest,
-  systemActorId, hostServices = {} }) {
+  systemActorId, hostServices = {}, beforeDecision = null }) {
   if (!Array.isArray(trustedAdapters) || typeof adapterBundleDigest !== 'string' || !runtimeStore?.get || !runtimeStore?.record) {
     throw new Error('Trusted Pack adapter registry dependencies missing');
   }
@@ -227,6 +227,23 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
       const defectIntegration = run.packId === 'adlc' &&
         run.graph.id === 'bug-fast-lane' && run.graph.version === '0.1.1' && args.nodeId === 'integrate-candidate';
       const defectSubmission = methodName === 'submitNode' && defectIntegration;
+      // A fresh host observation changes the validated payload. Match the
+      // authenticated command before observing again, including the displayed
+      // run digest and dispatch. No caller field is excluded from the digest.
+      const revalidation = run.packId === 'adlc' && run.graph.id === 'codebase-grooming' &&
+        args.nodeId === 'revalidate-approval' && args.outcome !== 'human' &&
+        ['decideNode', 'resolveHumanGate'].includes(methodName);
+      if (revalidation && args.idempotencyKey) {
+        hostRequestDigest = digest(canonical({ methodName, args }));
+        const prefix = methodName === 'decideNode' ? 'decide' : 'human-gate';
+        const receipt = await readPackReceipt(engine.store, [prefix, args.runId, args.nodeId, args.idempotencyKey].join(':'));
+        if (receipt?.hostRequestDigest) {
+          if (receipt.hostRequestDigest !== hostRequestDigest) throw new Error('Idempotency key reused with different Pack request or actor');
+          const api = hostApi(resolution, engine, actor, companyId, capturedRun);
+          await api.reconcileGroomingRevalidation({ runId: run.id, decisionId: receipt.result.decision.id });
+          return structuredClone(receipt.result);
+        }
+      }
       if ((methodName === 'recordSelfReview' || defectSubmission) && args.idempotencyKey) {
         hostRequestDigest = packRequestDigest(args);
         const key = defectSubmission ? `node:${args.runId}:${args.nodeId}:${args.idempotencyKey}`
@@ -246,8 +263,17 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
         (args.expectedRunDigest !== undefined && (methodName === 'decideNode' ||
           (methodName === 'submitNode' && actor?.kind === 'system')));
       const expectedRunDigest = preserveDigest ? args.expectedRunDigest : runValidationDigest(run);
+      // Validation reads the captured snapshot. Once the adapter's own write has committed,
+      // follow-up reads (such as grooming ledger events derived from the new attempt) must
+      // see the committed run instead of the pre-write snapshot.
+      let committed = false;
+      const write = call => async checked => { const result = await call(checked); committed = true; return result; };
       const validationEngine = new Proxy(engine, { get(target, property) {
-        if (property === 'getRun') return async id => id === capturedRun.id ? structuredClone(capturedRun) : target.getRun(id);
+        if (property === 'getRun') return async id => id === capturedRun.id && !committed ? structuredClone(capturedRun) : target.getRun(id);
+        const routed = route(target, property);
+        return property === methodName && typeof routed === 'function' ? write(routed) : routed;
+      } });
+      function route(target, property) {
         if (property === methodName && hostRequestDigest) return checked => {
           // Older receipts only fingerprint the validated command. Restore its recorded advisory
           // after validation so Core still compares all caller-controlled fields on replay.
@@ -268,7 +294,11 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
           return checked => target[property]({ ...checked, expectedDispatch: args.expectedDispatch });
         const value = target[property];
         return typeof value === 'function' ? value.bind(target) : value;
-      } });
+      }
+      // Host-owned checks that no Pack adapter may skip, such as the grooming G5 guard.
+      if (beforeDecision && (methodName === 'decideNode' || methodName === 'resolveHumanGate')) {
+        await beforeDecision({ companyId, engine, run: structuredClone(capturedRun), nodeId: args.nodeId, outcome: args.outcome, actor });
+      }
       const api = hostApi(resolution, validationEngine, actor, companyId, capturedRun);
       const method = api[methodName];
       if (typeof method !== 'function') throw unsupportedError(run.pack, run.graph?.id,
@@ -375,6 +405,15 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
     const support = graphStatus(pack, graphId, resolution, true, companyId);
     if (!support.available) throw new Error(support.reason);
   }
+  /**
+   * Trusted Host API of an installed Pack, bound to one authenticated actor and no run.
+   * Used for host-initiated Pack operations such as grooming offers; it never elevates the actor.
+   */
+  function hostApiFor({ engine, companyId, actor, pack }) {
+    const resolution = resolve(pack);
+    if (!resolution) throw unsupportedError(pack, null, 'no trusted adapter is installed for this Pack');
+    return hostApi(resolution, engine, actor, companyId, null);
+  }
   return { resolve, requiresAdapter, graphStatus, statusPack, runStatus, runtimeBindingError, withEngine, assertPackStart,
-    assertChildStart: assertPackStart };
+    assertChildStart: assertPackStart, hostApiFor };
 }

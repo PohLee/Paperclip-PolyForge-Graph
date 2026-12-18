@@ -28,6 +28,16 @@ export function pullPins(body) {
   return pins;
 }
 
+// Standalone maintenance has no contract pins. A PR body may omit the block or carry an empty one; any pin is a mismatch.
+export function standalonePullPins(body) {
+  const blocks = [...body.matchAll(/^\x60{3}polyforge-contract-pins\r?\n([\s\S]*?)^\x60{3}[ \t]*\r?$/gm)];
+  if (blocks.length > 1) throw new Error('Expected at most one polyforge-contract-pins block in PR body');
+  if (!blocks.length) return [];
+  const pins = JSON.parse(blocks[0][1]);
+  if (!Array.isArray(pins) || pins.length) throw new Error('Standalone maintenance PR must not carry contract pins');
+  return [];
+}
+
 class MergeOwnershipConflict extends Error {
   constructor(reason) { super(reason); this.reason = reason; }
 }
@@ -70,10 +80,36 @@ export function implementationJournal(db, companyId, repositoryId, pullNumber) {
   };
 }
 
+/**
+ * Read the current main commit of a configured project repository through the GitHub App
+ * with inspection permissions only. Returns null when the project has no App access; the
+ * caller then treats the head as unobserved instead of trusting a supplied value.
+ */
+export async function readProjectMainHead(host, companyId, projectId, repository) {
+  const config = await host.config.get(companyId);
+  const project = config?.adlcProjects?.[projectId];
+  if (!project || !validGitHubId(project.githubRepositoryId) || !/^[\w.-]+\/[\w.-]+$/.test(repository ?? '') ||
+      project.repository?.toLowerCase() !== repository.toLowerCase() || project.githubAccess === 'paperclip' || !config?.githubApp) return null;
+  const transport = createHostGitHubTransport(host);
+  const tokens = createInstallationTokenProvider({ host, companyId, app: config.githubApp, allowedPermissions: githubInspectionPermissions });
+  const prefix = 'https://api.github.com/repos/' + repository + '/';
+  const github = createImplementationGitHubAdapter({
+    getInstallationToken: () => tokens.getToken({ repositoryId: project.githubRepositoryId }),
+    fetch: (url, options) => {
+      if (!url.startsWith(prefix)) throw new Error('Unexpected repository');
+      return transport('https://api.github.com/repositories/' + project.githubRepositoryId + '/' + url.slice(prefix.length), options);
+    },
+    installedValidator: {}, receipts: null, readBlobResponse: readGitHubBlob,
+  });
+  const head = await github.getRef({ repository, ref: 'refs/heads/main' });
+  return /^[a-f0-9]{40}$/.test(head ?? '') ? head : null;
+}
+
 // `access` is 'read', 'merge' or 'sync'. The booleans of earlier callers still mean read and merge.
 async function connection(host, companyId, run, repository, pullNumber, access = 'read') {
   const mode = access === true ? 'merge' : access === false ? 'read' : access;
   const write = mode !== 'read';
+  const standalone = run.input?.standalone_maintenance_admission !== undefined;
   const config = await host.config.get(companyId);
   const project = { ...config?.adlcProjects?.[run.input.projectId], id: run.input.projectId };
   if (!validGitHubId(project.githubRepositoryId) || !Number.isSafeInteger(pullNumber) || pullNumber < 1 ||
@@ -130,9 +166,18 @@ async function connection(host, companyId, run, repository, pullNumber, access =
     }
   };
   github.assertPullPins = (pr, pins) => {
+    if (standalone) {
+      if (pins?.length || standalonePullPins(pr.body).length) throw new Error('PR contract pins changed');
+      return;
+    }
     if (!isDeepStrictEqual(normalizedPins(pullPins(pr.body)), normalizedPins(pins))) throw new Error('PR contract pins changed');
   };
   return { project, app: config.githubApp, github, snapshot, trustedCheck, completedCheck };
+}
+
+export async function readProjectPullSnapshot(host, companyId, run, { repository, pullNumber }) {
+  const { snapshot } = await connection(host, companyId, run, repository, pullNumber);
+  return snapshot();
 }
 
 export function implementationServices(host, { companyId, run }, engineFor) {
@@ -288,7 +333,7 @@ export function implementationServices(host, { companyId, run }, engineFor) {
       const deps = dependencyChanges ?? [{ name: 'unclassified', from: null, to: null }];
       const assessment = modelSeatRules.assessDeterministicRisk({ ...project, changes, dependencyChanges: deps });
       return { headSha, baseRef: pr.baseRef, baseSha: pr.baseSha, upToDate: true, checksPassed: true, currentPins: (await engine.getRun(run.id)).contract_pins,
-        prPins: pullPins(pr.body), changes, dependencyChanges: deps, changedFiles: changes.flatMap(c => [c.path, c.previousPath].filter(Boolean)),
+        prPins: run.input.standalone_maintenance_admission !== undefined ? standalonePullPins(pr.body) : pullPins(pr.body), changes, dependencyChanges: deps, changedFiles: changes.flatMap(c => [c.path, c.previousPath].filter(Boolean)),
         majorDependencyBump: assessment.rules.includes('major-dependency-bump'), neverAutoMerge: assessment.neverAutoMerge,
         authorAgentId: Object.hasOwn(project.githubAuthors ?? {}, pr.author.toLowerCase()) ? project.githubAuthors[pr.author.toLowerCase()] : null };
     },
@@ -348,7 +393,23 @@ export async function assertSchedulingLineageReady(db, companyId, run, runs, pro
   }
   if (scheduled) return verifyScheduledCandidate({ companyId, run, lineage, decisions:proof.decisions, project:await proof.project() });
 }
-export async function executeImplementationRequests({ host, engineFor, resolveAdapter, runtimeBindingError, syncOptions = {} }) {
+// Without the host's ledger-aware guard, still refuse any run whose lineage is grooming work.
+async function lineageGroomingGuard({ run, state }) {
+  const seen = new Set(), queue = [run];
+  while (queue.length) {
+    const current = queue.shift();
+    if (!current || seen.has(current.id)) continue;
+    seen.add(current.id);
+    if (['codebase-grooming', 'maintenance-change'].includes(current.graph?.id) || current.input?.grooming_handoff) {
+      throw Object.assign(new Error('Grooming-origin work cannot merge without the grooming merge guard'), { code: 'grooming-merge-blocked' });
+    }
+    for (const id of [current.parentWorkflow?.runId, current.parentRunId, current.input?.parentRunId, current.input?.branch_sync?.grant?.sourceRun])
+      if (id) queue.push(state.runs?.[id]);
+  }
+}
+
+export async function executeImplementationRequests({ host, engineFor, resolveAdapter, runtimeBindingError, syncOptions = {},
+  assertGroomingMerge = lineageGroomingGuard, groomingDelegation }) {
   const queue = table(host.db.namespace, 'adlc_merge_requests');
   // A concurrent refresh may have taken ownership since the initial scan.
   // Recheck on admission and on every ordinary queue write.
@@ -379,9 +440,16 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
         const admitted = await resolveCurrentMergeAdmission({ companyId, run, runs: state.runs, occurrence: row,
           project, decisions: new Map(state.decisions.map(item => [item.id, item])), resolveAdapter, runtimeBindingError });
         if (!admitted?.manifest) throw new Error('Current implementation admission required');
-        const syncAuthorization = checkGrant && run.input.branch_sync?.grant
+        // Checked on admission and again inside the merge authorization, immediately before the write.
+        const grooming = await assertGroomingMerge({ companyId, run, state, stage: 'merge-write',
+          pr: { repository: admitted.payload?.repository, pullNumber: admitted.payload?.pullNumber,
+            headSha: manifestHead(admitted.manifest) ?? admitted.payload?.headSha } });
+        const exactGroomingApproval = Boolean(run.input.branch_sync?.grant && grooming?.path === 'exact');
+        if (run.input.standalone_maintenance_admission !== undefined && grooming?.path !== 'exact')
+          throw new Error('Standalone maintenance requires exact grooming approval before the merge write');
+        const syncAuthorization = checkGrant && run.input.branch_sync?.grant && !exactGroomingApproval
           ? await checkHostedDelegation({ db:host.db, run, project, state }) : undefined;
-        return { ...admitted, project, app: config.githubApp, run, syncAuthorization };
+        return { ...admitted, project, app: config.githubApp, run, syncAuthorization, exactGroomingApproval };
       }
       const approved = await admission({ checkGrant:false });
       if (approved) {
@@ -394,13 +462,16 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
         const merge = github.merge;
         github.merge = (input, authorize) => merge(input, async () => {
           const fresh = await admission();
-          if (!fresh || !isDeepStrictEqual(fresh.project, project) || !isDeepStrictEqual(fresh.app, app) || !isDeepStrictEqual(fresh.syncAuthorization, approved.syncAuthorization)) {
+          if (!fresh || !isDeepStrictEqual(fresh.project, project) || !isDeepStrictEqual(fresh.app, app) ||
+              fresh.exactGroomingApproval !== approved.exactGroomingApproval || !isDeepStrictEqual(fresh.syncAuthorization, approved.syncAuthorization)) {
             throw new Error('GitHub merge authorization changed');
           }
           return authorize();
         });
         await mergeImplementation({ engine, github, project, runId, pullNumber, decisionId, manifest,
-          resolveSyncAuthorization: run.input.branch_sync?.grant ? async () => {
+          standaloneMaintenance: run.input.standalone_maintenance_admission !== undefined,
+          exactGroomingApproval: approved.exactGroomingApproval,
+          resolveSyncAuthorization: run.input.branch_sync?.grant && !approved.exactGroomingApproval ? async () => {
             const fresh = await admission();
             if (!fresh || !isDeepStrictEqual(fresh.project, project) || !isDeepStrictEqual(fresh.app, app))
               throw Error('GitHub merge authorization changed');
@@ -414,7 +485,7 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
     } catch (error) {
       host.logger?.warn?.('ADLC implementation verification deferred', { companyId, runId, error: errorSummary(error) });
       const conflict = error instanceof MergeOwnershipConflict;
-      let reason = conflict ? error.reason : 'implementation-verification-pending';
+      let reason = conflict ? error.reason : error?.code === 'grooming-merge-blocked' ? 'grooming-merge-blocked' : 'implementation-verification-pending';
       if (error?.code === 'base-drift' && drift) {
         // Main advanced under the approved head. A project that opted in gets a durable refresh; the rest
         // keep a typed reason instead of the generic pending one.
@@ -436,7 +507,7 @@ export async function executeImplementationRequests({ host, engineFor, resolveAd
       }
     }
   }
-  try { await executeBranchSyncs({ host, engineFor, ...syncOptions }); }
+  try { await executeBranchSyncs({ host, engineFor, groomingDelegation, ...syncOptions }); }
   catch (error) { host.logger?.warn?.('ADLC branch sync tick deferred', { error: errorSummary(error) }); }
 }
 
@@ -449,7 +520,7 @@ function manifestHead(manifest) {
 
 // Drive durable branch refreshes: claim, update the PR branch under the verified conditions, record the
 // pure-sync proof, then start the linked verification run. Every step is fenced and resumable.
-export async function executeBranchSyncs({ host, engineFor, store = createBranchSyncStore(host.db), sleep, limit, startSuccessor, connect } = {}) {
+export async function executeBranchSyncs({ host, engineFor, store = createBranchSyncStore(host.db), sleep, limit, startSuccessor, connect, groomingDelegation } = {}) {
   const loadRun = async claimed => {
     const { engine } = await engineFor(claimed.companyId);
     const state = await new PaperclipStore(host.db, claimed.companyId).read();
@@ -472,5 +543,5 @@ export async function executeBranchSyncs({ host, engineFor, store = createBranch
       catch (error) { if (error instanceof MergeOwnershipConflict) return { conflict: true }; throw error; }
     },
     startSuccessor: startSuccessor ?? (({ context, claimed, headSha, kind, reason }) => startSuccessorRun({
-      engine: context.engine, host, run: context.run, project: context.project, headSha, syncId: claimed.syncId, kind, reason })) });
+      engine: context.engine, host, run: context.run, project: context.project, headSha, syncId: claimed.syncId, kind, reason, groomingDelegation })) });
 }

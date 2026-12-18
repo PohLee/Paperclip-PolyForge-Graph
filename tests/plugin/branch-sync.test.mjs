@@ -515,3 +515,20 @@ test('the successor run keeps its predecessor lineage and the new head, and is c
   await assert.rejects(startSuccessorRun({ engine, host: {}, run: { ...run, startedBy: undefined }, headSha: 'b'.repeat(40), syncId: 's', kind: 'verification' }), /successor-unsupported/);
   await assert.rejects(startSuccessorRun({ engine, host: {}, run: { ...run, graph: { id: 'implementation', version: '0.1.14' } }, headSha: 'b'.repeat(40), syncId: 's', kind: 'verification' }), /successor-unsupported/);
 });
+
+test('a grooming successor carries its handoff but never a sync grant, so G5 stays exact', async () => {
+  const requests = [];
+  const engine = { startRun: async request => { requests.push(request); return { id: 'run-' + requests.length }; } };
+  const handoff = { kind: 'grooming-handoff', id: 'handoff-1', revision: '1' };
+  const run = { id: 'run-0', packId: 'adlc', packVersion: '1.0.0', mode: 'assisted', startedBy: { id: 'owner', kind: 'human', roles: ['human-owner'], executionId: null }, graph: { id: 'verification', version: '0.1.12', nodes: [] },
+    input: { projectId: 'project', paperclipIssueId: 'issue', paperclipCompanyId: companyId, grooming_handoff: handoff,
+      branch_sync: { syncId: 'sync-0', grant: { id: 'grant-0', sourceRun: 'run-earlier' } },
+      pr_head: { id: 'pr:org/repo#7', version: 'a'.repeat(40), repository: 'org/repo', pullNumber: 7, headSha: 'a'.repeat(40) },
+      contract_pins: [{ section: 'product', contractId: 'C', commit: 'c'.repeat(40) }], verification_scope: { id: 'scope' } } };
+  // No database is needed: the grant lookup is skipped for grooming work.
+  await startSuccessorRun({ engine, host: {}, run, project: { automationMode: 'assisted' }, headSha: 'b'.repeat(40), syncId: 'sync-1', kind: 'verification' });
+  const [request] = requests;
+  assert.deepEqual(request.input.grooming_handoff, handoff);
+  assert.equal(request.input.branch_sync.grant, undefined);
+  assert.equal(request.mode, 'manual', 'a predecessor that ran under a grant falls back to manual');
+});

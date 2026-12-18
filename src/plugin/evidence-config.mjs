@@ -45,7 +45,7 @@ export async function configureEvidenceProviders({ companyId, actor, reason, req
 
 export function providerConfiguration(value) {
   if (!value || typeof value !== 'object') throw new Error('Evidence provider configuration is required');
-  const allowed = ['id', 'companyId', 'kinds', 'projectIds', 'maxAgeSeconds', 'enabled', 'secretRef'];
+  const allowed = ['id', 'companyId', 'kinds', 'projectIds', 'maxAgeSeconds', 'enabled', 'secretRef', 'endpoint'];
   if (Object.keys(value).some(key => !allowed.includes(key))) throw new Error('Unknown evidence provider configuration field');
   if (value.secretRef && Object.keys(value.secretRef).some(key => !['type', 'secretId', 'version'].includes(key))) {
     throw new Error('Only a Paperclip secret reference may be stored');

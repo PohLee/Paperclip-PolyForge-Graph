@@ -33,6 +33,9 @@ export const githubPublicationProjectProperties = {
   implementationMergeEnabled: gateSchema,
   implementationBranchSyncEnabled: { ...gateSchema, description: 'Allow the host to merge main into an approved PR branch when main advances, then start a fresh verification run for the new head. Requires implementationMergeEnabled and a GitHub App with Contents and Pull requests write access.' },
   syncApprovalEnabled: { ...gateSchema, description: 'Offer one low-risk merge after verified clean main updates within 24 hours.' },
+  codebaseGrooming: { type: 'object', additionalProperties: false, properties: {
+    mergeDelegation: { ...gateSchema, description: 'Allow a scoped G5 grant for grooming after a verified documentation sync and signed protected-input discovery.' },
+  } },
   revokedSyncGrants: { type: 'array', items: { type:'string', pattern:'^sha256:[0-9a-f]{64}$' },
     description: 'Grant IDs withdrawn by the project owner. Keep each entry through its expiry.' },
   scheduleEvidencePublicKey: { type: 'string', description: 'Ed25519 public key of the independent scheduling evidence service (PEM).' },
@@ -108,6 +111,11 @@ export function githubAppConfigErrors(config) {
     }
     if (project.implementationBranchSyncEnabled === true && (native || project.implementationMergeEnabled !== true)) {
       errors.add('github-branch-sync-requires-merge');
+    }
+    if (project.codebaseGrooming !== undefined && (!record(project.codebaseGrooming) ||
+        Object.keys(project.codebaseGrooming).some(key => key !== 'mergeDelegation') ||
+        (project.codebaseGrooming.mergeDelegation !== undefined && typeof project.codebaseGrooming.mergeDelegation !== 'boolean'))) {
+      errors.add('github-grooming-delegation-config-invalid');
     }
     if (project.defectCaseEvidence !== undefined && typeof project.defectCaseEvidence !== 'boolean') errors.add('github-defect-case-evidence-invalid');
     if (project.evidenceAppId !== undefined && !validGitHubId(project.evidenceAppId)) errors.add('github-evidence-app-invalid');

@@ -2,6 +2,7 @@ import { supervisorReviewRequirements } from '../core/engine.mjs';
 import { modelSeatRules } from './trusted-pack-adapters.mjs';
 import { latestAttemptArtifacts, artifactBody } from '../core/artifact-output.mjs';
 import { continuityKernel } from './trusted-pack-adapters.mjs';
+import { withholdGroomingSelfReview } from './grooming-visibility.mjs';
 
 const copy = value => structuredClone(value);
 
@@ -24,6 +25,8 @@ export function isIndependentReview(run, nodeId, phase = 'work') {
 // author's self-assessment, work decisions, or intermediate conversation.
 export function reviewPacket(run, nodeId, phase = 'work', { includeSupervisorRequirements = true } = {}) {
   if (!isIndependentReview(run, nodeId, phase)) return null;
+  // codebase-grooming: the first PE assessment never sees the LE self-review.
+  run = withholdGroomingSelfReview(run);
   const node = run.graph.nodes.find(item => item.id === nodeId);
   if (phase === 'work' && run.packId === 'adlc' && run.graph.id === 'implementation' && run.graph.version === '0.1.14' &&
       ['council-a','council-b','council-c'].includes(nodeId)) {
@@ -118,6 +121,7 @@ export function contextInventory(parts) {
 // Derived from the durable Graph state, so a new session can recover without
 // trusting an agent-authored summary as the source of truth.
 export function handoffSnapshot(run, { decisions = [], workItems = [] } = {}) {
+  run = withholdGroomingSelfReview(run);
   const completed = Object.entries(run.nodeStates)
     .filter(([, state]) => state.status === 'completed')
     .map(([nodeId, state]) => ({ nodeId, artifacts: copy(state.artifacts ?? []),

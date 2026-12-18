@@ -94,6 +94,7 @@ function assertSuccessorSupported(run, project) {
       !['human', 'agent'].includes(run.startedBy.kind)) {
     throw new SyncBlock('successor-unsupported');
   }
+  if (run.input.maintenance_admission_receipt) throw new SyncBlock('maintenance-readmission-required');
   let policy;
   try { policy = verificationPolicy(run.graph); }
   catch { throw new SyncBlock('successor-unsupported'); }
@@ -103,11 +104,16 @@ function assertSuccessorSupported(run, project) {
   }
 }
 
-export async function startSuccessorRun({ engine, host, run, project, headSha, syncId, kind, reason }) {
+export async function startSuccessorRun({ engine, host, run, project, headSha, syncId, kind, reason, groomingDelegation }) {
   assertSuccessorSupported(run, project);
   const { goalContext: _goal, parentWorkflow: _parentWorkflow, parentRunId: _parent, ...inherited } = run.input;
-  const grant = kind === 'verification' && await syncPermissionForSuccessor({ engine, db:host.db, run, project, headSha, syncId });
-  const mode = grant ? 'assisted' : run.input.branch_sync?.grant ? 'manual' : (run.mode ?? 'manual');
+  // Grooming work keeps exact G5 approval on every head unless the grooming host allows
+  // limited delegation for this project (opt-in, migration 041, trusted protected-input
+  // observation). Even then the grant reaches G5 only through the grooming merge checks.
+  const groomingWork = run.input.grooming_handoff !== undefined;
+  const grant = kind === 'verification' && (!groomingWork || await groomingDelegation?.(run, project) === true) &&
+    await syncPermissionForSuccessor({ engine, db:host.db, run, project, headSha, syncId });
+  const mode = grant ? 'assisted' : groomingWork || run.input.branch_sync?.grant ? 'manual' : (run.mode ?? 'manual');
   if (grant) assertAutomationModeCeiling(mode,project);
   const input = { ...inherited, parentRunId: run.id, pr_head: { ...run.input.pr_head, version: headSha, headSha },
     branch_sync: { syncId, kind, ...(grant && {grant}), ...(reason && { reason }), previousHeadSha: run.input.pr_head.headSha, headSha } };

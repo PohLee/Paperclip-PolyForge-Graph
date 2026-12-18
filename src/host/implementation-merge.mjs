@@ -1,4 +1,5 @@
 import { verificationPolicy } from './verification-policy.mjs';
+import { hasStandaloneMaintenanceAdmission } from '../core/standalone-maintenance.mjs';
 import { contractPublicationError } from './contract-publication-causes.mjs';
 import { resolveAutomationMode } from './automation-mode.mjs';
 import { checkCompatibilityProof, checkModernizeBasis, modelSeatRules } from '../plugin/trusted-pack-adapters.mjs';
@@ -140,7 +141,9 @@ async function assessRisk(github, snapshot, repository, assessDeterministicRisk,
 
 // The Host supplies immutable verification bytes and resolves the author identity.
 export async function mergeImplementation({
-  engine, github, project, runId, pullNumber, decisionId, manifest, authorAgentId, resolveAuthor, resolveSyncAuthorization,
+  engine, github, project, runId, pullNumber, decisionId, manifest, authorAgentId, resolveAuthor, resolveSyncAuthorization, exactGroomingApproval = false,
+  // Standalone maintenance: the run carries no pins by design. Ordinary runs keep both checks below.
+  standaloneMaintenance = false,
 }, { assessDeterministicRisk = modelSeatRules.assessDeterministicRisk } = {}) {
   const { repository } = project;
   if (!repository || !project.id || !Number.isSafeInteger(pullNumber) || pullNumber < 1
@@ -165,7 +168,8 @@ export async function mergeImplementation({
   // A withdrawn or expired grant must stop new writes. It must never obscure
   // a receipt for an earlier write whose response was lost.
   const syncAuthorization = await resolveSyncAuthorization?.();
-  if (run.input.branch_sync?.grant && !syncAuthorization) throw Error('Missing clean sync authorization');
+  if (run.input.branch_sync?.grant && !syncAuthorization && !(exactGroomingApproval && run.input.grooming_handoff))
+    throw Error('Missing clean sync authorization');
   const subjects = [
     { artifactId: 'pr:' + repository + '#' + pullNumber, version: headSha },
     { artifactId: manifest.id, version: manifest.revisionId },
@@ -183,14 +187,21 @@ export async function mergeImplementation({
     }
     const current = await engine.getRun(runId);
     if (['paused', 'stopped'].includes(current?.status)) throw new Error('Implementation run is on hold');
-    if (!current?.contract_pins?.length) throw new Error('Implementation requires non-empty contract pins');
-    if (!current.contract_pins.some(pin => pin.section === 'product')) throw new Error('Implementation requires a product contract pin');
+    if (standaloneMaintenance) {
+      if (!hasStandaloneMaintenanceAdmission(current) || current.input.pr_head.repository !== repository ||
+          current.input.pr_head.pullNumber !== pullNumber || current.input.pr_head.headSha !== headSha)
+        throw new Error('Standalone maintenance requires both admissions for this verification and PR head');
+      if (!Array.isArray(current?.contract_pins) || current.contract_pins.length) throw new Error('Standalone maintenance must not carry contract pins');
+    } else {
+      if (!current?.contract_pins?.length) throw new Error('Implementation requires non-empty contract pins');
+      if (!current.contract_pins.some(pin => pin.section === 'product')) throw new Error('Implementation requires a product contract pin');
+    }
     const decision = approval(current, await engine.listDecisions({ runId }), decisionId, subjects);
     assertFreshImplementationEvidence(current, decision, manifest);
     return { current, decision };
   }
   const initial = await currentApproval();
-  if (mode === 'manual' && !owner(initial.decision, project)) throw new Error('Configured human owner approval is required');
+  if ((mode === 'manual' || exactGroomingApproval) && !owner(initial.decision, project)) throw new Error('Configured human owner approval is required');
   const baseSha = await github.getRef({ repository, ref: 'refs/heads/main' });
   if (!sha.test(baseSha)) throw new Error('Invalid main commit SHA');
   const pr = await github.getPullSnapshot({ repository, pullNumber, baseSha });
@@ -244,6 +255,7 @@ export async function mergeImplementation({
     }
     const riskLevel = deterministic && model ? levels[Math.max(levels.indexOf(deterministic.floor), levels.indexOf(model))] : null;
     const autoMerged = !owner(decision, project);
+    if (exactGroomingApproval && autoMerged) throw new Error('Configured human owner approval is required');
     if (autoMerged && (decision.actor?.kind !== 'agent' || !authorAgentId || decision.actor.id === authorAgentId
       || !riskLevel || deterministic.neverAutoMerge.length || !evidenceComplete
       || !(mode === 'full-auto' || (mode === 'assisted' && riskLevel === 'low'
