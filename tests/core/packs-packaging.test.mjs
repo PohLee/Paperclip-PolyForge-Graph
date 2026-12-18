@@ -61,6 +61,7 @@ async function fixture(root, marker, mergeProducers = []) {
   await write(join(root, 'shared/adlc/scheduling/index.mjs'), `export const marker = '${marker}';`);
   await write(join(root, 'shared/adlc/efficiency/index.mjs'), `export const marker = '${marker}';`);
   await write(join(root, 'shared/adlc/continuity/index.mjs'), `export const marker = '${marker}';`);
+  await write(join(root, 'shared/adlc/runtime/grooming.mjs'), `export const marker = '${marker}';`);
   await write(join(root, 'shared/adlc/index.mjs'), `import { readFileSync } from 'node:fs';
     const marker = readFileSync(new URL('./marker.txt', import.meta.url), 'utf8');
     export const pack = ${JSON.stringify(adlc)};
@@ -102,7 +103,8 @@ test('selected Pack root supplies manifest, snapshot, digests and executable ada
   await build({ entryPoints: ['src/plugin/worker.mjs'], outfile: join(out, 'dist/worker.js'), bundle: true, packages: 'bundle', platform: 'node', format: 'esm', logLevel: 'silent',
     plugins: [compiledTrustedPackImportPlugin('./trusted-pack-adapters.mjs')], define: snapshotDefine });
   const manifest = (await import(pathToFileURL(join(out, 'dist/manifest.js')).href)).default;
-  const { trustedPackAdapters: adapters, mergeProducers, modelSeatRules, schedulingKernel, continuityKernel, verificationPolicy, checkModernizeBasis, checkCompatibilityProof } = await import(pathToFileURL(join(out, 'dist/trusted-pack-adapters.mjs')).href);
+  const { trustedPackAdapters: adapters, mergeProducers, modelSeatRules, schedulingKernel, continuityKernel, groomingKernel, verificationPolicy, checkModernizeBasis, checkCompatibilityProof } = await import(pathToFileURL(join(out, 'dist/trusted-pack-adapters.mjs')).href);
+  assert.equal(groomingKernel.marker, 'from-B');
   assert.equal(schedulingKernel.marker, 'from-B');
   assert.equal(continuityKernel.marker, 'from-B');
   assert.equal(verificationPolicy(), 'from-B');

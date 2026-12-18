@@ -25,12 +25,17 @@ export function createGroomingLedgerStore(db) {
     return { revision: Number(row.revision), events };
   }
 
-  /** Read one ledger. The key must already be canonical and company-verified. */
-  async function read(companyId, { projectId, repository }) {
+  async function load(companyId, { projectId, repository }) {
     const row = await readRow(companyId, projectId, repository);
     const ledger = row ? { kind: 'grooming-ledger', version: 1, projectId, repository, revision: row.revision, events: row.events }
       : emptyLedger({ projectId, repository });
-    return validateLedger(ledger);
+    // A restored, empty ledger has revision zero just like an absent row, but needs a CAS update.
+    return { ledger: validateLedger(ledger), exists: row !== null };
+  }
+
+  /** Read one ledger. The key must already be canonical and company-verified. */
+  async function read(companyId, key) {
+    return (await load(companyId, key)).ledger;
   }
 
   /**
@@ -41,7 +46,7 @@ export function createGroomingLedgerStore(db) {
   async function append(companyId, key, events, expectedRevision) {
     if (!Array.isArray(events)) throw new Error('Grooming ledger events must be an array');
     for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-      const current = await read(companyId, key);
+      const { ledger: current, exists } = await load(companyId, key);
       let ledger = current, expected = expectedRevision;
       const appended = [];
       for (const event of events) {
@@ -55,7 +60,7 @@ export function createGroomingLedgerStore(db) {
       if (!appended.length) return { revision: ledger.revision, appended };
       foldLedger(ledger);
       const values = [companyId, key.projectId, key.repository, ledger.revision, JSON.stringify(ledger.events), eventsDigest(ledger.events)];
-      const written = current.revision === 0 && !current.events.length
+      const written = !exists
         ? await db.execute(`INSERT INTO ${ledgers} (company_id, project_id, repository, revision, events, events_digest)
             VALUES ($1,$2,$3,$4,$5::jsonb,$6) ON CONFLICT DO NOTHING`, values)
         : await db.execute(`UPDATE ${ledgers} SET revision=$4, events=$5::jsonb, events_digest=$6, updated_at=now()
@@ -121,7 +126,7 @@ export function createGroomingReminderStore(db) {
   }
   async function finish(companyId, key, dueKey, { state, issueId = null }) {
     await db.execute(`UPDATE ${reminders} SET state=$5, issue_id=$6, updated_at=now()
-      WHERE company_id=$1 AND project_id=$2 AND repository=$3 AND due_key=$4`,
+      WHERE company_id=$1 AND project_id=$2 AND repository=$3 AND due_key=$4 AND state='claimed'`,
     [companyId, key.projectId, key.repository, dueKey, state, issueId]);
   }
   async function list(companyId, key) {
