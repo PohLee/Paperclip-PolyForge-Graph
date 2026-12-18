@@ -106,7 +106,10 @@ function assertSuccessorSupported(run, project) {
 export async function startSuccessorRun({ engine, host, run, project, headSha, syncId, kind, reason }) {
   assertSuccessorSupported(run, project);
   const { goalContext: _goal, parentWorkflow: _parentWorkflow, parentRunId: _parent, ...inherited } = run.input;
-  const grant = kind === 'verification' && await syncPermissionForSuccessor({ engine, db:host.db, run, project, headSha, syncId });
+  // Grooming work keeps exact G5 approval on every head: Graph cannot observe the protected
+  // inputs of a sync, so a clean-sync grant never carries into a grooming successor.
+  const grant = kind === 'verification' && run.input.grooming_handoff === undefined &&
+    await syncPermissionForSuccessor({ engine, db:host.db, run, project, headSha, syncId });
   const mode = grant ? 'assisted' : run.input.branch_sync?.grant ? 'manual' : (run.mode ?? 'manual');
   if (grant) assertAutomationModeCeiling(mode,project);
   const input = { ...inherited, parentRunId: run.id, pr_head: { ...run.input.pr_head, version: headSha, headSha },

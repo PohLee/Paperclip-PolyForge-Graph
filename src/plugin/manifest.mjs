@@ -75,6 +75,10 @@ const manifest = {
         },
       } },
       adlcProfiles: { type: 'object', additionalProperties: { type: 'object' } },
+      codebaseGrooming: { type: 'object', properties: {
+        maintenanceAdmission: { type: 'boolean', default: false,
+          description: 'Allow maintenance-change and maintenance admission receipts. Takes effect only with a grooming-observation evidence provider.' },
+      } },
     },
   },
   capabilities: [
@@ -295,7 +299,7 @@ const manifest = {
       request: { type: 'object' }, temporaryAgentId: { type: 'string' },
       repair: { type: 'object' },
       offerId: { type: 'string' }, answer: { type: 'object' }, runId: { type: 'string' }, change: { type: 'object' },
-      expectedRevision: { type: 'integer' }, settings: { type: 'object' },
+      expectedRevision: { type: 'integer' }, settings: { type: 'object' }, evidenceRef: { type: 'string' },
     }, required: ['operation', 'reason', 'idempotencyKey'] },
   }],
   ui: { slots: [

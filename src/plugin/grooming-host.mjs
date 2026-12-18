@@ -5,6 +5,8 @@ import { createGroomingLedgerStore, createGroomingReminderStore } from './groomi
 import { projectGitHubAccess } from './project-github.mjs';
 import { readProjectMainHead } from './adlc-implementation.mjs';
 import { AuthorizationError } from './auth-error.mjs';
+import { getEvidenceProviders } from './store.mjs';
+import { createGroomingObserver, GroomingEvidenceUnavailable } from './grooming-evidence.mjs';
 
 // Paperclip host for ADLC codebase-grooming@0.1.0 (docs/codebase-grooming.md in Stacks).
 // Every ledger key is resolved from Paperclip and operator configuration, never from the
@@ -25,24 +27,27 @@ const string = value => typeof value === 'string' && value.trim() ? value.trim()
 const object = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 
 /**
- * Capabilities this Graph host enables. Maintenance admission and merge delegation stay off
- * until implementation and verification accept maintenance_admission_receipt and the
- * delegated path can resolve grooming_handoff, PE review receipts and protected inputs.
+ * Capabilities this Graph host enables for one company. Remediation is always available,
+ * but every batch is held until a trusted observer exists. Downstream enforcement needs a
+ * configured grooming-observation evidence provider; exact-head PE review receipts come
+ * from Core decisions recorded with grooming-pe-review. Maintenance admission also needs
+ * the operator opt-in `codebaseGrooming.maintenanceAdmission`. Merge delegation stays off.
  */
-export function graphGroomingCapabilities(observer) {
-  const canObserve = typeof observer?.observeBatch === 'function';
-  const canReview = canObserve && typeof observer?.resolvePeReceipt === 'function';
+export function graphGroomingCapabilities({ observer = false, maintenanceOptIn = false } = {}) {
+  const maintenance = observer && maintenanceOptIn;
   return {
     'grooming-audit': { enabled: true, version: GROOMING_CAPABILITY_VERSION },
     'grooming-remediation': { enabled: true, version: GROOMING_CAPABILITY_VERSION,
-      ...(canObserve ? {} : { limits: 'Revalidation holds every batch until a trusted external evidence observer is configured for the project' }) },
-    'downstream-grooming-enforcement': { enabled: canReview, version: GROOMING_CAPABILITY_VERSION,
-      ...(canReview ? {} : { reason: 'Trusted external observations and exact-head PE receipts are required' }) },
+      ...(observer ? {} : { limits: 'Revalidation holds every batch until a grooming-observation evidence provider is configured for the project' }) },
+    'downstream-grooming-enforcement': { enabled: observer, version: GROOMING_CAPABILITY_VERSION,
+      ...(observer ? {} : { reason: 'Configure a grooming-observation evidence provider; exact-head PE receipts are recorded with grooming-pe-review' }) },
     'architecture-grooming-offer': { enabled: true, version: GROOMING_CAPABILITY_VERSION },
-    'maintenance-admission': { enabled: false, version: GROOMING_CAPABILITY_VERSION,
-      reason: 'Maintenance admission has not been activated on Graph' },
-    'grooming-merge-delegation': { enabled: false, version: GROOMING_CAPABILITY_VERSION,
-      reason: 'The Graph G5 path cannot yet resolve grooming_handoff, grooming_pe_review_receipt and protected inputs' },
+    'maintenance-admission': { enabled: maintenance, version: GROOMING_CAPABILITY_VERSION,
+      ...(maintenance ? {} : { reason: observer ? 'The operator has not enabled codebaseGrooming.maintenanceAdmission'
+        : 'Maintenance admission needs downstream grooming enforcement and the operator opt-in codebaseGrooming.maintenanceAdmission' }) },
+    'grooming-merge-delegation': { enabled: false, version: GROOMING_CAPABILITY_VERSION, migration041: true, branchSync: false,
+      delegationOptIn: false, groomingChecksOnDelegatedPath: false,
+      reason: 'Graph has no trusted protected-input observation of intervening syncs; grooming work always needs exact G5 approval' },
   };
 }
 
@@ -50,13 +55,23 @@ export class GroomingMergeBlocked extends Error {
   constructor(message, details = {}) { super(message); this.code = 'grooming-merge-blocked'; this.details = details; }
 }
 
-export function createGroomingHost({ host, engineFor, getStore, hostApiFor, startRun, now = () => new Date().toISOString() }) {
+export function createGroomingHost({ host, engineFor, getStore, hostApiFor, startRun, now = () => new Date().toISOString(),
+  evidenceProviders = companyId => getEvidenceProviders(host.db, companyId), readMainHead = readProjectMainHead }) {
   const ledgers = createGroomingLedgerStore(host.db);
   const reminders = createGroomingReminderStore(host.db);
-  // Only host functions can supply observations. Project JSON, tool input and
-  // agent-generated artifacts must never enable a trusted evidence provider.
-  const observer = host.groomingEvidence;
-  const capabilities = graphGroomingCapabilities(observer);
+  // Only operator-configured evidence providers supply observations. Project JSON, tool
+  // input, imported receipts and agent-generated artifacts never enable a trusted observer.
+  const observer = createGroomingObserver({ host, providers: evidenceProviders, now });
+  // Fails closed: an unreadable configuration or provider list disables the trusted capabilities.
+  async function capabilitiesFor(companyId) {
+    const read = async (label, load) => {
+      try { return await load(); }
+      catch (error) { host.logger?.warn?.('Grooming ' + label + ' unavailable; trusted grooming capabilities stay disabled', { companyId, error: error.message }); return null; }
+    };
+    const config = typeof host.config?.get === 'function' ? await read('configuration', () => host.config.get(companyId)) : null;
+    return graphGroomingCapabilities({ observer: await read('evidence providers', () => observer.available(companyId)) === true,
+      maintenanceOptIn: config?.codebaseGrooming?.maintenanceAdmission === true });
+  }
   // In-process tokens prove that an architecture-offer start came from answerOffer.
   const offerStarts = new Map();
 
@@ -102,14 +117,14 @@ export function createGroomingHost({ host, engineFor, getStore, hostApiFor, star
 
   /**
    * Observe revalidation facts for each batch. Decision times come from Core decision records,
-   * the current head from the GitHub App. Missing trusted observations of open PRs,
-   * flags, experiments or migrations hold the affected batch.
+   * the current head from the GitHub App and external evidence from the signed answer of the
+   * configured grooming-observation provider. Anything unobserved holds the affected batch.
    */
   async function observations(companyId, run, batchIds, { purpose, handoff, pr }) {
     const request = run.input?.grooming_request ?? {};
     const key = await projectKey(companyId, request);
     let currentSha = null, headError = null;
-    try { currentSha = await readProjectMainHead(host, companyId, key.projectId, key.repository); }
+    try { currentSha = await readMainHead(host, companyId, key.projectId, key.repository); }
     catch (error) { headError = error.message; }
     const { engine } = await engineFor(companyId);
     const decisions = await engine.listDecisions({ runId: run.id });
@@ -122,18 +137,20 @@ export function createGroomingHost({ host, engineFor, getStore, hostApiFor, star
       const rows = [];
       if (disposition) rows.push({ kind: 'finding', id: disposition.id, issuedAt: disposition.at, revoked: superseded.has(disposition.id) });
       const approved = remedy?.grooming?.batches?.find(b => b.batchId === batchId && b.decision === 'approve');
-      if (approved) rows.push({ kind: 'remedy', id: remedy.id + ':' + batchId, issuedAt: remedy.at, revoked: superseded.has(remedy.id) });
+      // The shared contract binds each batch approval's own issue time, which the adapter checked
+      // against the Core record when the decision was made.
+      if (approved) rows.push({ kind: 'remedy', id: remedy.id + ':' + batchId, issuedAt: approved.issuedAt ?? remedy.at, revoked: superseded.has(remedy.id) });
       const ownerBatch = owner?.grooming?.batches?.find(b => b.batchId === batchId && b.decision === 'approve');
-      if (ownerBatch) rows.push({ kind: 'owner', id: owner.id + ':' + batchId, issuedAt: owner.at, revoked: superseded.has(owner.id) });
-      const unobservedHead = !currentSha;
-      let observed;
-      if (currentSha && typeof observer?.observeBatch === 'function') {
+      if (ownerBatch) rows.push({ kind: 'owner', id: owner.id + ':' + batchId, issuedAt: ownerBatch.issuedAt ?? owner.at, revoked: superseded.has(owner.id) });
+      let observed, gap = null;
+      if (!currentSha) gap = 'Current main head is unobserved' + (headError ? ' (' + headError + ')' : '');
+      else {
         try {
-          const result = await observer.observeBatch({ companyId, ...key, runId: run.id, batchId,
-            purpose: purpose ?? 'revalidate-approval', baselineSha: request.baselineSha, currentSha, handoff, pr });
-          if (result?.batchId === batchId && result.currentSha === currentSha && result.runId === run.id &&
-              result.projectId === key.projectId && result.repository === key.repository) observed = result;
+          observed = await observer.observeBatch({ companyId, ...key, runId: run.id, batchId, purpose: purpose ?? 'revalidate-approval',
+            baselineSha: request.baselineSha, currentSha, handoff, pr });
         } catch (error) {
+          if (!(error instanceof GroomingEvidenceUnavailable)) throw error;
+          gap = error.message;
           host.logger?.warn?.('Grooming evidence unavailable', { companyId, runId: run.id, batchId, error: error.message });
         }
       }
@@ -143,13 +160,87 @@ export function createGroomingHost({ host, engineFor, getStore, hostApiFor, star
         // Assessment requires a SHA. When the head is unobserved the baseline is restated and the
         // batch is held by the missing external evidence below; currentShaObserved records the gap.
         currentSha: currentSha ?? request.baselineSha,
-        currentShaObserved: !unobservedHead,
+        currentShaObserved: Boolean(currentSha),
         decisions: rows,
-        externalEvidence: observed?.facts?.externalEvidence ?? { observedAt: now(), complete: false, source: 'paperclip-graph',
-          reason: 'No trusted observer for open PRs, flags, experiments, migrations and rollback obligations is configured' +
-            (unobservedHead ? '; current main head is unobserved' + (headError ? ' (' + headError + ')' : '') : '') },
+        externalEvidence: observed?.facts?.externalEvidence ?? { observedAt: now(), complete: false, source: 'paperclip-graph', reason: gap },
+        ...(observed && { evidenceReceipt: observed.receipt }),
       }, group: observed?.group };
     }));
+  }
+
+  // ---- Exact-head PE review receipts ---------------------------------------
+
+  /** Actors who authored the grooming remedy or the downstream run's work cannot review it. */
+  async function authorsOf(engine, run) {
+    const ids = new Set();
+    for (const [nodeId, state] of Object.entries(run.nodeStates ?? {})) {
+      if (run.graph?.nodes?.find(n => n.id === nodeId)?.type !== 'task') continue;
+      for (const attempt of state.attempts ?? []) if (attempt.actor?.id) ids.add(attempt.actor.id);
+    }
+    const sourceId = run.input?.grooming_handoff?.origin?.sourceRunId;
+    const source = sourceId && await engine.getRun(sourceId);
+    if (source) for (const nodeId of ['confirm', 'publish-report', 'revise-remedy', 'handoff'])
+      for (const attempt of source.nodeStates?.[nodeId]?.attempts ?? []) if (attempt.actor?.id) ids.add(attempt.actor.id);
+    return ids;
+  }
+
+  const peBindingFields = ['repository', 'pullNumber', 'headSha', 'handoffId', 'handoffRevision', 'groomingRunId', 'subjectDigest', 'groupRevision'];
+  function latestPeReview(all, binding) {
+    const revoked = new Set(all.filter(row => row.type === 'grooming_pe_review' && row.status === 'revoked').map(row => row.supersedes));
+    return all.filter(row => row.type === 'grooming_pe_review' && row.status === 'approved' && !revoked.has(row.id) &&
+      peBindingFields.every(field => row.evidence?.[0]?.[field] === binding[field])).at(-1) ?? null;
+  }
+  function peBinding(handoff, pr) {
+    return { repository: pr.repository, pullNumber: pr.pullNumber, headSha: pr.headSha, handoffId: handoff.id, handoffRevision: handoff.revision,
+      groomingRunId: handoff.origin.sourceRunId, subjectDigest: handoff.authority.decisions[0].subjectDigest,
+      groupRevision: handoff.delivery.groupRevision ?? handoff.revision };
+  }
+
+  /**
+   * Record an authenticated PE decision on the exact head of a downstream run that carries a
+   * grooming handoff. The host derives the repository, PR, head and handoff from the run, so
+   * the reviewer cannot bind the review to anything else.
+   */
+  async function recordPeReview({ companyId, actor, runId, outcome, evidenceRef, reason, idempotencyKey }) {
+    if (!actor?.roles?.includes('principal-engineer')) throw new AuthorizationError('Only an authenticated PE records a grooming PE review');
+    if (!['approve', 'revoke'].includes(outcome)) throw new Error('outcome must be approve or revoke');
+    const { engine } = await engineFor(companyId);
+    const run = await engine.getRun(runId);
+    if (!run || run.packId !== 'adlc' || run.input?.paperclipCompanyId !== companyId || isGroomingGraph(run.graph?.id))
+      throw new Error('Name a downstream ADLC run of this company');
+    let handoff;
+    try { handoff = validateGroomingHandoff(run.input.grooming_handoff); }
+    catch { throw new GroomingBlocked('grooming_handoff_missing', 'The run carries no valid grooming_handoff'); }
+    const key = await projectKey(companyId, handoff.origin);
+    const pr = run.input.pr_head;
+    if (!pr || String(pr.repository).toLowerCase() !== key.repository || !Number.isSafeInteger(pr.pullNumber) || !/^[0-9a-f]{40}$/.test(pr.headSha ?? ''))
+      throw new Error('The run has no pull request head in the project repository');
+    const binding = { kind: 'grooming_pe_review', ...peBinding(handoff, pr), reviewedRunId: run.id };
+    const current = latestPeReview(await engine.listDecisions(), binding);
+    if (outcome === 'revoke') {
+      if (!current) throw new Error('No PE review of this head to revoke');
+      return engine.recordDecision({ type: 'grooming_pe_review', status: 'revoked', outcome: 'revoke', reason, actor, projectId: key.projectId,
+        supersedes: current.id, idempotencyKey, evidence: [{ ...binding, revokes: current.id }] });
+    }
+    if (handoff.origin.humanPeReviewRequired && actor.kind !== 'human')
+      throw new AuthorizationError('Manual grooming requires a fresh human PE review of this head');
+    if ((await authorsOf(engine, run)).has(actor.id)) throw new AuthorizationError('An author of this grooming work cannot review it');
+    if (typeof evidenceRef !== 'string' || !evidenceRef.trim()) throw new Error('evidenceRef names the review evidence');
+    return engine.recordDecision({ type: 'grooming_pe_review', status: 'approved', outcome: 'approve', reason, actor, projectId: key.projectId,
+      idempotencyKey, evidence: [{ ...binding, evidenceRef: evidenceRef.trim() }] });
+  }
+
+  /** The Core-recorded review of the exact head as a grooming_pe_review_receipt, or nothing. */
+  async function resolvePeReceipt(companyId, { handoff, repository, pullNumber, headSha }) {
+    let checked;
+    try { checked = validateGroomingHandoff(handoff); } catch { return undefined; }
+    const { engine } = await engineFor(companyId);
+    const binding = peBinding(checked, { repository, pullNumber, headSha });
+    const row = latestPeReview(await engine.listDecisions(), binding);
+    if (!row) return undefined;
+    return { kind: 'grooming_pe_review_receipt', id: row.id, ...binding, outcome: 'approve', revoked: false,
+      reviewer: { id: row.actor.id, kind: row.actor.kind, roles: row.actor.roles },
+      executionId: row.actor.executionId ?? 'paperclip-decision:' + row.id, evidenceRef: row.evidence[0].evidenceRef, reviewedAt: row.at };
   }
 
   /** Resolve authenticated PE and owner decisions recorded through grooming-settings-decision. */
@@ -180,7 +271,7 @@ export function createGroomingHost({ host, engineFor, getStore, hostApiFor, star
   function servicesFor({ companyId, run = null, actor = null }) {
     if (!companyId) return {};
     return {
-      groomingCapabilities: async () => capabilities,
+      groomingCapabilities: async () => capabilitiesFor(companyId),
       groomingPrBindings: async ({ repository, pullNumber }) => {
         const matches = await ledgers.handoffReferences(companyId, { repository, pullNumber });
         return matches.filter(m => m.binding).map(m => ({ ...m.binding, repository }));
@@ -193,8 +284,9 @@ export function createGroomingHost({ host, engineFor, getStore, hostApiFor, star
         if (observedRun?.input?.paperclipCompanyId !== companyId) throw new AuthorizationError('Grooming run is outside this company');
         return observations(companyId, observedRun, batchIds ?? [], context);
       },
-      resolveGroomingPeReviewReceipt: async input => observer?.resolvePeReceipt?.({ ...input, companyId }),
-      observeProtectedInputs: async input => observer?.observeProtectedInputs?.({ ...input, companyId }) ?? [],
+      resolveGroomingPeReviewReceipt: async input => resolvePeReceipt(companyId, input),
+      // Delegation is disabled on Graph, so no sync chain is ever reported as observed.
+      observeProtectedInputs: async () => [],
       verifyGroomingSettingsChange: async input => verifySettingsChange(companyId, actor, input),
       activeGroomingReviews: async key => activeReviews(companyId, await projectKey(companyId, key)),
       ...(run ? { groomingRunScope: Object.freeze({ runId: run.id }) } : {}),
@@ -222,7 +314,9 @@ export function createGroomingHost({ host, engineFor, getStore, hostApiFor, star
       }
       return;
     }
-    if (graphId === MAINTENANCE_WORKFLOW && !capabilities['maintenance-admission'].enabled) {
+    const capabilities = await capabilitiesFor(companyId);
+    if ((graphId === MAINTENANCE_WORKFLOW || input?.maintenance_admission_receipt !== undefined) &&
+        !capabilities['maintenance-admission'].enabled) {
       throw new GroomingBlocked('maintenance_admission_unsupported', capabilities['maintenance-admission'].reason);
     }
     const origin = object(input?.grooming_handoff?.origin);
@@ -330,13 +424,30 @@ export function createGroomingHost({ host, engineFor, getStore, hostApiFor, star
 
   // ---- Ledger views and recorded observations ------------------------------
 
+  /**
+   * Shared due work plus interrupted offer starts. A claimed offer whose run never started
+   * stays `starting`; only its claiming operator can resume it, so the host reminds them
+   * once per claim instead of retrying the start itself.
+   */
+  function hostDueWork(state) {
+    const due = dueWork(state, now());
+    const linked = new Set(state.runs.filter(r => r.source?.kind === 'architecture-offer').map(r => r.source.offerId));
+    for (const offer of Object.values(state.offers)) {
+      if (offer.status !== 'starting' || linked.has(offer.offerId)) continue;
+      for (const answer of offer.answers.filter(a => a.result?.status === 'starting'))
+        due.push({ dueKey: 'offer-start:' + offer.offerId + ':' + answer.answerId, kind: 'architecture-offer-start', recordId: offer.offerId,
+          dueAt: offer.createdAt, owner: answer.operatorId, answerId: answer.answerId });
+    }
+    return due.sort((a, b) => a.dueKey.localeCompare(b.dueKey));
+  }
+
   async function ledgerView(companyId, projectId) {
     const key = await projectKey(companyId, { projectId });
     const ledger = await ledgers.read(companyId, key);
     const state = foldLedger(ledger);
     return { ...key, revision: ledger.revision, settings: state.settings.at(-1)?.to ?? {}, findings: state.findings, observations: state.observations,
       occurrences: state.occurrences, exemptions: state.exemptions, handoffs: state.handoffs, offers: state.offers,
-      prevention: state.prevention, decisions: state.decisions, due: dueWork(state, now()),
+      prevention: state.prevention, decisions: state.decisions, due: hostDueWork(state),
       reminders: await reminders.list(companyId, key) };
   }
 
@@ -390,7 +501,7 @@ export function createGroomingHost({ host, engineFor, getStore, hostApiFor, star
   // ---- Due work and reminders ------------------------------------------------
 
   async function reminderIssue(companyId, key, item, allRuns) {
-    if (item.kind === 'architecture-offer') {
+    if (item.kind.startsWith('architecture-offer')) {
       const offer = foldLedger(await ledgers.read(companyId, key)).offers[item.recordId];
       return allRuns.find(run => run.id === offer?.architectureRunId)?.input?.paperclipIssueId ?? null;
     }
@@ -405,6 +516,7 @@ export function createGroomingHost({ host, engineFor, getStore, hostApiFor, star
       'exemption-notice': 'Lint exemption ' + item.recordId + ' expires soon. Owner ' + (item.owner ?? 'unknown') + ': remove the occurrence or request renewal through rule review.',
       'exemption-cleanup': 'Lint exemption ' + item.recordId + ' has expired. LE owns the cleanup item; renewal needs rule review.',
       'architecture-offer': 'An architecture review finished. Codebase grooming offer ' + item.recordId + ' is waiting for the operator: start a full or affected-area review, later, or skip.',
+      'architecture-offer-start': 'Starting the grooming review for offer ' + item.recordId + ' was interrupted. The operator who chose it (' + (item.owner ?? 'unknown') + ') can choose **Resume audit start**; the review is not running yet.',
     };
     return '**Codebase grooming due (' + key.projectId + ')**\n\n' + (lines[item.kind] ?? item.kind) + '\n\nDue: ' + item.dueAt + ' · Key: `' + item.dueKey + '`';
   }
@@ -415,7 +527,7 @@ export function createGroomingHost({ host, engineFor, getStore, hostApiFor, star
     const allRuns = await runs(companyId);
     for (const key of await ledgers.keys(companyId)) {
       const state = foldLedger(await ledgers.read(companyId, key));
-      for (const item of dueWork(state, now())) {
+      for (const item of hostDueWork(state)) {
         if (!await reminders.claim(companyId, key, item)) continue;
         const issueId = await reminderIssue(companyId, key, item, allRuns);
         if (!issueId) { await reminders.finish(companyId, key, item.dueKey, { state: 'unroutable' }); continue; }
@@ -470,7 +582,7 @@ export function createGroomingHost({ host, engineFor, getStore, hostApiFor, star
    * write. The shared groomingMergePath runs with the facts this host can actually observe;
    * a missing PE review receipt or live grooming check blocks both exact and delegated paths.
    */
-  async function assertMergeAllowed({ companyId, run, state, pr = run?.input?.pr_head, stage }) {
+  async function assertMergeAllowed({ companyId, run, state, pr = run?.input?.pr_head, stage, actor = null }) {
     const origin = await groomingOrigin(companyId, run, state, pr);
     if (!origin) return null;
     const base = { stage, runId: run.id, pullRequest: pr ? { repository: pr.repository, pullNumber: pr.pullNumber, headSha: pr.headSha } : null,
@@ -489,19 +601,27 @@ export function createGroomingHost({ host, engineFor, getStore, hostApiFor, star
         throw new Error('The merge target differs from the approved verification run');
       const bindings = await servicesFor({ companyId }).groomingPrBindings(pr);
       if (!checkPrBinding(bindings, { ...pr, handoff: valid })) throw new Error('Missing project ledger PR binding');
+      const capabilities = await capabilitiesFor(companyId);
       if (!capabilities['downstream-grooming-enforcement'].enabled)
         throw new Error(capabilities['downstream-grooming-enforcement'].reason);
       const { engine } = await engineFor(companyId);
       const api = await groomingApi(companyId, engine, run.startedBy, 'assessGroomingMerge');
-      const grant = run.input.branch_sync?.grant;
+      // A branch-sync grant never authorizes grooming work while delegation is disabled. The
+      // grant is withheld from the assessment, so only the exact path can result, and the
+      // human owner must approve this exact head at G5 on this run.
+      const grant = capabilities['grooming-merge-delegation'].enabled ? run.input.branch_sync?.grant : undefined;
       const decision = await api.assessGroomingMerge({ runId: run.id, grant });
       if (decision.path !== (grant ? 'delegated' : 'exact'))
         throw new Error(decision.reasons?.join('; ') || 'The selected merge authority is unavailable');
-      if (stage === 'merge-write' && decision.effective === 'high') {
+      const ownerRequired = decision.effective === 'high' || (run.input.branch_sync?.grant && !grant);
+      if (ownerRequired && stage === 'g5' && actor && !(actor.kind === 'human' && actor.roles?.includes('human-owner')))
+        throw new Error(decision.effective === 'high' ? 'High-risk work requires owner approval of the exact head'
+          : 'A sync grant cannot approve grooming work; the human owner must approve this exact head');
+      if (ownerRequired && stage === 'merge-write') {
         const id = run.nodeStates.g5?.attempts?.at(-1)?.decisionId;
         const approval = state.decisions.find(d => d.id === id && d.runId === run.id && d.outcome === 'accept');
         if (approval?.actor?.kind !== 'human' || !approval.actor.roles.includes('human-owner'))
-          throw new Error('High-risk work requires owner approval of the exact head');
+          throw new Error('Grooming work requires the human owner to approve the exact head at G5');
       }
       return decision;
     } catch (error) {
@@ -510,9 +630,9 @@ export function createGroomingHost({ host, engineFor, getStore, hostApiFor, star
   }
 
   return {
-    capabilities: () => capabilities, matrix: () => groomingCapabilityMatrix,
+    capabilities: capabilitiesFor, matrix: () => groomingCapabilityMatrix,
     servicesFor, projectKey, assertStart, recordCompletion, reconcileCompletions, listOffers, answerOffer,
-    ledgerView, recordEvents, recordSettingsDecision, activeReviews, remindDue, tick, groomingOrigin, assertMergeAllowed,
+    ledgerView, recordEvents, recordSettingsDecision, recordPeReview, resolvePeReceipt, activeReviews, remindDue, tick, groomingOrigin, assertMergeAllowed,
     digest: value => 'sha256:' + createHash('sha256').update(canonical(value)).digest('hex'),
   };
 }

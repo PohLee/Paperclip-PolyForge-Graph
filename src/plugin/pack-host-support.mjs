@@ -263,8 +263,17 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
         (args.expectedRunDigest !== undefined && (methodName === 'decideNode' ||
           (methodName === 'submitNode' && actor?.kind === 'system')));
       const expectedRunDigest = preserveDigest ? args.expectedRunDigest : runValidationDigest(run);
+      // Validation reads the captured snapshot. Once the adapter's own write has committed,
+      // follow-up reads (such as grooming ledger events derived from the new attempt) must
+      // see the committed run instead of the pre-write snapshot.
+      let committed = false;
+      const write = call => async checked => { const result = await call(checked); committed = true; return result; };
       const validationEngine = new Proxy(engine, { get(target, property) {
-        if (property === 'getRun') return async id => id === capturedRun.id ? structuredClone(capturedRun) : target.getRun(id);
+        if (property === 'getRun') return async id => id === capturedRun.id && !committed ? structuredClone(capturedRun) : target.getRun(id);
+        const routed = route(target, property);
+        return property === methodName && typeof routed === 'function' ? write(routed) : routed;
+      } });
+      function route(target, property) {
         if (property === methodName && hostRequestDigest) return checked => {
           // Older receipts only fingerprint the validated command. Restore its recorded advisory
           // after validation so Core still compares all caller-controlled fields on replay.
@@ -285,7 +294,7 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
           return checked => target[property]({ ...checked, expectedDispatch: args.expectedDispatch });
         const value = target[property];
         return typeof value === 'function' ? value.bind(target) : value;
-      } });
+      }
       // Host-owned checks that no Pack adapter may skip, such as the grooming G5 guard.
       if (beforeDecision && (methodName === 'decideNode' || methodName === 'resolveHumanGate')) {
         await beforeDecision({ companyId, engine, run: structuredClone(capturedRun), nodeId: args.nodeId, outcome: args.outcome, actor });

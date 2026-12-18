@@ -95,7 +95,7 @@ async function requestedPack(payload, companyId) {
 const availableCapabilities = {
   'dashboard-read-model': '1.0.0',
   // Satisfies codebase-grooming@0.1.0 compatibility.requiredCapabilities. maintenance-admission
-  // is not advertised, so maintenance-change cannot start on this host.
+  // is advertised per company only while the grooming host enables it (see loadCompanyCapabilities).
   'codebase-grooming': GROOMING_CAPABILITY_VERSION,
 };
 
@@ -107,6 +107,8 @@ async function loadCompanyCapabilities(companyId) {
   if (smallChangePilot?.supportsCompany(companyId)) capabilities['adlc-small-change-pilot'] = '1.0.0';
   if (providers.some((item) => item.enabled !== false && item.kinds?.includes('release'))) capabilities['verified-release-event'] = '1.0.0';
   if (providers.some((item) => item.enabled !== false && item.kinds?.includes('metric'))) capabilities['sourced-metrics'] = '1.0.0';
+  // maintenance-change requires this capability; it needs a trusted observer and operator opt-in.
+  if ((await groomingHost?.capabilities(companyId))?.['maintenance-admission']?.enabled) capabilities['maintenance-admission'] = GROOMING_CAPABILITY_VERSION;
   const sessions = host.agents?.sessions;
   if (['create', 'sendMessage', 'close', 'list'].every((method) => typeof sessions?.[method] === 'function')) {
     const config = await getGraphConfig(host.db, companyId);
@@ -690,7 +692,7 @@ async function groomingCommand({ companyId, hostActor, operation, payload }) {
   const engineer = ['lead-engineer', 'principal-engineer', 'human-owner'].some(role => actor.roles.includes(role));
   if (actor.kind !== 'human' && !engineer) throw new AuthorizationError('Codebase grooming needs a company member, the LE or the PE');
   const needProject = () => { if (!projectId) throw new Error('projectId is required'); return projectId; };
-  if (operation === 'grooming-capabilities') return { capabilities: groomingHost.capabilities(), matrix: groomingHost.matrix() };
+  if (operation === 'grooming-capabilities') return { capabilities: await groomingHost.capabilities(companyId), matrix: groomingHost.matrix() };
   if (operation === 'grooming-offers') {
     if (actor.kind === 'human') await groomingHost.reconcileCompletions(companyId);
     return { offers: await groomingHost.listOffers(companyId, projectId) };
@@ -727,6 +729,12 @@ async function groomingCommand({ companyId, hostActor, operation, payload }) {
       if (error?.code !== 'grooming-merge-blocked') throw error;
       return { groomingOrigin: true, path: 'blocked', reason: error.message, details: error.details, authorizes: false };
     }
+  }
+  if (operation === 'grooming-pe-review') {
+    const reason = string(payload.reason), idempotencyKey = string(payload.idempotencyKey);
+    if (!reason || !idempotencyKey) throw new Error('reason and idempotencyKey are required');
+    return groomingHost.recordPeReview({ companyId, actor, runId: string(payload.runId), outcome: string(payload.outcome),
+      evidenceRef: string(payload.evidenceRef), reason, idempotencyKey });
   }
   if (operation === 'grooming-reconcile-offers') {
     if (actor.kind !== 'human' || !(resolved.isAdministrator || actor.roles.includes('human-owner'))) throw new AuthorizationError('A human owner or admin is required');
@@ -862,6 +870,8 @@ const plugin = definePlugin({
   },
   async onConfigChanged(_config, context) {
     if (!context?.companyId) throw new Error('Company-scoped plugin config context required');
+    // codebaseGrooming.maintenanceAdmission changes the advertised capabilities.
+    invalidateCapabilities(context.companyId);
     // Runtime handlers read host config and plugin state by company on each call.
   },
   async setup(ctx) {
@@ -914,10 +924,10 @@ const plugin = definePlugin({
       systemActorId: ctx.manifest.id,
       // G5 for grooming-origin work needs the grooming handoff, PE review receipt and live
       // checks. Without them the decision is refused, on the exact and the delegated path.
-      beforeDecision: async ({ companyId, run, nodeId, outcome }) => {
+      beforeDecision: async ({ companyId, run, nodeId, outcome, actor }) => {
         if (run.packId !== 'adlc' || nodeId !== 'g5' || outcome !== 'accept') return;
         const state = await (await packRegistry.forCompany(companyId)).store.read();
-        await groomingHost.assertMergeAllowed({ companyId, run, state, stage: 'g5' });
+        await groomingHost.assertMergeAllowed({ companyId, run, state, stage: 'g5', actor });
       },
       runtimeStore: { get: (companyId, runId) => getPackRuntime(ctx.db, companyId, runId),
         getLatestValidation: (companyId, runId) => getLatestPackRuntimeValidation(ctx.db, companyId, runId),
