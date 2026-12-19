@@ -11,6 +11,7 @@ const modules = new Map([
   ['../../../PolyForge-Stacks/shared/adlc/product-method-contracts.mjs', 'shared/adlc/product-method-contracts.mjs'],
   ['../../../PolyForge-Stacks/shared/adlc/runtime/technical-workflow.mjs', 'shared/adlc/runtime/technical-workflow.mjs'],
   ['../../../PolyForge-Stacks/shared/adlc/runtime/grooming.mjs', 'shared/adlc/runtime/grooming.mjs'],
+  ['../../../PolyForge-Stacks/shared/adlc/decision/index.mjs', 'shared/adlc/decision/index.mjs'],
   ['../../../PolyForge-Stacks/shared/adlc/index.mjs', 'shared/adlc/index.mjs'],
   ['../../../PolyForge-Stacks/shared/adlc-creative-team/index.mjs', 'shared/adlc-creative-team/index.mjs'],
   ['../../../PolyForge-Stacks/shared/adlc/runtime/host-api.mjs', 'shared/adlc/runtime/host-api.mjs'],

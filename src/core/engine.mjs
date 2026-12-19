@@ -421,6 +421,20 @@ function workItems(run) {
   return items;
 }
 
+// Shadow observation of decision work. Copies only, errors swallowed, result ignored.
+function observeDecisionWork(shadow, run, items) {
+  try {
+    const descriptors = items.filter((item) => ['decide', 'review'].includes(item.operation)).map((item) => {
+      const node = run.graph.nodes.find((entry) => entry.id === item.nodeId);
+      const review = item.phase === 'supervisor';
+      return { runId: run.id, packId: run.packId ?? null, graphId: run.graph.id ?? null, graphVersion: run.graph.version ?? null,
+        mode: run.mode, nodeId: item.nodeId, phase: item.phase, role: item.role ?? null, legacyKind: item.kind,
+        decisionType: review ? node?.review?.decisionType ?? 'review' : node?.decisionType ?? item.nodeId };
+    });
+    if (descriptors.length) shadow.observe(Object.freeze(descriptors.map((entry) => Object.freeze(entry))));
+  } catch { /* the shadow can never affect the run */ }
+}
+
 // A delivery clock measures time in which the Graph can move without a person.
 // A parent follows its child; only an owner or the system can release a blocked child.
 export function deliveryClockTicking(state, run) {
@@ -732,7 +746,9 @@ function holdContractRuns(state, projectId, contractId, predicate, reason, now) 
 }
 
 export class GraphEngine {
-  constructor({ store = new MemoryStore(), now = () => new Date().toISOString(), availableCapabilities = {}, mergeProducers = [], candidatePayload } = {}) {
+  constructor({ store = new MemoryStore(), now = () => new Date().toISOString(), availableCapabilities = {}, mergeProducers = [], candidatePayload, decisionShadow } = {}) {
+    // Observation only: the shadow sees copies of decision work and can never change what the engine returns.
+    this.decisionShadow = decisionShadow;
     this.mergeProducers = mergeProducers;
     this.candidatePayload = candidatePayload;
     this.store = store; this.now = now; this.availableCapabilities = availableCapabilities; this.queue = Promise.resolve();
@@ -1174,7 +1190,12 @@ export class GraphEngine {
     });
   }
   async getReadyNodes(runId) { const run = await this.getRun(runId); if (!run) throw new Error('Run not found'); return await this.isDispatchEligible(runId) ? readyNodes(run) : []; }
-  async getWorkItems(runId) { const run = await this.getRun(runId); if (!run) throw new Error('Run not found'); return run.parentWorkflow && !await this.isDispatchEligible(runId) ? [] : workItems(run); }
+  async getWorkItems(runId) {
+    const run = await this.getRun(runId); if (!run) throw new Error('Run not found');
+    const items = run.parentWorkflow && !await this.isDispatchEligible(runId) ? [] : workItems(run);
+    if (this.decisionShadow) observeDecisionWork(this.decisionShadow, run, items);
+    return items;
+  }
   async getBlockedNodes(runId) {
     const run = await this.getRun(runId); if (!run) throw new Error('Run not found');
     return structurallyReadyNodes(run)
