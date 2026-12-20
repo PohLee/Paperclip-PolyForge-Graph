@@ -28,7 +28,7 @@ export function reviewPacket(run, nodeId, phase = 'work', { includeSupervisorReq
   // codebase-grooming: the first PE assessment never sees the LE self-review.
   run = withholdGroomingSelfReview(run);
   const node = run.graph.nodes.find(item => item.id === nodeId);
-  if (phase === 'work' && run.packId === 'adlc' && run.graph.id === 'implementation' && run.graph.version === '0.1.14' &&
+  if (phase === 'work' && run.packId === 'adlc' && run.graph.id === 'implementation' && ['0.1.14', '0.1.15'].includes(run.graph.version) &&
       ['council-a','council-b','council-c'].includes(nodeId)) {
     const pr = run.nodeStates['integrate-candidate']?.attempts.at(-1)?.output?.adlcProductMethods?.implementation_pr;
     return { schemaVersion: 1, runId: run.id, graphId: run.graph.id, graphVersion: run.graph.version,
