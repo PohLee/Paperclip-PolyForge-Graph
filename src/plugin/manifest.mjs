@@ -68,6 +68,8 @@ const manifest = {
       adlcProjects: { type: 'object', additionalProperties: {
         type: 'object', properties: { ...githubPublicationProjectProperties,
           strictReviewVendors: { type: 'boolean', default: false },
+          deliveryAgentIds: { type: 'array', uniqueItems: true, items: { type: 'string', minLength: 1 },
+            description: 'Developer agents eligible for automatic isolated ticket issues on implementation 0.1.16.' },
           arenaAgentIds: { type: 'array', uniqueItems: true, items: { type: 'string', minLength: 1 },
             description: 'Additional agents authorized for product draft and blind judge seats only.' },
           ownerLocale: { type: 'string', description: 'Language for new owner decision cards (zh or en).' },

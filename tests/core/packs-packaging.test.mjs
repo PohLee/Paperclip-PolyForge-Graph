@@ -55,6 +55,7 @@ const fixturePack = (id, marker) => ({ id, version: '1.0.0', graphs: [],
   skills: { skill: { id: 'skill', content: marker } } });
 async function fixture(root, marker, mergeProducers = []) {
   const adlc = fixturePack('adlc', marker), creative = fixturePack('creative-team', marker);
+  await write(join(root, 'runtime/delivery-policy.mjs'), 'export const paths=()=>[], reusable=()=>new Map(), captureRepair=()=>({}), metrics=()=>({});');
   await write(join(root, 'shared/adlc/marker.txt'), marker);
   await write(join(root, 'shared/adlc/runtime/technical-workflow.mjs'), `export const verificationPolicy = () => '${marker}', checkModernizeBasis = () => '${marker}', checkCompatibilityProof = () => '${marker}';`);
   await write(join(root, 'shared/adlc/product-method-contracts.mjs'), `export const marker = '${marker}';`);

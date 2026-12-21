@@ -4,7 +4,7 @@ import { nodeAttemptNumber } from '../core/node-attempt.mjs';
 import { verificationPolicy } from '../host/verification-policy.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
-import { assertImplementationChecks, mergeImplementation } from '../host/implementation-merge.mjs';
+import { implementationCheckSummary, assertImplementationChecks, mergeImplementation } from '../host/implementation-merge.mjs';
 import { createImplementationGitHubAdapter } from '../host/implementation-github.mjs';
 import { errorSummary, normalizedPins, resolveCurrentMergeAdmission } from './adlc-merge-discovery.mjs';
 import { createInstallationTokenProvider, githubInspectionPermissions, githubMergePermissions, githubCouncilPermissions, githubSyncPermissions } from './github-installation-token.mjs';
@@ -175,6 +175,16 @@ async function connection(host, companyId, run, repository, pullNumber, access =
   return { project, app: config.githubApp, github, snapshot, trustedCheck, completedCheck };
 }
 
+export async function observeDeliveryChecks(host,companyId,run) {
+  const pr = run.nodeStates['integrate-candidate']?.output?.adlcProductMethods?.implementation_pr;
+  if (!pr?.headSha) return;
+  try {
+    const {project,github} = await connection(host,companyId,run,pr.repository,pr.pullNumber);
+    const checks = await github.getCheckStatus({repository:pr.repository,sha:pr.headSha});
+    return {headSha:pr.headSha,...implementationCheckSummary(checks,project)};
+  } catch { return {headSha:pr.headSha,unavailable:true}; }
+}
+
 export async function readProjectPullSnapshot(host, companyId, run, { repository, pullNumber }) {
   const { snapshot } = await connection(host, companyId, run, repository, pullNumber);
   return snapshot();
@@ -186,7 +196,7 @@ export function implementationServices(host, { companyId, run }, engineFor) {
   return {
     async codeCouncilRequest(pr) {
       const config = await host.config.get(companyId), project = config?.adlcProjects?.[run.input.projectId];
-      if (run.graph?.id !== 'implementation' || !['0.1.14', '0.1.15'].includes(run.graph.version) ||
+      if (run.graph?.id !== 'implementation' || !['0.1.14', '0.1.15', '0.1.16'].includes(run.graph.version) ||
           run.input.paperclipCompanyId !== companyId || !validGitHubId(project?.githubRepositoryId) ||
           !pr.repository || project.repository?.toLowerCase() !== pr.repository.toLowerCase() ||
           !Number.isSafeInteger(pr.pullNumber) || pr.pullNumber < 1 || !config.githubApp || project.githubAccess === 'paperclip')

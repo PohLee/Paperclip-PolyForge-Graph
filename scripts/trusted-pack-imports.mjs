@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const modules = new Map([
+  ['../../../PolyForge-Stacks/runtime/delivery-policy.mjs', 'runtime/delivery-policy.mjs'],
   ['../../../PolyForge-Stacks/shared/adlc/efficiency/index.mjs', 'shared/adlc/efficiency/index.mjs'],
   ['../../../PolyForge-Stacks/shared/adlc/continuity/index.mjs', 'shared/adlc/continuity/index.mjs'],
   ['../../../PolyForge-Stacks/shared/adlc/scheduling/index.mjs', 'shared/adlc/scheduling/index.mjs'],
@@ -29,7 +30,7 @@ export function compiledTrustedPackImportPlugin(modulePath) {
 export function trustedPackImportPlugin(packsDir, importer = fileURLToPath(new URL('../src/plugin/trusted-pack-adapters.mjs', import.meta.url))) {
   const root = realpathSync(packsDir), trustedImporter = realpathSync(importer);
   return { name: 'trusted-pack-source', setup(build) {
-    build.onResolve({ filter: /^\.\.\/\.\.\/\.\.\/PolyForge-Stacks\/shared\// }, args => {
+    build.onResolve({ filter: /^\.\.\/\.\.\/\.\.\/PolyForge-Stacks\/(?:shared|runtime)\// }, args => {
       if (resolve(args.importer) !== trustedImporter || !modules.has(args.path)) {
         throw new Error('Unrecognized trusted Pack import: ' + args.path);
       }

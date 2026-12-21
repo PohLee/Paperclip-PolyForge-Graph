@@ -29,12 +29,18 @@ export function assertFreshImplementationEvidence(run, decision, manifest) {
   if (!fresh(decision) || !verification || !reviews || !independent) throw new Error('Implementation evidence predates the contract pin update');
 }
 
-export async function assertImplementationChecks(github, project, repository, headSha) {
-  const checks = await github.getCheckStatus({ repository, sha: headSha });
+export function implementationCheckSummary(checks, project) {
   const passed = check => check.status === 'completed' && check.conclusion === 'success';
   const required = project.requiredChecks;
   const selected = required?.length ? checks.filter(check => required.includes(check.name)) : checks;
-  if (!selected.length || !selected.every(passed) || required?.some(name => !selected.some(check => check.name === name))) {
+  const missing = (required ?? []).filter(name => !selected.some(check => check.name === name));
+  return { passed: selected.length > 0 && selected.every(passed) && !missing.length, missing,
+    required: selected, advisory: checks.filter(check => !selected.includes(check)) };
+}
+
+export async function assertImplementationChecks(github, project, repository, headSha) {
+  const summary = implementationCheckSummary(await github.getCheckStatus({ repository, sha: headSha }), project);
+  if (!summary.passed) {
     throw new Error('Required implementation checks are missing or unsuccessful');
   }
 }
