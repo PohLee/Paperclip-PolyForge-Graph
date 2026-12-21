@@ -13,13 +13,13 @@ const agents = [
   { id: 'open', adapterType: 'opencode_local', adapterConfig: { model: 'default-open' } },
 ];
 
-test('implementation council dispatches three role-bound child models and holds an author conflict', async () => {
+for (const version of ['0.1.14', '0.1.15']) test('implementation council isolates authors on ' + version, async () => {
   const roles = ['cto-caio','qa-engineer','security-engineer'];
   const members = ['council-a','council-b','council-c'].map((id,i) => ({id,type:'task',role:roles[i],
     seat:{name:id,distinctVendor:true,minSeats:3,onUnavailable:'wait',waitDeadlineMs:900000}}));
   const project = { modelVendors:{'default-open':'google'}, seatGroups:{implementation:[{'council-a':true}]} };
   const resolve = createSeatDispatch({manifest:{id:'plugin'},agents:{list:listing(agents)},config:{get:async()=>({adlcProjects:{project}})}},seatRules);
-  const run = {id:'pilot',packId:'adlc',graph:{id:'implementation',version:'0.1.14',nodes:members},nodeStates:{},input:{projectId:'project'}};
+  const run = {id:'pilot',packId:'adlc',graph:{id:'implementation',version,nodes:members},nodeStates:{},input:{projectId:'project'}};
   const args = {run,companyId:'company',attempt:1,config:{roleBindings:Object.fromEntries(roles.map((role,i)=>[role,agents[i].id]))},
     engine:{listDecisions:async()=>[],recordDecision:async()=>({at:new Date().toISOString()})}};
   const selected = await Promise.all(members.map(node=>resolve({...args,node})));

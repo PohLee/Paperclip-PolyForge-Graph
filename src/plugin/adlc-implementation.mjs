@@ -186,7 +186,7 @@ export function implementationServices(host, { companyId, run }, engineFor) {
   return {
     async codeCouncilRequest(pr) {
       const config = await host.config.get(companyId), project = config?.adlcProjects?.[run.input.projectId];
-      if (run.graph?.id !== 'implementation' || run.graph.version !== '0.1.14' ||
+      if (run.graph?.id !== 'implementation' || !['0.1.14', '0.1.15'].includes(run.graph.version) ||
           run.input.paperclipCompanyId !== companyId || !validGitHubId(project?.githubRepositoryId) ||
           !pr.repository || project.repository?.toLowerCase() !== pr.repository.toLowerCase() ||
           !Number.isSafeInteger(pr.pullNumber) || pr.pullNumber < 1 || !config.githubApp || project.githubAccess === 'paperclip')
