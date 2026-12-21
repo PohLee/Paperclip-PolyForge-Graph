@@ -41,6 +41,8 @@ export const githubPublicationProjectProperties = {
   scheduleEvidencePublicKey: { type: 'string', description: 'Ed25519 public key of the independent scheduling evidence service (PEM).' },
   defectCaseEvidence: { ...gateSchema, description: 'Show case-level reports from the trusted defect CI check.' },
   evidenceAppId: idSchema,
+  requiredChecks: {type:'array',uniqueItems:true,items:labelSchema,
+    description:'Trusted checks required for implementation merge. Absent or empty requires all reported checks.'},
   regressionCheck: labelSchema, defectCheck: labelSchema, correctionReplayCheck: labelSchema,
   githubAuthors: { type: 'object', additionalProperties: labelSchema },
   contractPublication: {

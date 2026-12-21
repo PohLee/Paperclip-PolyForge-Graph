@@ -74,6 +74,8 @@ export function reviewPacket(run, nodeId, phase = 'work', { includeSupervisorReq
     .filter(([id, state]) => !candidateIds.includes(id) && !withheldPeers.has(id) && state.status === 'completed')
     .map(([id, state]) => ({ nodeId: id, artifacts: copy(state.artifacts ?? []) }))
     .filter(item => item.artifacts.length);
+  const prior = run.packId === 'adlc' && run.graph.id === 'implementation' && run.graph.version === '0.1.16' &&
+    phase === 'supervisor' && run.nodeStates[nodeId]?.attempts?.at(-2);
   const requirements = phase === 'supervisor' && node.review && includeSupervisorRequirements
     ? supervisorReviewRequirements(run, node) : null;
   // A supervisor child can only read its projected run. Include the final work
@@ -91,6 +93,11 @@ export function reviewPacket(run, nodeId, phase = 'work', { includeSupervisorReq
     freshContextRequired: Boolean(node.freshContextRequired),
     requirementsAndConstraints: copy(run.input), candidates, sourceArtifacts,
     note: 'Read candidate artifacts and cited source evidence directly. Record findings with severity and location. Author self-review is available after the independent disposition.',
+    ...(prior?.supervisorReview?.outcome === 'rework' && { deltaReview: {
+      decisionId:prior.supervisorReview.decisionId,
+      previous:latestAttemptArtifacts(prior).map(({id,version,kind})=>({id,version,kind})),
+      instruction:'Compare exact revisions and verify the prior blockers and affected regressions. Report any new blocker. For scoped build rework add evidence with kind rework_scope, ticketIds and ref.'
+    }}),
     ...requirements,
     ...(acceptedSourceReports && { acceptedSourceReports }),
   };

@@ -1,3 +1,4 @@
+import { hosted, nativeTickets, deliveryAgents, deliveryGuide, repairContext } from './hosted-delivery.mjs';
 import { riskGuide } from '../core/risk-brief.mjs';
 import { PLUGIN_RPC_ERROR_CODES } from '@paperclipai/plugin-sdk/protocol';
 import { createHash, randomUUID } from 'node:crypto';
@@ -613,12 +614,16 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
         }
         // Reconstruct released instruction forms from the same pinned context.
         // Only these exact descriptions may reuse an existing ledger operation.
+        const guide = deliveryGuide(run,node.id);
+        const delta = !supervisor && hosted(run) && repairContext(run,node.id,await engine.listDecisions({runId:run.id}));
         const descriptionFor = (historical, legacyReview = false) => [
             `PolyForge Graph run ${run.id}, node ${node.id}, attempt ${attempt}.`,
             `Graph version ${run.graph.version}; Pack ${run.packId}@${run.packVersion}.`,
             `Use the ${host.manifest.id}:graph-command tool. Pass this Paperclip issue ID, Graph run ID and node ID.`,
             `Read the scoped Graph API for current status and full pinned context: GET /api/plugins/${host.manifest.id}/api/issues/<this-issue-id>/graph?runId=${run.id}. Submit results through the Graph command with the host-provided Paperclip run identity.`,
             dispatchPhaseInstructions(node, phase, historical, legacyReview),
+            ...(guide && !supervisor ? [guide] : []),
+            ...(delta?.instruction && !supervisor ? [JSON.stringify(delta)] : []),
             ...(!historical && phase === 'work' && node.review ? [`If the submission requires self-review, use this same Paperclip run. The round limit is ${node.review.maxSelfReviews ?? 5}; independent review follows.`] : []),
             `Root Paperclip issue: ${parent.id}.`,
             `## Pinned node contract and work context\n\n${legacyReview ? legacyReviewContext : context}`,
@@ -864,6 +869,19 @@ export function createDispatch(host, engineFor, getGraphConfig, persistence = {
             const dispatched = await dispatchNode(companyId, engine, run, node, config, item.phase, admission,
               currentAttemptEligible);
             actions.push(dispatched);
+            if (hosted(run) && node.id === 'build-tickets' && item.phase === 'work' &&
+                dispatched.issueId && dispatched.agentId && ['issued','woken','waking'].includes(dispatched.status)) {
+              const attempt = nodeAttemptNumber(run.nodeStates[node.id]);
+              const eligible = async () => {
+                const parent = await assertIssue(companyId,dispatched.issueId);
+                return !issueUserId(parent) && parent.assigneeAgentId === dispatched.agentId &&
+                  !['done','cancelled','blocked'].includes(parent.status) &&
+                  await currentAttemptEligible(run,node.id,'work',attempt);
+              };
+              if ((await admission.workspace(node.id,attempt,'work')).admitted && await eligible()) dispatched.tickets = await nativeTickets({host,companyId,run,persistence,eligible,
+                decisions:await engine.listDecisions({runId:run.id}),parentId:dispatched.issueId,lead:dispatched.agentId,
+                agents:await deliveryAgents(host,companyId,run,config)});
+            }
           } else actions.push({ nodeId: item.nodeId, phase: item.phase, status: 'unbound' });
         } catch (error) { failed(error, currentId, item.nodeId, item.phase); }
       }

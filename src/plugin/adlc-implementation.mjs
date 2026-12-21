@@ -4,7 +4,7 @@ import { nodeAttemptNumber } from '../core/node-attempt.mjs';
 import { verificationPolicy } from '../host/verification-policy.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
-import { assertImplementationChecks, mergeImplementation } from '../host/implementation-merge.mjs';
+import { implementationCheckSummary, assertImplementationChecks, mergeImplementation } from '../host/implementation-merge.mjs';
 import { createImplementationGitHubAdapter } from '../host/implementation-github.mjs';
 import { errorSummary, normalizedPins, resolveCurrentMergeAdmission } from './adlc-merge-discovery.mjs';
 import { createInstallationTokenProvider, githubInspectionPermissions, githubMergePermissions, githubCouncilPermissions, githubSyncPermissions } from './github-installation-token.mjs';
@@ -173,6 +173,16 @@ async function connection(host, companyId, run, repository, pullNumber, access =
     if (!isDeepStrictEqual(normalizedPins(pullPins(pr.body)), normalizedPins(pins))) throw new Error('PR contract pins changed');
   };
   return { project, app: config.githubApp, github, snapshot, trustedCheck, completedCheck };
+}
+
+export async function observeDeliveryChecks(host,companyId,run) {
+  const pr = run.nodeStates['integrate-candidate']?.output?.adlcProductMethods?.implementation_pr;
+  if (!pr?.headSha) return;
+  try {
+    const {project,github} = await connection(host,companyId,run,pr.repository,pr.pullNumber);
+    const checks = await github.getCheckStatus({repository:pr.repository,sha:pr.headSha});
+    return {headSha:pr.headSha,...implementationCheckSummary(checks,project)};
+  } catch { return {headSha:pr.headSha,unavailable:true}; }
 }
 
 export async function readProjectPullSnapshot(host, companyId, run, { repository, pullNumber }) {

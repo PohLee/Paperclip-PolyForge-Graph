@@ -638,6 +638,22 @@ function RunDetails({ data, issueId, refresh, onNotice, retryAttempt, staleRevie
     </section>
 
     <RunEvidence run={run} />
+    {data.hostedDelivery && <section className="pfg-panel">
+      <h4>{copy.text('Delivery time', '\u4ea4\u4ed8\u8017\u65f6')}</h4>
+      <dl>{Object.entries(data.hostedDelivery.metrics).map(([key,ms])=>
+        <div key={key}><dt>{title(key.slice(0,-2))}</dt><dd>{Math.round(ms/1000)} s</dd></div>)}</dl>
+      {data.hostedDelivery.nativeTimes && <p>Agent execution {Math.round(data.hostedDelivery.nativeTimes.executionMs/1000)} s
+        {' ? '}Queue {Math.round(data.hostedDelivery.nativeTimes.queueMs/1000)} s
+        {' ? '}No active execution {Math.round(data.hostedDelivery.nativeTimes.withoutExecutionMs/1000)} s</p>}
+      {data.hostedDelivery.tickets.map(t=><div key={t.ticketId} className="pfg-work-row">
+        <strong>{t.ticketId}</strong><span>{t.reused ? 'Verified prior evidence' : t.reason ?? t.status}</span>
+        {t.executionMs != null && <span>Execution {Math.round(t.executionMs/1000)} s</span>}
+        {t.queueMs != null && <span>Queue {Math.round(t.queueMs/1000)} s</span>}
+      </div>)}
+      {data.hostedDelivery.checks && <p>CI <code>{data.hostedDelivery.checks.headSha.slice(0,12)}</code>
+        {' '} {data.hostedDelivery.checks.unavailable ? 'Unavailable' : data.hostedDelivery.checks.passed ? 'Required checks passed' : 'Waiting for required checks'}
+        {' '} {data.hostedDelivery.checks.advisory?.map(c=>c.name+' ('+(c.conclusion ?? c.status)+')').join(', ')}</p>}
+    </section>}
     <GraphDiagram graph={run.graph} run={run} ready={data.ready} blocked={data.blocked} dispatches={data.dispatches} />
     <details className="pfg-disclosure"><summary>All nodes ({run.graph.nodes.length})</summary><div className="pfg-disclosure-body">
       {groups.map((group) => <div className="pfg-node-group" key={group.name}><h4>{group.name} · {group.nodes.length}</h4><div className="pfg-node-rows">

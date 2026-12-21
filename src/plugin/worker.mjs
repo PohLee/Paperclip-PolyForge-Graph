@@ -1,3 +1,6 @@
+import { canonical } from '../core/canonical.mjs';
+import { hosted, assertRepair, deliveryMetrics, nativeTimes, childRun, repairContext, nativeTickets, deliveryAgents } from './hosted-delivery.mjs';
+import { observeDeliveryChecks } from './adlc-implementation.mjs';
 import { isRecoveryHeartbeat, provisionRecovery, recoverCompany, reportMissingRecovery } from './company-recovery.mjs';
 import { verificationPolicy } from '../host/verification-policy.mjs';
 import { githubAppConfigErrors } from './github-app-config.mjs';
@@ -426,7 +429,7 @@ async function command({ companyId, issueId, body, hostActor }) {
     if (Object.hasOwn(payload, 'graphVersion') && explicitVersion === undefined) {
       throw new Error('graphVersion must be a non-blank string');
     }
-    const graphVersion = explicitVersion ?? modelSeatRules.targetEntryVersion(pack, graphId, payload.input);
+    const graphVersion = explicitVersion ?? modelSeatRules.targetEntryVersion(pack, graphId, payload.input, {portable: graphId === 'implementation'});
     const graph = pack.graphs.find((item) => item.id === graphId &&
       (graphVersion === undefined || item.version === graphVersion));
     if (graphVersion && !graph) throw new Error('Exact Graph version is not installed');
@@ -567,6 +570,26 @@ async function command({ companyId, issueId, body, hostActor }) {
     throw new AuthorizationError('Issue a grooming sync grant from the native Paperclip owner decision');
   }
   let result;
+  const revision = operation === 'self-review' && payload.revisedArtifact && payload.revisedPayload;
+  if (hosted(targetRun) && ((operation === 'submit' && targetRun.nodeStates[nodeId]?.status === 'pending') || revision)) {
+    const candidate = revision ? { [payload.revisedArtifact.kind]: payload.revisedPayload } : payload.payloads;
+    assertRepair(targetRun,nodeId,candidate);
+    if (nodeId === 'plan-tickets') {
+      const agents = await deliveryAgents(host,companyId,targetRun,config);
+      if (candidate?.technical_tickets?.tickets?.some(t => !agents.includes(t.assignee) || t.assignee === actor.id))
+        throw Error('Assign tickets to independent bound developers or project deliveryAgentIds');
+    }
+    if (nodeId === 'build-tickets') {
+      const tickets = await nativeTickets({host,companyId,run:targetRun,readOnly:true,parentId:issueId,lead:actor.id,
+        decisions:await engine.listDecisions({runId}),agents:await deliveryAgents(host,companyId,targetRun,config)});
+      const ledger = candidate?.completion_ledger;
+      for (const row of ledger?.done ?? []) {
+        const ticket = tickets.find(t => t.ticketId === row.ticketId);
+        if (ticket?.status !== 'done' || canonical(ticket.row) !== canonical(row))
+          throw Error('Ledger must match current verified ticket receipts');
+      }
+    }
+  }
   if (operation === 'submit') result = await engine.submitNode({
     ...common, output: object(payload.output), artifacts: list(payload.artifacts), evidence: list(payload.evidence),
     payloads: object(payload.payloads),
@@ -890,6 +913,17 @@ async function dashboard(companyId, issueId = null, runId = null, hostActor = nu
     run: reviewScope ? projectReviewRun(run, issueDispatch.node_id, issueDispatch.phase, {
       includeSupervisorRequirements: scopedSupervisor,
     }) : withholdGroomingSelfReview(run),
+    ...(hosted(run) && !reviewScope && !runHostError && { hostedDelivery: {
+      metrics:deliveryMetrics(run,runDecisions), nativeTimes:await nativeTimes(host,companyId,run), checks:await observeDeliveryChecks(host,companyId,run),
+      repairs:workItems.map(item => ({nodeId:item.nodeId,...repairContext(run,item.nodeId,runDecisions)})).filter(r=>r.instruction),
+      agents:await deliveryAgents(host,companyId,run,config),
+      tickets:await (async () => {
+        const parent = dispatches.find(d=>d.nodeId==='build-tickets' && d.phase==='work');
+        if (!parent?.issueId || run.nodeStates['build-tickets']?.status !== 'pending') return [];
+        return nativeTickets({host,companyId,run,readOnly:true,parentId:parent.issueId,lead:parent.agentId,
+          decisions:runDecisions,agents:await deliveryAgents(host,companyId,run,config)});
+      })()
+    }}),
     delivery: run && !reviewScope ? await engine.getDeliveryStatus(runId) : undefined,
     handoff: run && !reviewScope ? handoffSnapshot(run, { decisions: runDecisions, workItems }) : undefined,
     dispatches: reviewScope ? dispatches.filter(item => item.nodeId === issueDispatch.node_id && item.phase === issueDispatch.phase) : dispatches,
@@ -1097,6 +1131,13 @@ const plugin = definePlugin({
         await temporaryAgentRuntime.reconcile({ companyId });
         const { engine, store } = await engineFor(event.companyId);
         const state = await store.read();
+        if (Object.values(state?.runs ?? {}).some(r=>hosted(r) && r.status === 'running')) {
+          try {
+            const id = await childRun(host,event);
+            if (id && hosted(state.runs[id]) && state.runs[id].status === 'running')
+              await dispatch.dispatchAfterCommit(companyId,engine,id,await getGraphConfig(host.db,companyId));
+          } catch (error) { host.logger.warn('Ticket dispatch deferred to recovery',{companyId,error:errorMessage(error)}); }
+        }
         if (!state?.decisions?.some(item => item.type === 'model-seat-dispatch')) return;
         await reconcileSeatRuntime({ event, host, engine, runs: state.runs, decisions: state.decisions, dispatch,
           getDispatch: (...args) => getDispatch(host.db, ...args), config: await getGraphConfig(host.db, event.companyId) });

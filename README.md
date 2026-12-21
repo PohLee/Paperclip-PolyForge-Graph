@@ -14,6 +14,8 @@ Delivery scheduling is under development and remains disabled pending the paired
 
 Codebase grooming (`codebase-grooming@0.1.0` in `adlc@1.1.0`) is experimental and off by default. Review the [Paperclip installation constraint](docs/grooming-installation.md) and [activation requirements](docs/grooming-activation.md) first. [Codebase grooming on Graph](docs/codebase-grooming-host.md) covers the audit, maintenance, merge and closure checks.
 
+See [hosted implementation delivery](docs/hosted-delivery.md) for the 0.1.16 Spike, developer assignment, scoped rework, CI and timing contracts.
+
 ## Install into an existing Paperclip instance
 
 Use Node.js 24.11 or newer, npm, and Git. On Windows, run the commands in Git Bash. The Paperclip server must be able to read the checkout, and its CLI profile must have permission to install plugins.

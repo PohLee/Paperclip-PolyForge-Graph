@@ -48,15 +48,17 @@ export async function recoverCompany({ db, companyId, dispatchRun, reconcileProd
     const [running, paused] = await Promise.all([candidates('running'), candidates('paused')]);
     // Reserve opportunities for each class even when many human approvals are outstanding.
     const rows = Array.from({ length: 4 }, (_, i) => [running[i], paused[i]]).flat().filter(Boolean).slice(0, 4);
-    for (const { entry } of rows) {
-      if (now() >= deadline) break;
-      const claimed = await db.execute(`UPDATE ${state} SET last_recovery_check=now()
-        WHERE company_id=$1 AND section='runs' AND entry=$2
-        AND (last_recovery_check IS NULL OR last_recovery_check < now()-interval '20 seconds')`, [companyId, entry]);
-      if (claimed.rowCount) {
-        try { await dispatchRun(entry); } catch (error) { warn('run', error, entry); }
-      }
-    }
+    await Promise.all(rows.map(async ({ entry }) => {
+      if (now() >= deadline) return;
+      try {
+        const claimed = await db.execute(`UPDATE ${state} SET last_recovery_check=now()
+          WHERE company_id=$1 AND section='runs' AND entry=$2
+          AND (last_recovery_check IS NULL OR last_recovery_check < now()-interval '20 seconds')`, [companyId, entry]);
+        if (claimed.rowCount) {
+          await dispatchRun(entry);
+        }
+      } catch (error) { warn('run', error, entry); }
+    }));
   }
   async function recoverProducts() {
     const pending = await db.query(`SELECT 1 FROM ${state} p WHERE p.company_id=$1 AND p.section='decisions'
