@@ -13,7 +13,7 @@ const agents = [
   { id: 'open', adapterType: 'opencode_local', adapterConfig: { model: 'default-open' } },
 ];
 
-for (const version of ['0.1.14', '0.1.15']) test('implementation council isolates authors on ' + version, async () => {
+for (const version of ['0.1.14', '0.1.15', '0.1.16']) test('implementation council isolates authors on ' + version, async () => {
   const roles = ['cto-caio','qa-engineer','security-engineer'];
   const members = ['council-a','council-b','council-c'].map((id,i) => ({id,type:'task',role:roles[i],
     seat:{name:id,distinctVendor:true,minSeats:3,onUnavailable:'wait',waitDeadlineMs:900000}}));
