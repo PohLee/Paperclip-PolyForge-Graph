@@ -244,11 +244,25 @@ export function settleDeliveryTransitions(state, previousStatuses, at, stopRun, 
 }
 
 export function consumeDeliveryReset(state, run) {
-  const limit = Math.min(run.graph.maxRunResets ?? Infinity,
-    state.deliveries?.[run.deliveryKey]?.limits?.runResets ?? run.deliveryLimits?.runResets ?? DELIVERY_LIMITS.runResets);
+  const delivery = state.deliveries?.[run.deliveryKey];
+  const rawOperatorLimit = delivery?.limits?.runResets ?? run.deliveryLimits?.runResets;
+  const maxReworkCap = Math.max(0, ...(run.graph?.nodes ?? [])
+    .filter((node) => node?.type === 'decision' && Number.isSafeInteger(node.maxReworks) && node.maxReworks >= 1)
+    .map((node) => node.maxReworks));
+  const nodeDerivedLimit = maxReworkCap >= DELIVERY_LIMITS.runResets
+    ? maxReworkCap + 1
+    : DELIVERY_LIMITS.runResets;
+  // Treat the materialized default (DELIVERY_LIMITS.runResets) as non-overriding because
+  // normalizeDeliveryLimits fills it in on engine.startRun, initDelivery, and persisted
+  // company config even when the operator did not customize runResets.
+  const hasExplicitOperatorLimit = rawOperatorLimit !== undefined && rawOperatorLimit !== DELIVERY_LIMITS.runResets;
+  const limit = hasExplicitOperatorLimit
+    ? Math.min(run.graph?.maxRunResets ?? Infinity, rawOperatorLimit, DELIVERY_LIMIT_HARD_MAX.runResets)
+    : run.graph?.maxRunResets !== undefined
+      ? Math.min(run.graph.maxRunResets, DELIVERY_LIMIT_HARD_MAX.runResets)
+      : Math.min(nodeDerivedLimit, DELIVERY_LIMIT_HARD_MAX.runResets);
   // Older pinned runs derive their counter from durable audit history once.
   const count = run.resetCount ?? state.audit.filter((event) => event.runId === run.id && RESET_EVENTS.has(event.kind)).length;
-  const delivery = state.deliveries?.[run.deliveryKey];
   const root = run.scheduling ? run.deliveryKey : null;
   let chain;
   if (root && delivery) {

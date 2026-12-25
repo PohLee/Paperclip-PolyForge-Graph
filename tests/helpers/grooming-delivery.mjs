@@ -183,6 +183,7 @@ export async function completeMergeRequest(h, runId) {
   const attempt = run.nodeStates['request-merge'].attempts.at(-1);
   const request = attempt.output.adlcProductMethods.implementation_merge_request;
   await h.engine.recordSelfReview({ runId, nodeId: 'request-merge', actor: attempt.actor, artifactVersion: request.version, findings: [] });
+  const subjectRefs = attempt.artifacts.map(item => ({ artifactId: item.id, version: item.version }));
   await h.engine.reviewWork({ runId, nodeId: 'request-merge', actor: rule.requiresHuman ? crew.hcto : crew.cto, outcome: 'accept', reason: 'Reviewed the request',
-    evidence: rule.requiredEvidence.map(kind => ({ kind, summary: kind, subjectRefs: [{ artifactId: request.id, version: request.version }] })) });
+    evidence: rule.requiredEvidence.map(kind => ({ kind, summary: kind, subjectRefs })) });
 }

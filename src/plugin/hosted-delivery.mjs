@@ -20,7 +20,7 @@ export async function deliveryAgents(host,companyId,run,config) {
 
 }
 
-export const hosted = run => run?.packId === 'adlc' && run.graph?.id === 'implementation' && run.graph.version === '0.1.16';
+export const hosted = run => run?.packId === 'adlc' && run.graph?.id === 'implementation' && ['0.1.16', '0.1.17'].includes(run.graph.version);
 const attempts = (run,id) => run.nodeStates[id]?.attempts ?? [];
 const methods = item => item?.output?.adlcProductMethods;
 const build = 'build-tickets', gate = 'implementation-gate';

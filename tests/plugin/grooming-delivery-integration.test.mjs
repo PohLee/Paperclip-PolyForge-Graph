@@ -29,7 +29,7 @@ test('a maintenance contract and its exact candidate reach real Verification, G5
   await assert.rejects(h.groomingHost.maintenanceEvidence({ ...evidence, projectId: 'another-project' }), /not found/);
   await assert.rejects(v.verificationStart(h, { handoff, receipt: { ...receipt, acceptanceIds: ['other'] } }), /does not match the admitted maintenance run/);
   const verify = await v.verificationStart(h, { handoff, receipt });
-  assert.equal(verify.graph.version, '0.1.12');
+  assert.equal(verify.graph.version, '0.1.13');
   await assert.rejects(v.routeMaintenance(h, m.run.id, 'unrelated-run'), /verificationRunRef must name a verification run/);
   assert.equal((await v.verifyToG5(h, verify.id)).riskLevel, 'low');
   await review(h, verify.id, people.pe2);

@@ -92,7 +92,7 @@ test('a proven private cleanup with no contracts reaches verification, G5, the m
   });
   assert.deepEqual(observed, { maintenance_admission_receipt: receipt, standalone_maintenance_admission: standalone });
   const verify = await startVerification(h, { handoff, receipt, standalone });
-  assert.equal(verify.graph.version, '0.1.12');
+  assert.equal(verify.graph.version, '0.1.13');
   assert.deepEqual(verify.contract_pins, []);
   assert.equal(hasStandaloneMaintenanceAdmission(verify), true);
   for (const input of [
@@ -225,7 +225,7 @@ test('verification starts only with the admission the host rebuilt and empty pin
   await assert.rejects(start({ key: 'not-activated', standalone }), /standalone-maintenance-admission|activat/i);
   h.host.setActivation(standaloneActivation());
   const run = await start({ key: 'verified', standalone });
-  assert.deepEqual([run.graph.id, run.graph.version, run.contract_pins], ['verification', '0.1.12', []]);
+  assert.deepEqual([run.graph.id, run.graph.version, run.contract_pins], ['verification', '0.1.13', []]);
   // The ordinary start, which publishes its contracts first, cannot use the standalone maintenance receipt.
   await assert.rejects(v.verificationStart(h, { handoff, receipt, key: 'ordinary-with-pins' }), /standalone_maintenance_admission must be a versioned/);
 });

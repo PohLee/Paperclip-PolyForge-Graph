@@ -26,7 +26,7 @@ const {
 export const MERGE_RECEIPT_KIND = 'grooming-delivery-merge-receipt';
 export const CLOSURE_KIND = 'grooming-finding-closure';
 export const DELIVERY_ROUTES = Object.freeze(['verification', 'maintenance-contracted', 'maintenance-standalone']);
-export const DELIVERY_VERIFICATION_VERSIONS = Object.freeze(['0.1.9', '0.1.10', '0.1.11', '0.1.12']);
+export const DELIVERY_VERIFICATION_VERSIONS = Object.freeze(['0.1.9', '0.1.10', '0.1.11', '0.1.12', '0.1.13']);
 export const provableDestinations = Object.freeze(['verification', 'maintenance-change']);
 const GIT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const sortedUnique = values => [...new Set(values.filter(Boolean))].sort();
@@ -161,8 +161,8 @@ export function createGroomingClosure({ engineFor, attestor, resolvePeReceipt, a
     const standalone = run.input.standalone_maintenance_admission;
     const receipt = run.input.maintenance_admission_receipt;
     const destination = handoff.delivery.destination;
-    if (standalone !== undefined) requireThat(receipt && run.graph.version === '0.1.12' && !run.input.contract_merge_receipt,
-      'Standalone delivery requires its maintenance receipt and verification@0.1.12 without a contract merge receipt');
+    if (standalone !== undefined) requireThat(receipt && ['0.1.12', '0.1.13'].includes(run.graph.version) && !run.input.contract_merge_receipt,
+      'Standalone delivery requires its maintenance receipt and verification@0.1.12+ without a contract merge receipt');
     if (receipt !== undefined) requireThat(destination === 'maintenance-change', 'Maintenance delivery needs a maintenance handoff');
     if (receipt === undefined && destination !== 'verification') throw unprovenRoute(destination);
     const route = receipt === undefined ? 'verification' : standalone === undefined ? 'maintenance-contracted' : 'maintenance-standalone';
