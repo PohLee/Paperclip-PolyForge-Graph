@@ -46,7 +46,7 @@ if [ -z "${POLYFORGE_PACKS_SOURCE_DIR:-}" ]; then
 fi
 if [ -z "${POLYFORGE_PACKS_SOURCE_DIR:-}" ] && [ ! -e ../PolyForge-Stacks ]; then
   stacks_repository=https://github.com/PohLee/PolyForge-Stacks.git
-  stacks_revision=fff5a8a59f3fe929e969da8b885f5ee6946e4ca5
+  stacks_revision=127fab028d463b2b0e5ce2fbee4fc17bada7cde2
   if ! command -v git >/dev/null 2>&1; then
     printf '%s\n' 'Install Git to fetch PolyForge Stacks, or set POLYFORGE_PACKS_SOURCE_DIR.' >&2
     exit 1

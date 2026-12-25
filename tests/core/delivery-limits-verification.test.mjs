@@ -80,7 +80,7 @@ test('ordinary graph without maxRunResets or high maxReworks stays capped at 6 r
 
 test('verification graph with review-route maxReworks 7 reaches round 8 escalation via GraphEngine', async () => {
   const engine = new GraphEngine();
-  await engine.registerPack(verificationPack('0.1.13', { maxReworks: 7 }));
+  await engine.registerPack(verificationPack('0.1.13', { maxReworks: 7, maxRunResets: 12 }));
   const run = await engine.startRun({
     packId: 'adlc',
     packVersion: '0.1.13',
@@ -117,7 +117,7 @@ test('verification graph with review-route maxReworks 7 reaches round 8 escalati
   assert.equal(resumed.resetCount, 8);
 });
 
-test('explicit operator delivery.limits.runResets overrides node-derived and graph limits', () => {
+test('explicit operator limits, including six, cap a graph reset allowance', () => {
   const { state, run } = makeState({
     nodes: [{ id: 'review-route', type: 'decision', maxReworks: 7 }],
   }, { runResets: 4 });
@@ -132,6 +132,11 @@ test('explicit operator delivery.limits.runResets overrides node-derived and gra
   }, { runResets: 4 });
   cappedByOperator.run.resetCount = 4;
   assert.deepEqual(consumeDeliveryReset(cappedByOperator.state, cappedByOperator.run), { allowed: false, count: 4, limit: 4 });
+
+  const explicitDefault = makeState({ maxRunResets: 12, nodes: [] }, { runResets: 6 });
+  explicitDefault.run.resetCount = 6;
+  assert.deepEqual(consumeDeliveryReset(explicitDefault.state, explicitDefault.run),
+    { allowed: false, count: 6, limit: 6 });
 
   const cappedByGraph = makeState({
     maxRunResets: 12,
@@ -154,6 +159,7 @@ test('explicit graph.maxRunResets allows up to 12 when operator has not overridd
 
 test('effective reset limit never exceeds hard max 20', () => {
   const fromNodes = makeState({
+    maxRunResets: DELIVERY_LIMIT_HARD_MAX.runResets,
     nodes: [{ id: 'review-route', type: 'decision', maxReworks: 25 }],
   });
   for (let i = 1; i <= DELIVERY_LIMIT_HARD_MAX.runResets; i++) {

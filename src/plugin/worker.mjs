@@ -292,18 +292,19 @@ async function command({ companyId, issueId, body, hostActor }) {
   }
   if (operation === 'configure') {
     if (!isAdministrator) throw new AuthorizationError('Only a company owner or admin may configure Graph settings');
-    const { roleBindings, userRoles, defaultMode, deliveryLimits } = await validateSettings({
+    const { roleBindings, userRoles, defaultMode, deliveryLimits, deliveryLimitOverrides } = await validateSettings({
       payload, config, catalog: await packRegistry.installed(companyId), host, companyId });
     const { engine } = await engineFor(companyId);
     const changed = await applyGraphConfigChange({ companyId, db: host.db, engine, actor,
       reason: string(payload.reason) ?? 'Company owner configured Graph settings',
       idempotencyKey: string(payload.idempotencyKey) ?? undefined,
       type: 'actor_binding_configuration', kind: 'actor_binding_change', context: { issueId },
-      patch: { roleBindings, userRoles, defaultMode, deliveryLimits },
+      patch: { roleBindings, userRoles, defaultMode, deliveryLimits, deliveryLimitOverrides },
       getConfig: getGraphConfig, compareAndSet: compareAndSetGraphConfig });
     invalidateCapabilities(companyId);
     return { configured: true, roleBindings: changed.config.roleBindings, userRoles: changed.config.userRoles,
       defaultMode: changed.config.defaultMode, deliveryLimits: changed.config.deliveryLimits,
+      deliveryLimitOverrides: changed.config.deliveryLimitOverrides,
       decisionId: changed.decisionId, replayed: changed.replayed };
   }
   if (operation === 'org-reporting-plan' || operation === 'org-reporting-confirm') {
@@ -495,7 +496,7 @@ async function command({ companyId, issueId, body, hostActor }) {
       packId: pack.id, packVersion: pack.version, graphId, graphVersion, mode,
       input: { ...input, deliveryId, paperclipIssueId: issueId, paperclipCompanyId: companyId,
         projectId },
-      actor: packActor, deliveryLimits: config.deliveryLimits, idempotencyKey: string(payload.idempotencyKey),
+      actor: packActor, deliveryLimits: config.deliveryLimitOverrides ?? config.deliveryLimits, idempotencyKey: string(payload.idempotencyKey),
     });
     return { ...(workflowTool ? { handle } : { run }), dispatch: actions, ...errors };
   }
@@ -1026,7 +1027,7 @@ const plugin = definePlugin({
     dispatch = groomingGate.wrapDispatch(createDispatch(ctx, engineFor, getGraphConfig, undefined, shadowRuntime, { confirmGate, resolveSeat: createSeatDispatch(ctx, modelSeatRules) }));
     temporaryAgentRuntime = createTemporaryAgentRuntime({ host: ctx,
       getPolicy: async companyId => (await engineFor(companyId)).control.getTemporaryAgentPolicy(),
-      getDeliveryLimits: async companyId => (await getGraphConfig(ctx.db, companyId)).deliveryLimits,
+      getDeliveryLimits: async companyId => (await getGraphConfig(ctx.db, companyId)).deliveryLimitOverrides,
       resolveParentAuthority: createTemporaryAgentParentResolver({ host: ctx, engineFor,
         getConfig: getGraphConfig, dispatch }) });
     companyApi = createCompanyApi({ host: ctx, catalog: companyId => packRegistry.catalog(companyId), engineFor, packHostAdapters,

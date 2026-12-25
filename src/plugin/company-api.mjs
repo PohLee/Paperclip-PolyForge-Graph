@@ -782,7 +782,7 @@ export function createCompanyApi({ host, catalog, engineFor, packHostAdapters, g
       const { goalContext: _goalContext, paperclipCompanyId: _company, paperclipIssueId: _issue,
         projectId: _project, planId: _plan, planItemId: _item, ...itemInput } = object(item.input);
       const { run, bindingError } = priorRun ? { run: priorRun } : await startRunReceipt(engine, { packId: pack.id, packVersion: pack.version,
-        graphId: item.graphId, graphVersion: item.graphVersion, mode: config.defaultMode, deliveryLimits: config.deliveryLimits,
+        graphId: item.graphId, graphVersion: item.graphVersion, mode: config.defaultMode, deliveryLimits: config.deliveryLimitOverrides ?? config.deliveryLimits,
         input: { ...itemInput, projectId: plan.projectId, planId: plan.id, planItemId: item.id,
           paperclipIssueId: issue.id, paperclipCompanyId: companyId },
         actor: startActor, idempotencyKey: `plan-item:${plan.id}:${item.id}` });
