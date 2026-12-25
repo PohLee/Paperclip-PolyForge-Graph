@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: PohLee/PolyForge-Stacks
-          ref: 127fab028d463b2b0e5ce2fbee4fc17bada7cde2
+          ref: 32d46f5922f7e5511daf17f74da59b4506467295
           path: PolyForge-Stacks
       - uses: actions/setup-node@v4
         with:
