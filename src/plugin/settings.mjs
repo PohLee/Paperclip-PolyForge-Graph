@@ -39,7 +39,8 @@ export async function validateSettings({ payload, config, catalog, host, company
   for (const pack of catalog.filter(pack => pack.id === 'adlc')) for (const id of Object.keys(pack.roles)) known.add(id);
   const defaultMode = payload.defaultMode ?? config.defaultMode;
   if (!['manual', 'assisted', 'autonomous'].includes(defaultMode)) throw new Error('Invalid company default decision mode');
-  const deliveryLimits = normalizeDeliveryLimits(payload.deliveryLimits ?? config.deliveryLimits);
+  const deliveryLimitOverrides = payload.deliveryLimits ?? config.deliveryLimitOverrides ?? config.deliveryLimits;
+  const deliveryLimits = normalizeDeliveryLimits(deliveryLimitOverrides);
   for (const [role, id] of Object.entries(roleBindings)) {
     const preserved = !known.has(role) && config.roleBindings[role] === id;
     if ((!known.has(role) && !preserved) || typeof id !== 'string' || !id || !await host.agents.get(id, companyId)) {
@@ -56,7 +57,7 @@ export async function validateSettings({ payload, config, catalog, host, company
       throw new Error(`Invalid human role binding for ${id}`);
     }
   }
-  return { roleBindings, userRoles, defaultMode, deliveryLimits };
+  return { roleBindings, userRoles, defaultMode, deliveryLimits, deliveryLimitOverrides };
 }
 
 // Only verified managed-resource identities are automatic. Names and titles are

@@ -465,15 +465,18 @@ export class CompanyControlPlane {
     const targetSelection = c.enabledPacks.find(item => item.packId === args.targetPackId);
     if (!targetSelection) throw new Error('Target Pack not enabled');
     const targetPack = state.packs?.[`${args.targetPackId}@${targetSelection.version}`];
-    const targetGraph = targetPack?.graphs.find(item => item.id === args.targetGraphId);
-    if (!targetGraph) throw new Error('Target Graph missing from enabled release');
     required(args.contract, 'contract'); required(args.contractVersion, 'contractVersion');
     if (!args.sourceEvent?.id || !args.sourceEvent?.digest || !Array.isArray(args.artifacts) || args.artifacts.some(item => !item.id || !item.version || !item.digest)) throw new Error('Handoff needs versioned source event and artifacts');
     const declaration = run.pack.handoffContracts?.find(item => item.contract === args.contract && item.version === args.contractVersion &&
-      item.sourceGraphId === run.graph.id && item.targetPackId === args.targetPackId && item.targetGraphId === args.targetGraphId);
+      item.sourceGraphId === run.graph.id && (!item.sourceVersion || item.sourceVersion === run.graph.version) &&
+      item.targetPackId === args.targetPackId && item.targetGraphId === args.targetGraphId);
     if (!declaration) throw new Error('Handoff is not declared by pinned source Pack');
+    const targetGraph = targetPack?.graphs.find(item => item.id === args.targetGraphId &&
+      (!declaration.targetVersion || item.version === declaration.targetVersion));
+    if (!targetGraph) throw new Error('Target Graph missing from enabled release');
     const incoming = targetPack.incomingHandoffs?.find(item => item.contract === args.contract && item.contractVersion === args.contractVersion &&
-      item.sourcePackId === run.packId && item.sourceGraphId === run.graph.id && item.targetGraphId === args.targetGraphId);
+      item.sourcePackId === run.packId && item.sourceGraphId === run.graph.id && item.targetGraphId === args.targetGraphId &&
+      (!item.sourceVersion || item.sourceVersion === run.graph.version) && (!item.targetVersion || item.targetVersion === targetGraph.version));
     if (!incoming) throw new Error('Target Pack does not accept handoff contract');
     for (const capability of [declaration.requiredCapability, incoming.requiredCapability].filter(Boolean)) {
       if (!capabilityAvailable(run.pack, run.graph, capability, { availableCapabilities: this.availableCapabilities }) ||

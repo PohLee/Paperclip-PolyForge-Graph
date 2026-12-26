@@ -227,14 +227,15 @@ export async function getGraphConfig(db, companyId) {
     [companyId],
   );
   const row = rows[0];
+  const storedLimits = row && field(row, 'delivery_limits', 'deliveryLimits');
+  const deliveryLimitOverrides = (typeof storedLimits === 'string' ? JSON.parse(storedLimits) : storedLimits) ?? {};
   return row ? {
     roleBindings: typeof field(row, 'role_bindings', 'roleBindings') === 'string' ? JSON.parse(field(row, 'role_bindings', 'roleBindings')) : field(row, 'role_bindings', 'roleBindings'),
     userRoles: typeof field(row, 'user_roles', 'userRoles') === 'string' ? JSON.parse(field(row, 'user_roles', 'userRoles')) : field(row, 'user_roles', 'userRoles'),
     defaultMode: field(row, 'default_mode', 'defaultMode') ?? 'manual',
     revision: Number(row.revision ?? 0),
-    deliveryLimits: normalizeDeliveryLimits(typeof field(row, 'delivery_limits', 'deliveryLimits') === 'string'
-      ? JSON.parse(field(row, 'delivery_limits', 'deliveryLimits')) : field(row, 'delivery_limits', 'deliveryLimits') ?? {}),
-  } : { roleBindings: {}, userRoles: {}, defaultMode: 'manual', deliveryLimits: normalizeDeliveryLimits(), revision: 0 };
+    deliveryLimits: normalizeDeliveryLimits(deliveryLimitOverrides), deliveryLimitOverrides,
+  } : { roleBindings: {}, userRoles: {}, defaultMode: 'manual', deliveryLimits: normalizeDeliveryLimits(), deliveryLimitOverrides, revision: 0 };
 }
 
 export async function setGraphConfig(db, companyId, config) {
@@ -365,7 +366,8 @@ export async function getPackRuntime(db, companyId, runId) {
 }
 
 export async function compareAndSetGraphConfig(db, companyId, expectedRevision, config) {
-  const deliveryLimits = normalizeDeliveryLimits(config.deliveryLimits);
+  const deliveryLimits = config.deliveryLimitOverrides ?? config.deliveryLimits ?? {};
+  normalizeDeliveryLimits(deliveryLimits);
   const result = await db.execute(`INSERT INTO ${table(db.namespace, 'graph_config')} AS current
     (company_id, role_bindings, user_roles, default_mode, delivery_limits, revision)
     VALUES ($1, $2::jsonb, $3::jsonb, $4, $5::jsonb, 1)

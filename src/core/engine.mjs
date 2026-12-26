@@ -16,7 +16,7 @@ import { assertCompatible, capabilityAvailable } from './compatibility.mjs';
 import { authorizeWorkPlanRun, linkWorkPlanRun } from './work-plan.mjs';
 import { validateWorkflowContract, validateWorkflowInput, projectWorkflowOutput, resolveWorkflowMapping } from './workflow-contracts.mjs';
 import { workflowChildInput } from './workflow-child-input.mjs';
-import { DELIVERY_LIMIT_HARD_MAX, normalizeDeliveryLimits, deliveryAdmission, deliverySnapshot, initDelivery,
+import { DELIVERY_LIMIT_HARD_MAX, deliveryAdmission, deliverySnapshot, initDelivery,
   workflowAvailability, restoreHeldClock, settleDeliveryTransitions, consumeDeliveryReset, recordMilestone, declaredDeliveryEvent, countDeliveryEvent, schedulingControlledWait } from './delivery-limits.mjs';
 
 const copy = (value) => structuredClone(value);
@@ -97,7 +97,10 @@ function validatePack(pack) {
       const standard = pack.graphs.find(item => item.id === graph.hostAdmission.standardGraphId);
       if (!standard || standard === graph || standard.hostAdmission ||
           nodes[graph.hostAdmission.reviewedNodeId]?.type !== 'task') throw new Error('Invalid host admission graph');
-      const { admissionOnlyInputs } = graph.hostAdmission;
+      const { admissionOnlyInputs, modes } = graph.hostAdmission;
+      if (modes !== undefined && (!Array.isArray(modes) || !modes.length ||
+          new Set(modes).size !== modes.length || modes.some(mode => !['manual', 'assisted', 'autonomous'].includes(mode))))
+        throw new Error('Invalid hostAdmission.modes');
       if (admissionOnlyInputs !== undefined && (!Array.isArray(admissionOnlyInputs) ||
           admissionOnlyInputs.some(key => typeof key !== 'string' || !key.trim()))) {
         throw new Error('Invalid hostAdmission.admissionOnlyInputs');
@@ -916,7 +919,6 @@ export class GraphEngine {
     });
   }
   #createRun(state, { packId, packVersion, graphId, graphVersion, input = {}, actor: identity, mode = 'manual', deliveryLimits = {}, parentWorkflow = null, admission = null }) {
-      const limits = normalizeDeliveryLimits(deliveryLimits);
       const pack = state.packs[keyOf(packId, packVersion)];
       if (!pack) throw new Error('Pack version not registered');
       const graph = pack.graphs.find((item) => item.id === graphId && (graphVersion === undefined || item.version === graphVersion));
@@ -940,8 +942,10 @@ export class GraphEngine {
         // comparison. Do not accept a report supplied as arbitrary run input.
         throw new Error('Delivery scheduling baseline verification is unavailable');
       }
-      if (graph.hostAdmission && (admission?.outcome !== 'eligible' || mode !== 'manual' || parentWorkflow)) {
-        throw new Error('This Graph needs trusted admission for a standalone manual run');
+      if (graph.hostAdmission && (admission?.outcome !== 'eligible' || !(graph.hostAdmission.modes ?? ['manual']).includes(mode) || parentWorkflow)) {
+        throw new Error(graph.hostAdmission.modes
+          ? 'This Graph needs trusted admission for a standalone run in an allowed mode'
+          : 'This Graph needs trusted admission for a standalone manual run');
       }
       if (state.control && input.paperclipCompanyId !== state.control.companyId) throw new Error('Run company context does not match control state');
       if (state.control && !state.control.enabledPacks?.some(item => item.packId === packId && item.version === packVersion)) {
@@ -961,7 +965,9 @@ export class GraphEngine {
         if (!handoff || handoff.projectId !== input.projectId || handoff.targetPackId !== packId || handoff.targetGraphId !== graphId ||
             handoff.targetPack?.version !== packVersion || handoff.targetGraph?.version !== graph.version) throw new Error('Handoff does not authorize target Graph/project/version');
         const incoming = pack.incomingHandoffs?.find(item => item.contract === handoff.contract && item.contractVersion === handoff.contractVersion &&
-          item.sourcePackId === handoff.sourcePack.id && item.sourceGraphId === handoff.sourceGraph.id && item.targetGraphId === graphId);
+          item.sourcePackId === handoff.sourcePack.id && item.sourceGraphId === handoff.sourceGraph.id && item.targetGraphId === graphId &&
+          (!item.sourceVersion || item.sourceVersion === handoff.sourceGraph.version) &&
+          (!item.targetVersion || item.targetVersion === graph.version));
         if (!incoming) throw new Error('Target Pack does not accept handoff contract');
         if (incoming.requiredCapability && !capabilityAvailable(pack, graph, incoming.requiredCapability, { availableCapabilities: this.availableCapabilities })) throw new Error(`Handoff capability unavailable: ${incoming.requiredCapability}`);
       }
@@ -1007,7 +1013,7 @@ export class GraphEngine {
       if (parentWorkflow) run.parentWorkflow = { runId: parentWorkflow.runId, nodeId: parentWorkflow.nodeId, attempt: parentWorkflow.attempt };
       const missing = missingInputs(run, graph.nodes.find((node) => node.id === graph.start), new Set([graph.start]));
       if (missing.length) throw new Error(`Start node missing required inputs: ${missing.join('; ')}`);
-      initDelivery(state, run, run.startedAt, limits);
+      initDelivery(state, run, run.startedAt, deliveryLimits);
       state.runs[run.id] = run;
       linkWorkPlanRun(state, planned, run, identity, this.now());
       audit(state, 'run.started', { runId: run.id, packId, packVersion, graphId, graphVersion: graph.version, actor: identity }, this.now);
@@ -1023,7 +1029,11 @@ export class GraphEngine {
         (graphVersion === undefined || item.version === graphVersion));
       if (!graph?.hostAdmission || identity.kind !== 'human' || !identity.roles.includes('human-owner') ||
           !['eligible', 'standard'].includes(admission.outcome)) throw new Error('Invalid trusted Graph admission');
-      if (mode !== 'manual') throw new Error('This Graph needs trusted admission for a standalone manual run');
+      if (!(graph.hostAdmission.modes ?? ['manual']).includes(mode)) {
+        throw new Error(graph.hostAdmission.modes
+          ? 'This Graph needs trusted admission for a standalone run in an allowed mode'
+          : 'This Graph needs trusted admission for a standalone manual run');
+      }
       assertCompatible(state.packs[keyOf(packId, packVersion)], graph, { availableCapabilities: this.availableCapabilities });
       if (admission.outcome === 'eligible') {
         const standard = state.packs[keyOf(packId, packVersion)].graphs.find(item => item.id === graph.hostAdmission.standardGraphId);

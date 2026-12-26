@@ -20,7 +20,7 @@ export async function deliveryAgents(host,companyId,run,config) {
 
 }
 
-export const hosted = run => run?.packId === 'adlc' && run.graph?.id === 'implementation' && run.graph.version === '0.1.16';
+export const hosted = run => run?.packId === 'adlc' && run.graph?.id === 'implementation' && ['0.1.16', '0.1.17'].includes(run.graph.version);
 const attempts = (run,id) => run.nodeStates[id]?.attempts ?? [];
 const methods = item => item?.output?.adlcProductMethods;
 const build = 'build-tickets', gate = 'implementation-gate';
@@ -35,7 +35,8 @@ export function repairContext(run,nodeId,decisions) {
   const returns = attempts(run,gate).filter(a => a.outcome === 'rework');
   const id = rejected.at(-1)?.supervisorReview.decisionId ?? returns.at(-1)?.decisionId;
   const decision = decisions.find(d => d.id === id && d.runId === run.id);
-  const rounds = Math.max(rejected.length,nodeId === 'assess-spike-readiness' ? returns.length : 0);
+  const gateTarget = run.graph.nodes.find(node => node.id === gate)?.reworkTarget;
+  const rounds = Math.max(rejected.length, nodeId === gateTarget ? returns.length : 0);
   return { rounds, reason: decision?.reason, scope: decision?.evidence?.find(e => e.kind === 'rework_scope'),
     ...(id && { instruction: 'Check the delta, prior blockers and impacted regressions. Report new blockers. Keep all final head checks.' }),
     ...(rounds >= 2 && { required: 'Include repairDecision with rootCause, choice and evidenceRef in the primary payload.' }) };
@@ -55,7 +56,9 @@ export function ticketPlan(run,decisions) {
   const previous = attempts(run,build).at(-1);
   const ledger = methods(previous)?.completion_ledger;
   const priorPlan = attempts(run,'plan-tickets').filter(a => methods(a)?.technical_tickets && a.supervisorReview?.outcome === 'accept');
-  const prior = methods(priorPlan.at(previous?.supervisorReview?.outcome === 'rework' ? -1 : -2))?.technical_tickets;
+  const gateTarget = run.graph.nodes.find(node => node.id === gate)?.reworkTarget;
+  const planUnchanged = previous?.supervisorReview?.outcome === 'rework' || gateTarget === build;
+  const prior = methods(priorPlan.at(planUnchanged ? -1 : -2))?.technical_tickets;
   const { scope } = repairContext(run,build,decisions);
   const repair = captureRepair({artifacts:{technical_tickets:{value:prior},completion_ledger:{value:ledger}}},build,1,scope);
   const remaining = new Set(plan.tickets.map(t => t.id)), ordered = [];

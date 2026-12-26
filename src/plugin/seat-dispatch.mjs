@@ -22,7 +22,7 @@ export function createSeatDispatch(host, rules) {
       node.produces?.includes('product_council_opinion')
       ? Object.fromEntries(run.graph.nodes.filter(member => member.produces?.includes('product_council_opinion')).map(member => [member.id, true]))
       : undefined;
-    const codeCouncil = run.packId === 'adlc' && run.graph.id === 'implementation' && ['0.1.14', '0.1.15', '0.1.16'].includes(run.graph.version) &&
+    const codeCouncil = run.packId === 'adlc' && run.graph.id === 'implementation' && ['0.1.14', '0.1.15', '0.1.16', '0.1.17'].includes(run.graph.version) &&
       ['council-a','council-b','council-c'].includes(node.id);
     const codeMembers = codeCouncil ? { 'council-a': true, 'council-b': true, 'council-c': true } : undefined;
     const arena = run.graph.id === 'requirements-baseline' && arenaIds.includes(node.id) &&

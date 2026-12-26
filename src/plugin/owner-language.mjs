@@ -75,6 +75,7 @@ export const decisions = new Map([
   ["revalidate-approval", ["Check that approvals still match the current code and evidence","核对审批依据是否仍与当前代码和证据一致"]],
   ["admit-maintenance", ["Admit a behavior-preserving maintenance change","确认是否允许开展不改变现有行为的维护工作"]],
   ["verify-maintenance", ["Send the maintenance change for verification","将维护变更送交验证"]],
+  ["incident-route", ["Decide how to handle the reported incident","决定如何处理上报的事故"]],
 ]);
 export const messages = new Map([
   ...decisions,
@@ -247,6 +248,9 @@ export const labels = new Map([
   ["continue", ["Continue rework","继续修改"]],
   ["resume", ["Resume agents","让代理继续"]],
   ["exception", ["Review an exception","审查例外情况"]],
+  ["rework-code", ["Return for code fixes","退回修改代码"]],
+  ["bug-fast-lane", ["Route to bug fast lane","转入缺陷快速通道"]],
+  ["request-triage", ["Route to request triage","转入请求分诊"]],
 ]);
 
 export function ownerCopy(locale) {

@@ -19,7 +19,7 @@ export function runReviewSummary(run, decisions, reviewScope) {
     }
     return { triageSummary: summary };
   }
-  if (run.graph.id !== 'bug-fast-lane' || run.graph.version !== '0.1.1') return {};
+  if (run.graph.id !== 'bug-fast-lane' || !['0.1.1', '0.1.2'].includes(run.graph.version)) return {};
   const integration = nodes['integrate-candidate'];
   if (!['awaiting_self_review', 'awaiting_supervisor_review', 'completed'].includes(integration?.status)) return {};
   const methods = integration.output?.adlcProductMethods;

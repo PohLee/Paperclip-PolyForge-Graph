@@ -154,7 +154,7 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
     const { deliverables } = body;
     Object.assign(candidate, body, { supersedes });
     if (supersedes) input.contract_pins = pins.slice(0, 1);
-    if (['0.1.3', '0.1.4'].includes(graph.version)) {
+    if (run.nodeStates['classify-scope']) {
       const interaction = deliverables.find(item => item.key === 'interaction-design');
       run.nodeStates['classify-scope'] = completed(namespace, {
         product_scope: { id: 'scope', version: '1', requiresInteractionDesign: !!interaction },
@@ -170,7 +170,7 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
           } }) } };
       }
     }
-    if (graph.version === '0.1.4') {
+    if (run.nodeStates['product-council-route']) {
       const basis = { id: 'draft', version: '1', deliverables, changeType: 'new', sourceRefs: ['BACKLOG-7'],
         behaviors: [{ commitment: 'Place an order', bddIds: ['AC-7'], rationaleStatus: 'documented',
           rationale: 'Requested ordering feature', rationaleRefs: ['BACKLOG-7'] }] };
@@ -188,6 +188,7 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
       run.nodeStates['product-council-route'].outcome = 'pass';
     }
     run.nodeStates['scope-route'].outcome = 'small';
+    if (run.nodeStates['egm-route']) run.nodeStates['egm-route'].outcome = 'pass';
     run.nodeStates['challenge-requirements'] = completed(namespace, { egm_report: { id: 'egm', version: '1', deliverables,
       scope: 'small', complianceRelevant: false, rounds: [{ reviewers: { 'naive-reader': 'ran', 'bdd-testability': 'ran' }, findings: [] }] } });
   } else if (row.section === 'technical') {
@@ -214,7 +215,7 @@ async function readyGate(db, companyId, row, { id = row.gateNodeId, graphVersion
     run.nodeStates[row.auditNodeId] = completed(namespace, { [row.auditKind]: audit });
   } else {
     const pr = implementationPr;
-    if (['0.1.11', '0.1.12'].includes(graph.version)) {
+    if (['0.1.11', '0.1.12', '0.1.13'].includes(graph.version)) {
       const baseSha = contractPins?.find(pin => pin.section === 'technical')?.commit ?? base;
       run.nodeStates.modernize = completed(namespace, { modernize_report: { id: 'review-base', version: '1',
         outcome: 'MODERNIZE', headSha: pr.headSha, baseSha, mergeBaseSha: baseSha, baseBranch: 'main',
@@ -301,7 +302,7 @@ async function publish(f, decision, { completeRun = true, pullNumber = pr.pullNu
     await engine.reviewWork({ runId: run.id, nodeId, actor: { ...owner, roles: [...owner.roles, node.review.supervisorRole] }, outcome: 'accept',
       expectedRunDigest: runValidationDigest(current), reason: 'Reviewed',
       evidence: ['artifact_version', 'review_findings', 'self_review_history'].map(kind => ({
-        kind, subjectRefs: Object.values(payloads).map(subject) })) });
+        kind, subjectRefs: current.nodeStates[nodeId].attempts.at(-1).artifacts.map(subject) })) });
   }
   if (completeRun) {
     const end = (await engine.getReadyNodes(run.id)).find(node => node.type === 'end');
@@ -595,7 +596,7 @@ for (const [graphVersion, pinCase, reason] of [
   });
 }
 
-for (const graphVersion of ['0.1.3', '0.1.4']) {
+for (const graphVersion of ['0.1.3', '0.1.4', '0.1.5']) {
   test(`discovery admits technical-design ${graphVersion} as a publication producer`, postgresOnly, async t => {
     const h = await migratedHost(t);
     const row = mergeProducers.find(row => row.section === 'technical');

@@ -117,9 +117,12 @@ export function initDelivery(state, run, at, configuredLimits = {}) {
   state.deliveries ??= {};
   const key = deliveryKey(run.input, run.id);
   const limits = normalizeDeliveryLimits(configuredLimits);
+  const graphLimit = Math.min(run.graph.maxRunResets ?? Infinity, DELIVERY_LIMIT_HARD_MAX.runResets);
+  const configuredResetLimit = configuredLimits.runResets ?? null;
   const delivery = state.deliveries[key] ??= {
     id: run.input.deliveryId ?? run.input.paperclipIssueId ?? run.id,
-    key, limits, status: 'active', noProgressRuns: 0, unproductiveActiveMs: 0,
+    key, limits: { ...limits, runResets: Math.min(graphLimit, configuredResetLimit ?? run.graph.maxRunResets ?? DELIVERY_LIMITS.runResets) },
+    configuredResetLimit, status: 'active', noProgressRuns: 0, unproductiveActiveMs: 0,
     milestoneRefs: {}, milestones: [], fixRounds: {}, totalFixRounds: 0, fullRegressions: 0,
     regressionCandidates: {},
     corrections: {}, resources: { testDatabase: {}, sourceSnapshot: {} },
@@ -127,11 +130,18 @@ export function initDelivery(state, run, at, configuredLimits = {}) {
   };
   delivery.limits ??= { ...DELIVERY_LIMITS };
   const pinnedLimits = normalizeDeliveryLimits(delivery.limits);
+  const operatorLimit = Object.hasOwn(delivery, 'configuredResetLimit') ? delivery.configuredResetLimit : pinnedLimits.runResets;
+  const runLimit = Math.min(graphLimit, operatorLimit ?? run.graph.maxRunResets ?? DELIVERY_LIMITS.runResets);
   // Segment names from run input cannot create a fresh retry allowance.
   if (run.input?.segment_resume && !run.scheduling) throw new Error('Verified scheduling state required for continuation');
   const chainRoot = run.scheduling ? key : null;
   if (chainRoot && delivery.resetChains?.[chainRoot]?.stopped) throw new Error('Run reset limit reached for linked chain');
-  if (chainRoot) run.chainRoot = chainRoot;
+  if (chainRoot) {
+    run.chainRoot = chainRoot;
+    delivery.resetChains ??= {};
+    const chain = delivery.resetChains[chainRoot] ??= { chainRoot, count: 0, eventIds: [], limit: runLimit };
+    chain.limit ??= pinnedLimits.runResets;
+  }
   if (delivery.status !== 'active') throw new Error('Delivery limit reached; scope a new delivery goal');
   if (delivery.noProgressRuns >= pinnedLimits.noProgressRuns) throw new Error('No-progress run limit reached for delivery');
   if (delivery.runIds.filter((id) => ['running', 'paused'].includes(state.runs[id]?.status) &&
@@ -163,7 +173,8 @@ export function initDelivery(state, run, at, configuredLimits = {}) {
   }
   delivery.runIds.push(run.id);
   run.deliveryKey = key;
-  run.deliveryLimits = { ...pinnedLimits };
+  run.deliveryLimits = { ...pinnedLimits, runResets: Math.min(runLimit, delivery.resetChains?.[chainRoot]?.limit ?? runLimit) };
+  run.resetLimit = run.deliveryLimits.runResets;
   run.deliveryClock = { activeMs: 0, activeSince: at, ...(run.parentWorkflow && { ancestorHoldsAccounted: true }),
     lastProgressActiveMs: -(delivery.unproductiveActiveMs ?? 0), progress: [],
     ...(run.scheduling && { waits: [], pausedMs: 0 }) };
@@ -244,20 +255,21 @@ export function settleDeliveryTransitions(state, previousStatuses, at, stopRun, 
 }
 
 export function consumeDeliveryReset(state, run) {
-  const limit = Math.min(run.graph.maxRunResets ?? Infinity,
-    state.deliveries?.[run.deliveryKey]?.limits?.runResets ?? run.deliveryLimits?.runResets ?? DELIVERY_LIMITS.runResets);
+  const delivery = state.deliveries?.[run.deliveryKey];
+  const pinned = run.resetLimit ?? Math.min(run.graph?.maxRunResets ?? Infinity,
+    delivery?.limits?.runResets ?? run.deliveryLimits?.runResets ?? DELIVERY_LIMITS.runResets);
   // Older pinned runs derive their counter from durable audit history once.
   const count = run.resetCount ?? state.audit.filter((event) => event.runId === run.id && RESET_EVENTS.has(event.kind)).length;
-  const delivery = state.deliveries?.[run.deliveryKey];
   const root = run.scheduling ? run.deliveryKey : null;
   let chain;
   if (root && delivery) {
     delivery.resetChains ??= {};
     chain = delivery.resetChains[root] ??= { chainRoot: root, count: 0, eventIds: [] };
   }
+  const limit = Math.min(pinned, chain?.limit ?? pinned);
   const total = Math.max(count, chain?.count ?? 0);
   if (total >= limit || chain?.stopped) {
-    if (chain) chain.stopped = 'run_reset_limit';
+    if (chain && total >= (chain.limit ?? pinned)) chain.stopped = 'run_reset_limit';
     return { allowed: false, count: total, limit };
   }
   run.resetCount = total + 1;
@@ -315,7 +327,7 @@ export function deliverySnapshot(state, run, at) {
     deliveryId: delivery?.id ?? null,
     status: delivery?.status ?? 'active',
     runStatus: run.status,
-    limits: structuredClone(limits),
+    limits: { ...limits, runResets: run.resetLimit ?? Math.min(run.graph.maxRunResets ?? Infinity, limits.runResets) },
     goal: run.graph.deliveryContract ? run.input[run.graph.deliveryContract.goalInput] : null,
     acceptanceCriteria: run.graph.deliveryContract ? run.input[run.graph.deliveryContract.acceptanceInput] : null,
     verificationPlan: run.graph.deliveryContract?.verificationPlanInput

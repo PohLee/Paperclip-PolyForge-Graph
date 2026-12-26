@@ -225,7 +225,7 @@ export function createPackHostAdapterRegistry({ trustedAdapters, adapterBundleDi
       const capturedRun = structuredClone(run);
       let hostRequestDigest, legacyDefectReceipt;
       const defectIntegration = run.packId === 'adlc' &&
-        run.graph.id === 'bug-fast-lane' && run.graph.version === '0.1.1' && args.nodeId === 'integrate-candidate';
+        run.graph.id === 'bug-fast-lane' && ['0.1.1', '0.1.2'].includes(run.graph.version) && args.nodeId === 'integrate-candidate';
       const defectSubmission = methodName === 'submitNode' && defectIntegration;
       // A fresh host observation changes the validated payload. Match the
       // authenticated command before observing again, including the displayed

@@ -66,6 +66,18 @@ test('both host admission outcomes require manual mode', async () => {
   }
 });
 
+test('a graph can declare assisted admission without granting autonomous or caller authority', async () => {
+  const engine = new GraphEngine();
+  const graph = { ...admittedGraph, hostAdmission: { ...admittedGraph.hostAdmission, modes: ['manual', 'assisted'] } };
+  await engine.registerPack({ ...admissionPack, graphs: [graph, standardGraph] });
+  const run = await engine.startRun({ ...admittedStart, mode: 'assisted' });
+  assert.equal(run.mode, 'assisted');
+  assert.equal(run.graph.id, graph.id);
+  await assert.rejects(engine.startRun({ ...admittedStart, mode: 'autonomous', idempotencyKey: 'autonomous' }), /allowed mode/);
+  await assert.rejects(engine.startRun({ ...admittedStart, actor: maker, mode: 'assisted', idempotencyKey: 'caller-admission' }),
+    /Invalid trusted Graph admission/);
+});
+
 test('host admission validates the list of admission-only input keys', async () => {
   const engine = new GraphEngine();
   for (const admissionOnlyInputs of ['scope', null, [''], [7]]) {

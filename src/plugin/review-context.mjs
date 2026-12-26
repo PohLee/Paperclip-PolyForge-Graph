@@ -28,7 +28,7 @@ export function reviewPacket(run, nodeId, phase = 'work', { includeSupervisorReq
   // codebase-grooming: the first PE assessment never sees the LE self-review.
   run = withholdGroomingSelfReview(run);
   const node = run.graph.nodes.find(item => item.id === nodeId);
-  if (phase === 'work' && run.packId === 'adlc' && run.graph.id === 'implementation' && ['0.1.14', '0.1.15', '0.1.16'].includes(run.graph.version) &&
+  if (phase === 'work' && run.packId === 'adlc' && run.graph.id === 'implementation' && ['0.1.14', '0.1.15', '0.1.16', '0.1.17'].includes(run.graph.version) &&
       ['council-a','council-b','council-c'].includes(nodeId)) {
     const pr = run.nodeStates['integrate-candidate']?.attempts.at(-1)?.output?.adlcProductMethods?.implementation_pr;
     return { schemaVersion: 1, runId: run.id, graphId: run.graph.id, graphVersion: run.graph.version,
@@ -74,7 +74,7 @@ export function reviewPacket(run, nodeId, phase = 'work', { includeSupervisorReq
     .filter(([id, state]) => !candidateIds.includes(id) && !withheldPeers.has(id) && state.status === 'completed')
     .map(([id, state]) => ({ nodeId: id, artifacts: copy(state.artifacts ?? []) }))
     .filter(item => item.artifacts.length);
-  const prior = run.packId === 'adlc' && run.graph.id === 'implementation' && run.graph.version === '0.1.16' &&
+  const prior = run.packId === 'adlc' && run.graph.id === 'implementation' && ['0.1.16', '0.1.17'].includes(run.graph.version) &&
     phase === 'supervisor' && run.nodeStates[nodeId]?.attempts?.at(-2);
   const requirements = phase === 'supervisor' && node.review && includeSupervisorRequirements
     ? supervisorReviewRequirements(run, node) : null;
